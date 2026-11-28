@@ -189,19 +189,21 @@ async def _run_worker(case, variant, args):
     return agent, judge, traces, completions, judge_completions, latency or monotonic() - start
 
 
-async def _attempt(case, index, variant, args, semaphore):
+async def _attempt(case, trial, variant, args, semaphore):
     async with semaphore:
         agent, judge, traces, completions, judge_completions, latency = await _run_worker(case, variant, args)
         matched = total = 0
-        for index, turn in enumerate(case.turns, 1):
+        for turn_number, turn in enumerate(case.turns, 1):
             if turn["type"] == "user_message":
                 _, hits, count = trajectory_grader.grade(
-                    turn.get("expect_tools", []), [event for event in traces if event["turn"] == index])
+                    turn.get("expect_tools", []),
+                    [event for event in traces if event["turn"] == turn_number],
+                )
                 matched += hits
                 total += count
         trajectory = matched / total if total else float(not agent["error"])
         result = {
-            "case_id": case.id, "suite": case.suite, "adapter": variant, "run": index,
+            "case_id": case.id, "suite": case.suite, "adapter": variant, "run": trial,
             "hard_pass": agent["hard_pass"], "error": agent["error"], "latency_seconds": round(latency, 6),
             "trajectory_accuracy": trajectory,
             "checks": agent["checks"],
