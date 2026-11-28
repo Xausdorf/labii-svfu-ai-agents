@@ -25,6 +25,7 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(deck, {"title": "Закон Ома", "slides": self.slides})
         complete.assert_called_once()
         model, messages, tools = complete.call_args.args
+        self.assertTrue(complete.call_args.kwargs["require_tool"])
         self.assertEqual(model.identifier, self.request["model"])
         self.assertEqual(messages[-1], {"role": "user", "content": self.request["brief"]})
         self.assertEqual([tool["function"]["name"] for tool in tools], ["submit_presentation"])
@@ -32,6 +33,22 @@ class PresentationTests(unittest.TestCase):
     def test_accepts_valid_json_content_from_model_without_tool_call(self):
         with patch.object(LocalModel, "complete", return_value={"content": json.dumps({"slides": self.slides})}):
             self.assertEqual(generate_presentation(self.request, self.models)["slides"], self.slides)
+
+    def test_lm_studio_fenced_content_receives_the_same_slide_validation(self):
+        payload = json.dumps({"slides": self.slides}, ensure_ascii=False, indent=2)
+        for opening in ("```json", "```JSON", "```"):
+            with (self.subTest(opening=opening), patch.object(LocalModel, "complete", return_value={
+                    "content": f"\n{opening}\r\n{payload}\r\n```\n", "tool_calls": [],
+            }) as complete):
+                self.assertEqual(generate_presentation(self.request, self.models)["slides"], self.slides)
+                complete.assert_called_once()
+
+        block = f"```json\n{payload}\n```"
+        for malformed in (block + "\n" + block, block + "\nКомментарий", block[:-3],
+                          '```json\n{"slides":[{"title":"Один слайд","body":"Нет других"}]}\n```'):
+            with (self.subTest(malformed=malformed), patch.object(LocalModel, "complete", return_value={"content": malformed}),
+                  self.assertRaises(PresentationFormatError)):
+                generate_presentation(self.request, self.models)
 
     def test_offline_mode_only_serves_marked_sql_example(self):
         with patch.object(LocalModel, "complete") as complete:
@@ -41,6 +58,27 @@ class PresentationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Для своей темы выберите"):
                 generate_presentation({**self.request, "model": "demo"}, self.models)
             complete.assert_not_called()
+
+    def test_unescaped_formula_in_tool_arguments_recovers_using_same_model(self):
+        broken = {"tool_calls": [{"function": {"name": "submit_presentation",
+                  "arguments": r'{"slides":[{"title":"Ток","body":"I = \frac{U}{R}"},{"title":"Пример","body":"3 А"}]}'}}]}
+        text = "СЛАЙД: Закон Ома\r\n\r\nТЕКСТ: I = U / R\r\n\r\nСЛАЙД: Пример\r\nТЕКСТ: 12 В / 4 Ом = 3 А"
+        with patch.object(LocalModel, "complete", autospec=True, side_effect=[broken, {"content": text}]) as complete:
+            slides = generate_presentation(self.request, self.models)["slides"]
+        self.assertEqual([s["body"] for s in slides], ["I = U / R", "12 В / 4 Ом = 3 А"])
+        first, retry = complete.call_args_list
+        self.assertIs(first.args[0], retry.args[0])
+        self.assertEqual(retry.args[1][-1]["content"], self.request["brief"])
+        self.assertEqual(retry.args[2], [])
+
+    def test_recovery_cannot_return_an_incomplete_or_oversized_deck(self):
+        for text in ("СЛАЙД: Один\nТЕКСТ: Без второго слайда", "СЛАЙД: А\nТЕКСТ: а\nСЛАЙД: Б\nНет маркера",
+                     "СЛАЙД: А\nТЕКСТ: а\nСЛАЙД: Б\nТЕКСТ: " + "б" * (MAX_BODY + 1)):
+            with (self.subTest(text=text), patch.object(LocalModel, "complete", side_effect=[
+                    {"content": "Ошибка"}, {"content": text},
+            ]) as complete, self.assertRaises(PresentationFormatError)):
+                generate_presentation(self.request, self.models)
+            self.assertEqual(complete.call_count, 2)
 
     def test_validates_request_before_generation(self):
         invalid = [None, [], {}, {"brief": "Тема"}, {**self.request, "extra": "n/a"},

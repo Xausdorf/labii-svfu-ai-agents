@@ -83,11 +83,11 @@ class LocalModel:
         self.host, self.port, prefix = local_address(base_url)
         self.path = prefix + "/chat/completions"
 
-    def _request_completion(self, connection, headers, messages, tools, max_tokens, *, json_mode=False):
+    def _request_completion(self, connection, headers, messages, tools, max_tokens, *, json_mode=False, require_tool=False):
         payload = {"model": self.identifier, "messages": messages, "temperature": 0,
                    "max_tokens": max_tokens}
         if tools:
-            payload.update(tools=tools, tool_choice="auto")
+            payload.update(tools=tools, tool_choice="required" if require_tool else "auto")
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -106,11 +106,11 @@ class LocalModel:
             raise ValueError("message")
         return message
 
-    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024) -> dict:
+    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024, require_tool: bool = False) -> dict:
         connection = HTTPConnection(self.host, self.port, timeout=180)
         try:
             status, content = self._request_completion(
-                connection, {"Content-Type": "application/json"}, messages, tools, max_tokens)
+                connection, {"Content-Type": "application/json"}, messages, tools, max_tokens, require_tool=require_tool)
             if status != 200:
                 detail = ""
                 try:
