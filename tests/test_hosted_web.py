@@ -6,7 +6,7 @@ from threading import Thread
 from unittest.mock import patch
 
 from teaching_assistant.account_http import https_origin
-from teaching_assistant.local_model import ModelDirectory
+from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
 from teaching_assistant.web import Handler
 
 
@@ -52,6 +52,25 @@ class HostedWebTests(unittest.TestCase):
             status, _, _ = self.request("/api/ask", good, {"question": "Вопрос", "model": "unlisted"})
             self.assertEqual(status, 400)
             discover.assert_not_called()
+
+    def test_generate_presentation_for_guest(self):
+        headers = {"Host": "teacher.example", "Origin": "https://teacher.example"}
+        path = "/api/presentations/generate"
+        status, _, deck = self.request(path, headers, {"brief": "SQL JOIN", "model": "demo"})
+        self.assertEqual(status, 200)
+        self.assertEqual(set(deck), {"title", "slides"})
+        self.assertEqual(len(deck["slides"]), 5)
+        status, _, error = self.request(path, headers, {"brief": "Алгебра", "model": "demo"})
+        self.assertEqual(status, 400)
+        self.assertIn("выберите языковую модель", error["error"])
+        with patch.object(LocalModel, "complete", side_effect=LocalModelError("transport details")):
+            status, _, error = self.request(path, headers, {"brief": "SQL JOIN", "model": "gigachat-teacher"})
+            self.assertEqual(status, 502)
+            self.assertNotIn("transport details", error["error"])
+        with patch.object(LocalModel, "complete", return_value={"content": "{}"}):
+            status, _, error = self.request(path, headers, {"brief": "SQL JOIN", "model": "gigachat-teacher"})
+            self.assertEqual(status, 502)
+            self.assertIn("некорректные слайды", error["error"])
 
     def test_cookie_uses_configured_https_and_host_even_behind_proxy(self):
         with (patch("teaching_assistant.account_http.database_url", return_value="test"),

@@ -64,7 +64,10 @@ button, summary { cursor: pointer; }
   width: min(var(--column), calc(100% - 2 * var(--gutter)));
   margin-inline: auto;
 }
-.chat-panel.is-empty { min-height: min-content; justify-content: center; padding-bottom: clamp(0rem, 8vh, 5rem); }
+.chat-panel.is-empty {
+  min-height: 0; justify-content: safe center; overflow-y: auto;
+  padding-block: .75rem clamp(.75rem, 6vh, 4rem);
+}
 .is-empty .chat-scroll { flex: none; overflow: visible; }
 .chat-welcome { text-align: center; padding-bottom: 1.65rem; }
 .chat-welcome h1 { font-size: 2.75rem; font-weight: 530; letter-spacing: -.032em; line-height: 1.12; text-wrap: balance; }
