@@ -236,7 +236,8 @@ class LocalModel:
         deck_course = None
         needs_material = deadline or (deck_request and not slides_followup) or bool(
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
-        needs_schedule = needs_material or bool(re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
+        needs_schedule = deck_request or needs_material or bool(
+            re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
 
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
             nonlocal last_id, deck_course
@@ -266,9 +267,11 @@ class LocalModel:
                         sources[item["source_id"]] = {**item, "course_id": last.call.arguments["course_id"]}
                     suggest_export = guarded and deck_request and bool(last.value) and not pending
                     if suggest_export:
+                        plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. " if slides_followup else ""
                         messages.append({"role": "user", "content": (
                             "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
                             "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
+                            f"{plan_hint}"
                             "Передай код через example_code и объясни результат для конкретных данных в example. "
                             "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
                             "спроси, какой источник выбрать."
@@ -299,7 +302,7 @@ class LocalModel:
 
             if not pending:
                 tools = [{"type": "function", "function": asdict(spec)} for spec in specs
-                         if (not guarded or not deck_request or slides_followup or history or spec.name == "get_schedule")
+                         if (not guarded or not deck_request or history or spec.name == "get_schedule")
                          and (not require_search or spec.name == "search_course")
                          and (not suggest_export or spec.name == "export_presentation")
                          and (not guarded or not needs_material or spec.name != "get_next_lesson")]

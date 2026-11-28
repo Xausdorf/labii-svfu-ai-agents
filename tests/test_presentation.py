@@ -127,6 +127,28 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("Не удалось", result["answer"])
         save.assert_not_called()
 
+    def test_followup_grounds_sources_before_exposing_export(self):
+        model = LocalModel("test")
+        plan = "План для ИС-21: сначала спрогнозировать результат для заказа №42, затем написать запросы."
+        history = [{"role": "user", "content": plan}, {"role": "assistant", "content": "План принят."}]
+        tool_names_and_calls = iter([
+            (["get_schedule"], tool_call("get_schedule", day="2026-12-02")),
+            (["search_course"], tool_call("search_course", course_id="db", query="JOIN")),
+            (["export_presentation"], tool_call("export_presentation", **FIELDS)),
+        ])
+
+        def complete(messages, tools):
+            expected, response = next(tool_names_and_calls)
+            self.assertEqual([tool["function"]["name"] for tool in tools], expected)
+            self.assertIn(history[0], messages)
+            return response
+
+        model.complete = complete
+        result = ask(CATALOG, {"question": "Сделай слайды к этой практике", "history": history},
+                     model, save_presentation=Mock(return_value="/api/presentations/" + "f" * 32))
+        self.assertIn("presentation", result)
+        self.assertEqual([source["course_id"] for source in result["sources"]], ["db"])
+
     def test_download_and_material_route_check_session_and_catalog(self):
         class DemoHandler(Handler):
             presentations = PresentationDownloads()
