@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from .courses import CourseCatalog, course_tools, reference_time
 from .harness import Call, Observation, Tool, ToolSpec, run
+from .memory_prompt import memory_context, with_memory
 from .schedule_chat import describe_schedule
 
 
@@ -106,8 +107,9 @@ class LocalModel:
             raise ValueError("message")
         return message
 
-    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024, require_tool: bool = False) -> dict:
-        connection = HTTPConnection(self.host, self.port, timeout=180)
+    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024,
+                 require_tool: bool = False, timeout: int = 180) -> dict:
+        connection = HTTPConnection(self.host, self.port, timeout=timeout)
         try:
             status, content = self._request_completion(
                 connection, {"Content-Type": "application/json"}, messages, tools, max_tokens, require_tool=require_tool)
@@ -126,7 +128,7 @@ class LocalModel:
                 )
             return self._assistant_message(json.loads(content))
         except TimeoutError as error:
-            raise LocalModelError("LM Studio не ответила за 180 секунд.") from error
+            raise LocalModelError(f"LM Studio не ответила за {timeout} секунд.") from error
         except (HTTPException, OSError) as error:
             raise LocalModelError(
                 f"Не удалось связаться с LM Studio на {self.host}:{self.port}. "
@@ -193,7 +195,7 @@ class LocalModel:
         self, catalog: CourseCatalog, question: str, day: str, group: str | None,
         dialogue: list[dict[str, str]] | None = None, *, schedule: Call | None = None, now: datetime | None = None,
         tools: tuple[Tool, ...] | None = None, instructions: str = "", guarded: bool = True,
-        on_trace: Callable[[dict[str, str]], None] | None = None,
+        on_trace: Callable[[dict[str, str]], None] | None = None, memories=(),
     ) -> dict:
         clock = reference_time(date.fromisoformat(day), now)
         system = (
@@ -203,6 +205,7 @@ class LocalModel:
             "Сохранение, перенос и отмена занятия требуют предпросмотра и явного подтверждения в интерфейсе. "
             "Не сообщай об изменении календаря в текстовом ответе. Если пользователь просит изменить его, "
             "предложи указать операцию, одно занятие, дату и время. "
+            "Предпочтения преподавателя учитываются автоматически. Не заявляй о записи или удалении данных. "
             "Для требований к сдаче сначала найди занятие, затем вызови search_course "
             "с course_id из расписания и коротким тематическим словом. "
             "Если подходят разные группы, спроси, какую группу выбрать; дождись ответа. "
@@ -222,6 +225,7 @@ class LocalModel:
         example = TOOL_EXAMPLE if guarded else []
         messages = [{"role": "system", "content": system + instructions}, *example, *(dialogue or []),
                     {"role": "user", "content": user_text}]
+        request_index = len(messages) - 1
         pending = deque()
         last_id = None
         sources, groups, trace = {}, [], []
@@ -241,6 +245,26 @@ class LocalModel:
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
         needs_schedule = deck_request or needs_material or bool(
             re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
+        notes = memory_context(memories) if not schedule else ""
+        general_reply = tools is None and not needs_schedule
+        compose_material = tools is None and needs_material and not deadline and bool(
+            re.search(r"\b(?:подготов|состав|придум|разработ|напи[шс]|созда|сдела|сгенерир)", question.casefold()))
+
+        def complete_step(available_tools, *, personalize, export=False):
+            if not notes or not personalize:
+                return self.complete(messages, available_tools)
+            contextual = with_memory(messages, notes, request_index=request_index)
+            reply = self.complete(contextual, available_tools)
+            calls = reply.get("tool_calls")
+            if not calls:
+                return reply
+            # Only the previously requested, source-grounded slide export may use saved preferences.
+            if export and isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict):
+                function = calls[0].get("function")
+                if isinstance(function, dict) and function.get("name") == "export_presentation":
+                    return reply
+            # Replan any other tool call from the actual request, without the notes or proposed arguments.
+            return self.complete(messages, available_tools)
 
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
             nonlocal last_id, deck_course
@@ -309,7 +333,9 @@ class LocalModel:
                          and (not require_search or spec.name == "search_course")
                          and (not suggest_export or spec.name == "export_presentation")
                          and (not guarded or not needs_material or spec.name != "get_next_lesson")]
-                message = self.complete(messages, tools)
+                personalized_answer = (general_reply and not history) or (compose_material and bool(sources))
+                grounded_export = deck_request and suggest_export and bool(sources)
+                message = complete_step(tools, personalize=personalized_answer or grounded_export, export=grounded_export)
                 calls = message.get("tool_calls")
                 if suggest_export and not calls and len(sources) == 1 and not history[-1].error:
                     reply = message.get("content") or ""
@@ -317,7 +343,7 @@ class LocalModel:
                         messages.append({"role": "user", "content": (
                             "Файл ещё не создан. Вызови export_presentation с заполненными полями."
                         )})
-                        message = self.complete(messages, tools)
+                        message = complete_step(tools, personalize=True, export=True)
                         calls = message.get("tool_calls")
                 if guarded and not history and needs_schedule and not calls:
                     schedule_tool = [tool for tool in tools if tool["function"]["name"] == "get_schedule"]

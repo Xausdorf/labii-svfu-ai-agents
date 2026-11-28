@@ -60,7 +60,7 @@ function generatePresentation(brief, signal) {
   return request("/api/presentations/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Account-Id": profile.value.id },
-    body: JSON.stringify(brief),
+    body: JSON.stringify({ ...brief, subjectId: active.value?.subjectId || undefined }),
     signal,
   });
 }

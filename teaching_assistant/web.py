@@ -2,10 +2,11 @@
 
 import argparse
 import json
+import logging
 import mimetypes
 import re
 from collections import OrderedDict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,8 +16,10 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+import psycopg
+
 from .account_http import check_origin, handle_account_request, https_origin, session_token
-from .accounts import AccountError
+from .accounts import AccountError, AccountStore
 from .calendar_agent import calendar_mutation
 from .catalog_db import PostgresCatalog
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
@@ -24,6 +27,7 @@ from .db import database_url
 from .demo import DEMO_DAY
 from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
+from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
@@ -32,6 +36,7 @@ from .schedule_import import import_schedule
 
 STATIC = Path(__file__).with_name("static") / "dist"
 IMPORT_SLOTS = BoundedSemaphore(2)
+logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
@@ -67,6 +72,16 @@ def selected_day(value: str) -> date:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
+
+
+def observation_time(sent_at, received_at):
+    # The browser retains the original timestamp on retry. Older clients omit it.
+    if sent_at is None:
+        return received_at
+    latest = received_at + timedelta(minutes=2)
+    if type(sent_at) is int and 0 < sent_at <= int(latest.timestamp() * 1000):
+        return datetime.fromtimestamp(sent_at / 1000, timezone.utc)
+    return None
 
 
 def server_time(clock_mode: str) -> datetime:
@@ -131,7 +146,7 @@ def chat_history(value: object) -> list[dict[str, str]]:
 
 
 def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
-        origin: str = "http://127.0.0.1", save_presentation=None) -> dict:
+        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("Введите вопрос длиной до 2000 символов.")
@@ -161,8 +176,10 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     except CalendarDateQuestion as exc:
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
     if model:
+        memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
         if not slides or save_presentation is None:
-            return model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor)
+            return model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
+                             memories=memories)
         found, exports = {}, []
 
         def capture_sources(sources):
@@ -172,7 +189,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
                                  lambda content, ids: exports.append(save_presentation(content, ids)))
         tools = (*course_tools(catalog, on_search=capture_sources), tool)
         result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
-                           tools=tools, instructions=PRESENTATION_INSTRUCTIONS)
+                           tools=tools, instructions=PRESENTATION_INSTRUCTIONS, memories=memories)
         if exports:
             result["presentation"] = exports[-1]
         return result
@@ -243,6 +260,30 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             token = None
         return PostgresCatalog(database_url(), token)
+
+    def read_memory(self, subject_id):
+        try:
+            return self.catalog().memory_context(subject_id, expected_owner=self.headers["X-Account-Id"])
+        except OSError:
+            logger.warning("Automatic memory lookup unavailable")
+            return ()
+
+    def observe_turn(self, payload, model, received_at):
+        if payload.get("group"):
+            # A group choice resends the previous question to continue a tool lookup.
+            return
+        observed_at = observation_time(payload.get("sentAt"), received_at)
+        if observed_at is None:
+            return
+        subject_id = payload.get("subjectId")
+        observations = extract_memories(payload["question"], in_subject=subject_id is not None, model=model)
+        if observations:
+            data = {"observations": observations, "subjectId": subject_id, "observedAt": observed_at}
+            try:
+                AccountStore(database_url()).request("observe_memories", session_token(self.headers), data,
+                                                     self.headers["X-Account-Id"])
+            except (OSError, psycopg.Error):
+                logger.warning("Automatic memory write unavailable")
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -393,26 +434,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(200, result)
                 return
             payload = json.loads(self.rfile.read(size))
-            if path == "/api/presentations/generate":
-                self.json_reply(200, generate_presentation(payload, self.models))
-                return
             if not isinstance(payload, dict):
-                raise ValueError("Ожидается объект с полем question.")
+                raise ValueError("Ожидается объект JSON.")
+            load_memories = self.read_memory if self.headers.get("X-Account-Id") else None
+            if path == "/api/presentations/generate":
+                subject_id = payload.pop("subjectId", None)
+                memories = load_memories(subject_id) if load_memories and payload.get("model") != "demo" else ()
+                self.json_reply(200, generate_presentation(payload, self.models, memories=memories))
+                return
+            received_at = datetime.now(timezone.utc)
             model = self.models.select(payload["model"]) if "model" in payload else self.models.default
             catalog = self.catalog()
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
-            self.json_reply(200, ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
-                                     save_presentation=lambda content, ids: self.presentations.save(
-                                         catalog.token_hash, content, ids)))
+            result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
+                         load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
+                             catalog.token_hash, content, ids))
+            if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):
+                self.observe_turn(payload, model, received_at)
+            self.json_reply(200, result)
         except AccountError as error:
             self.json_reply(error.status, {"error": str(error), "code": error.code})
         except PresentationFormatError as error:
             self.json_reply(502, {"error": str(error)})
         except LocalModelError as error:
             self.json_reply(502, {"error": "Не удалось получить ответ модели. Повторите запрос." if self.public_origin else str(error)})
-        except OSError:
+        except (OSError, psycopg.Error):
             self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        except (CookieError, json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             self.json_reply(400, {"error": "Проверьте формат JSON."})
         except ValueError as error:
             self.json_reply(400, {"error": str(error)})

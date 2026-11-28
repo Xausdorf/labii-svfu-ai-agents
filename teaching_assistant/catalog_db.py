@@ -12,6 +12,7 @@ from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
 from .courses import CourseCatalog, YAKUTSK, _lesson_time, matching_fragments, schedule_filters, search_terms
 from .db import connect, database_url
+from .memory import MAX_SCOPE_NOTES, memory_subject
 
 
 # A revoked/expired session also loses access during a multi-step model request.
@@ -48,6 +49,22 @@ class PostgresCatalog(CourseCatalog):
         if not rows or rows[0]["id"] != expected_owner:
             raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
         return rows[0]["display_name"]
+
+    def memory_context(self, subject_id=None, expected_owner=None) -> list[dict]:
+        """Read only current-session notes applicable to this subject, specific notes first."""
+        if self.token_hash is None and expected_owner is None:
+            return []
+        subject = memory_subject(subject_id)
+        rows = self._read("""
+            SELECT v.owner, m.id::text, m.note AS text, m.subject_id::text AS "subjectId"
+            FROM viewer v LEFT JOIN teacher_memories m ON m.owner=v.owner AND m.fact_key IS NOT NULL
+                AND (m.subject_id IS NULL OR m.subject_id=%s::uuid)
+            ORDER BY m.subject_id IS NULL, m.observed_at DESC, m.fact_key
+            LIMIT %s
+        """, (subject, 2 * MAX_SCOPE_NOTES))
+        if expected_owner is not None and (not rows or rows[0]["owner"] != expected_owner):
+            raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
+        return [{key: row[key] for key in ("id", "text", "subjectId")} for row in rows if row["id"] is not None]
 
     def list_materials(self) -> list[dict[str, str]]:
         return self._read(f"""
