@@ -27,8 +27,35 @@ export function readPresentations(storage, owner) {
   return decks.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) || a.title.localeCompare(b.title, "ru"));
 }
 
-export function writePresentation(storage, owner, deck) {
-  const saved = { ...deck, updatedAt: new Date().toISOString() };
-  storage.setItem(presentationPrefix(owner) + saved.id, JSON.stringify(saved));
-  return saved;
+function withDeckLock(owner, id, operation) {
+  const key = presentationPrefix(owner) + id;
+  const run = async () => operation(key);
+  return globalThis.navigator?.locks ? navigator.locks.request(key, run) : run();
+}
+
+export class PresentationConflict extends Error {}
+
+function checkVersion(raw, expected) {
+  if (raw == null && expected) throw new PresentationConflict("Презентацию уже удалили в другой вкладке.");
+  if (raw != null && (!expected || JSON.stringify(JSON.parse(raw)) !== JSON.stringify(expected))) {
+    throw new PresentationConflict("Презентация изменилась в другой вкладке. Откройте её заново.");
+  }
+}
+
+export async function writePresentation(storage, owner, deck, expected = null) {
+  return withDeckLock(owner, deck.id, key => {
+    checkVersion(storage.getItem(key), expected);
+    const saved = { ...deck, updatedAt: new Date().toISOString() };
+    storage.setItem(key, JSON.stringify(saved));
+    return saved;
+  });
+}
+
+export async function deletePresentation(storage, owner, expected) {
+  return withDeckLock(owner, expected.id, key => {
+    const raw = storage.getItem(key);
+    if (raw == null) return;
+    checkVersion(raw, expected);
+    storage.removeItem(key);
+  });
 }

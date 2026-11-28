@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generatedPresentation, presentationPrefix, readPresentations, writePresentation } from "../src/presentation-drafts.js";
+import { deletePresentation, generatedPresentation, presentationPrefix, PresentationConflict, readPresentations, writePresentation } from "../src/presentation-drafts.js";
 
 const lesson = {
   title: "Графы",
@@ -17,20 +17,50 @@ test("черновик сохраняет текст агента и даёт к
   assert.equal(new Set([deck.id, ...deck.slides.map(s => s.id)]).size, 3);
 });
 
-test("локальные черновики открываются только в своём профиле и сохраняются независимо", () => {
+function memoryStorage() {
   const values = new Map();
-  const storage = { get length() { return values.size; }, key: i => [...values.keys()][i],
-    getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
-  const first = writePresentation(storage, "test", generatedPresentation(lesson, 0));
-  const second = writePresentation(storage, "test", generatedPresentation(lesson, 1));
-  writePresentation(storage, "test:2", generatedPresentation(lesson, 0));
+  return { get length() { return values.size; }, key: i => [...values.keys()][i],
+    getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+}
+
+test("локальные черновики открываются только в своём профиле и сохраняются независимо", async () => {
+  const storage = memoryStorage();
+  const first = await writePresentation(storage, "test", generatedPresentation(lesson, 0));
+  const second = await writePresentation(storage, "test", generatedPresentation(lesson, 1));
+  await writePresentation(storage, "test:2", generatedPresentation(lesson, 0));
   storage.setItem(presentationPrefix("test") + "damaged", "{");
   const title = "Графы и маршруты";
-  const revised = writePresentation(storage, "test", { ...first, title, slides: [{ ...first.slides[0], title, body: "План занятия" }] });
+  const revised = await writePresentation(storage, "test", { ...first, title, slides: [{ ...first.slides[0], title, body: "План занятия" }] }, first);
   const mine = readPresentations(storage, "test");
   assert.equal(mine.length, 2);
   assert.deepEqual(mine.find(d => d.id === first.id), revised);
   assert.deepEqual(mine.find(d => d.id === second.id), second);
   assert.equal(readPresentations(storage, "test:2").length, 1);
   assert.deepEqual(readPresentations(storage, "guest"), []);
+});
+
+test("удаление затрагивает ровно одну презентацию владельца, повтор безопасен", async () => {
+  const storage = memoryStorage();
+  const deck = await writePresentation(storage, "teacher", generatedPresentation(lesson, 0));
+  const retained = await writePresentation(storage, "teacher", generatedPresentation(lesson, 1));
+  const other = await writePresentation(storage, "guest", { ...deck, title: "Презентация гостя" });
+  storage.setItem("other-feature", "kept");
+  await deletePresentation(storage, "teacher", deck);
+  await deletePresentation(storage, "teacher", deck);
+  assert.deepEqual(readPresentations(storage, "teacher"), [retained]);
+  assert.deepEqual(readPresentations(storage, "guest"), [other]);
+  assert.equal(storage.getItem("other-feature"), "kept");
+  await assert.rejects(writePresentation(storage, "teacher", { ...deck, title: "Старый редактор" }, deck), PresentationConflict);
+  assert.deepEqual(readPresentations(storage, "teacher"), [retained]);
+});
+
+test("нельзя удалить новую редакцию по устаревшему подтверждению", async () => {
+  const storage = memoryStorage();
+  const deck = await writePresentation(storage, "teacher", generatedPresentation(lesson, 0));
+  const updated = await writePresentation(storage, "teacher", { ...deck, title: "Добавлено в другой вкладке" }, deck);
+  await assert.rejects(deletePresentation(storage, "teacher", deck), PresentationConflict);
+  assert.deepEqual(readPresentations(storage, "teacher"), [updated]);
+  storage.removeItem = () => { throw new Error("storage unavailable"); };
+  await assert.rejects(deletePresentation(storage, "teacher", updated), /storage unavailable/);
+  assert.deepEqual(readPresentations(storage, "teacher"), [updated]);
 });

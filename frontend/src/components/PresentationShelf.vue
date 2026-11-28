@@ -6,7 +6,7 @@ import "../deck-themes.css";
 const props = defineProps({
   items: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["create", "open"]);
+const emit = defineEmits(["create", "open", "remove"]);
 const track = ref(null), createButton = ref(null), previous = ref(false), next = ref(false);
 const slideForms = new Intl.PluralRules("ru");
 let observer;
@@ -28,13 +28,20 @@ function scroll(direction) {
 function focusAdjacent(event) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (!track.value) return;
-  const buttons = [createButton.value, ...track.value.querySelectorAll("button")];
+  const selector = event.target.matches("[data-delete-presentation]") ? "[data-delete-presentation]" : "[data-open-presentation]";
+  const buttons = [createButton.value, ...track.value.querySelectorAll(selector)];
   const index = buttons.indexOf(event.target);
   const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
   if (target === undefined || index === -1) return;
   event.preventDefault();
   buttons[Math.min(buttons.length - 1, Math.max(0, target))].focus();
 }
+function focusCard(index) {
+  const cards = track.value?.querySelectorAll("[data-open-presentation]");
+  const target = cards?.[Math.min(index, cards.length - 1)] || createButton.value;
+  target?.focus();
+}
+defineExpose({ focusCard });
 function observe() {
   observer?.disconnect();
   if (track.value) observer?.observe(track.value);
@@ -71,8 +78,13 @@ onBeforeUnmount(() => observer?.disconnect());
               <span class="deck-cover-art"></span>
               <strong class="cover-title">{{ deck.title }}</strong>
             </span>
-            <span class="deck-caption" aria-hidden="true">{{ slideCount(deck.slides) }}</span>
           </button>
+          <div class="deck-footer">
+            <span class="deck-caption" aria-hidden="true">{{ slideCount(deck.slides) }}</span>
+            <button type="button" class="delete-deck" :data-delete-presentation="deck.id" aria-haspopup="dialog"
+              :aria-label="'Удалить презентацию «' + deck.title + '»'" title="Удалить презентацию"
+              @click="emit('remove', deck, $event.currentTarget)"><Icon name="trash" /></button>
+          </div>
         </li>
       </ul>
     </div>
@@ -117,7 +129,7 @@ onBeforeUnmount(() => observer?.disconnect());
 .shelf-track::-webkit-scrollbar { display: none; }
 .shelf-track li { min-width: 0; scroll-snap-align: start; }
 .deck-card {
-  display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; gap: .32rem;
+  display: flex; flex-direction: column; width: 100%; min-width: 0;
   margin: 0; padding: 0; border: 0; border-radius: .55rem; background: transparent; color: var(--ink); text-align: start;
 }
 .deck-card:focus-visible { outline-offset: -3px; }
@@ -134,10 +146,18 @@ onBeforeUnmount(() => observer?.disconnect());
   font-weight: 610; line-height: 1.1; letter-spacing: -.023em; text-wrap: balance;
 }
 .deck-caption { min-width: 0; font-size: .86rem; color: var(--secondary); }
+.deck-footer { display: flex; align-items: center; justify-content: space-between; }
+.delete-deck {
+  display: grid; place-items: center; min-width: 2rem; min-height: 2rem; padding: 0;
+  border: 0; border-radius: var(--control-radius); background: transparent; color: var(--secondary);
+}
+.delete-deck .icon { width: 1rem; height: 1rem; }
+.delete-deck:hover, .delete-deck:focus-visible { color: var(--error); background: var(--control-hover); }
+.delete-deck:focus-visible { outline-offset: -2px; }
 .deck-card:hover .deck-cover { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--deck-ink) 56%, transparent); }
 
 @media (prefers-reduced-motion: no-preference) { .shelf-track { scroll-behavior: smooth; } }
-@media (pointer: coarse) { .shelf-heading button { min-height: 44px; min-width: 44px; } }
+@media (pointer: coarse) { .shelf-heading button, .delete-deck { min-height: 44px; min-width: 44px; } }
 :global([data-low-vision] .presentation-shelf .deck-cover) { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
 :global([data-low-vision] .presentation-shelf .deck-card:focus-visible .deck-cover) { outline-color: var(--focus); }
 :global([data-low-vision] .presentation-shelf .deck-cover-art) { display: none; }
