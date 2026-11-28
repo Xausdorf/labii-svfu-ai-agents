@@ -31,9 +31,9 @@ onUnmounted(() => clearTimeout(timer));
 .reply-copy { display: flex; align-items: center; gap: .45rem; margin-top: .45rem; color: var(--secondary); font-size: .9rem; }
 button {
   display: grid; place-items: center; width: 2.25rem; height: 2.25rem; margin-inline-start: -.45rem;
-  padding: 0; background: transparent; border: 0; border-radius: .55rem;
+  padding: 0; background: transparent; border: 0; border-radius: var(--control-radius);
 }
 button .icon { width: 1.04rem; height: 1.04rem; }
-button:is(:hover, :focus-visible) { color: var(--ink); background: var(--user-fill); }
+button:is(:hover, :focus-visible) { color: var(--ink); background: var(--control-hover); }
 @media (any-pointer: coarse) { button { width: 2.75rem; height: 2.75rem; } }
 </style>

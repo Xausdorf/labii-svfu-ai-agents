@@ -21,7 +21,7 @@ test("учебная неделя и отметка времени считаю�
   assert.equal(clock(24 * 60), "24:00");
 });
 
-test("превью и открытая неделя используют одни данные; курс и группа фильтруются независимо", async t => {
+test("галочки управляют миниатюрой и сохраняются при повторном открытии календаря", async t => {
   const scope = effectScope();
   t.after(() => scope.stop());
   const calls = [];
@@ -34,15 +34,16 @@ test("превью и открытая неделя используют одн�
   assert.deepEqual(calendar.previewLessons.value, [lab, evening]);
   assert.equal(calendar.day.value, today);
   assert.deepEqual(calls, ["/api/calendar?start=2026-11-30&days=7"]);
-  calendar.courseId.value = "db";
-  assert.deepEqual(calendar.lessons.value, [lab]);
-  calendar.group.value = "ПИ-22";
-  assert.deepEqual(calendar.lessons.value, []);
-  calendar.courseId.value = "";
-  assert.deepEqual(calendar.lessons.value, [evening]);
-  calendar.group.value = "";
+  calendar.hiddenGroups.value = ["ИС-21"];
+  assert.deepEqual(calendar.previewLessons.value, [evening]);
+  calendar.hiddenGroups.value = ["ИС-21", "ПИ-22"];
+  assert.deepEqual(calendar.previewLessons.value, []);
+  calendar.opened.value = false;
+  calendar.open();
+  assert.deepEqual(calendar.hiddenGroups.value, ["ИС-21", "ПИ-22"]);
+  calendar.hiddenGroups.value = [];
   calendar.day.value = "2026-12-03";
-  assert.deepEqual(calendar.lessons.value, [lab, evening]);
+  assert.deepEqual(calendar.result.value.lessons, [lab, evening]);
   assert.equal(calls.length, 1);
 });
 
@@ -54,7 +55,7 @@ test("открытый сегодняшний день следует за по�
     return { lessons: [] };
   }, day));
   calendar.open();
-  calendar.group.value = "ИС-21";
+  calendar.hiddenGroups.value = ["ИС-21"];
   assert.equal(calendar.day.value, "2027-01-03");
   day.value = "2027-01-04";
   await settle();
@@ -65,7 +66,7 @@ test("открытый сегодняшний день следует за по�
   day.value = "2027-01-05";
   await settle();
   assert.equal(calendar.day.value, "2027-01-20");
-  assert.equal(calendar.group.value, "ИС-21");
+  assert.deepEqual(calendar.hiddenGroups.value, ["ИС-21"]);
 });
 
 test("запоздалый ответ другой недели не подменяет выбранную неделю, после сбоя можно повторить", async t => {
@@ -84,12 +85,33 @@ test("запоздалый ответ другой недели не подме�
   pending[1].resolve({ lessons: [evening] });
   await settle();
   assert.equal(calendar.result.value.error, "Расписание недоступно.");
-  assert.deepEqual(calendar.lessons.value, []);
+  assert.deepEqual(calendar.result.value.lessons, []);
   calendar.retry();
   await nextTick();
   pending[3].resolve({ lessons: [] });
   await settle();
   assert.deepEqual(calendar.result.value, { lessons: [], loading: false, error: "" });
   calendar.day.value = today;
-  assert.deepEqual(calendar.lessons.value, [lab]);
+  assert.deepEqual(calendar.result.value.lessons, [lab]);
+});
+
+test("правка обновляет миниатюру и открытую неделю, одна и та же неделя загружается один раз", async t => {
+  const scope = effectScope(), calls = [];
+  t.after(() => scope.stop());
+  const calendar = scope.run(() => useCalendar(async url => {
+    calls.push(url);
+    return { lessons: [] };
+  }, ref(today)));
+  await settle();
+  calendar.open();
+  calendar.refresh();
+  await settle();
+  assert.equal(calls.length, 2);
+  calendar.day.value = "2026-12-09";
+  await settle();
+  calendar.refresh();
+  await settle();
+  assert.deepEqual(calls.slice(3).sort(), [
+    "/api/calendar?start=2026-11-30&days=7", "/api/calendar?start=2026-12-07&days=7",
+  ]);
 });

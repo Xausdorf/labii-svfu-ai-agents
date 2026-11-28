@@ -18,6 +18,7 @@ ACTIONS = {
     "/api/account/logout": "logout", "/api/account/profile": "profile",
     "/api/chats/save": "save", "/api/chats/delete": "delete", "/api/chats/rename": "rename_chat",
     "/api/subjects/create": "create_subject", "/api/subjects/rename": "rename_subject",
+    "/api/calendar/save": "save_lesson", "/api/calendar/delete": "delete_lesson",
 }
 
 

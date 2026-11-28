@@ -233,11 +233,11 @@ const groups = computed(() => {
   --nav-gutter: .5rem;
   --icon-target: max(44px, 2.75rem);
   display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden;
-  padding: .5rem var(--nav-gutter); border-radius: 1.25rem; color: var(--ink);
+  padding: .5rem var(--nav-gutter); border-radius: var(--panel-radius); color: var(--ink);
 }
 .chat-sidebar.is-collapsed { --nav-gutter: .3125rem; }
-.chat-sidebar button { font: inherit; color: inherit; border: 0; border-radius: .6rem; background: transparent; }
-.chat-sidebar button:hover { background: var(--user-fill); }
+.chat-sidebar button { font: inherit; color: inherit; border: 0; border-radius: var(--control-radius); background: transparent; }
+.chat-sidebar button:hover { background: var(--control-hover); }
 .chat-sidebar button:focus-visible { outline-offset: -2px; }
 .chat-sidebar .icon { width: 1.23rem; height: 1.23rem; }
 .sidebar-head, .sidebar-row { display: flex; align-items: center; width: 100%; min-width: 0; }

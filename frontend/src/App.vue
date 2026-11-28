@@ -59,8 +59,7 @@ const { active, recent, subjects, profile, error: saveError } = history;
 const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
 const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
-const { opened: calendarOpen, day: calendarDay, group: calendarGroup, courseId: calendarCourse,
-  previewLessons, lessons: calendarLessons, result: calendarResult } = calendar;
+const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
 const answering = computed(() => history.chats.value.some(chat => chat.busy));
 const availableModels = computed(() => {
@@ -84,6 +83,7 @@ async function start(snapshot) {
   loadError.value = "";
   workspace.value = null;
   calendarOpen.value = false;
+  hiddenGroups.value = [];
   try {
     // A first visit may create a guest cookie. Resolve the account before reading its catalog.
     const [account] = await Promise.all([snapshot || request("/api/account"), refreshModels().catch(() => null)]);
@@ -160,6 +160,25 @@ async function openCalendar() {
   calendarDialog.value.showModal();
   calendarDialog.value.querySelector("[data-close-calendar]")?.focus({ preventScroll: true });
 }
+
+async function changeCalendar(action, fields) {
+  const owner = profile.value?.id, version = sessionVersion;
+  if (!owner || changingAccount.value) throw new Error("Откройте календарь в текущем профиле.");
+  try {
+    await post("/api/calendar/" + action, fields, owner);
+  } catch (error) {
+    if (version === sessionVersion && ["calendar_conflict", "calendar_deleted", "lesson_unavailable"].includes(error.code))
+      calendar.refresh();
+    throw error;
+  }
+  if (version !== sessionVersion || profile.value?.id !== owner) return;
+  calendar.refresh();
+  // Update suggestions across weeks, including groups created or removed by this edit.
+  const settings = await request("/api/workspace").catch(() => null);
+  if (settings && version === sessionVersion && workspace.value) workspace.value.courses = settings.courses;
+}
+const saveCalendarLesson = fields => changeCalendar("save", fields);
+const deleteCalendarLesson = fields => changeCalendar("delete", fields);
 
 async function closeCalendar() {
   calendarDialog.value?.close();
@@ -331,11 +350,12 @@ onUnmounted(() => {
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
     </main>
     <p role="status" class="sr-only">{{ announcement }}</p>
-    <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog" aria-labelledby="schedule-calendar-heading"
+    <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog glass-surface" aria-labelledby="schedule-calendar-heading"
       @cancel.prevent="closeCalendar" @click.self="closeCalendar">
-      <ScheduleCalendar v-model:day="calendarDay" v-model:course-id="calendarCourse"
-        v-model:group="calendarGroup" :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
-        :lessons="calendarLessons" :loading="calendarResult.loading" :error="calendarResult.error"
+      <ScheduleCalendar v-model:day="calendarDay" v-model:hidden-groups="hiddenGroups"
+        :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
+        :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"
+        :save-lesson="saveCalendarLesson" :delete-lesson="deleteCalendarLesson"
         @retry="calendar.retry" @close="closeCalendar" />
     </dialog>
     <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="subjects" :submit="submitHistoryAction"
@@ -361,11 +381,10 @@ onUnmounted(() => {
 .current-subject .icon { width: 1rem; height: 1rem; }
 .workspace-loading { margin: auto; color: var(--secondary); }
 .calendar-dialog {
-  width: min(68rem, calc(100% - 2rem)); height: min(48rem, calc(100dvh - 2rem)); max-width: none; max-height: none;
-  padding: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: 1.25rem;
-  color: var(--ink); background: var(--surface);
+  width: min(78rem, calc(100% - 2rem)); height: min(52rem, calc(100dvh - 2rem)); max-width: none; max-height: none;
+  padding: 0; overflow: hidden; border-radius: var(--panel-radius); color: var(--ink);
 }
-.calendar-dialog::backdrop { background: rgb(0 0 0 / .34); }
+.calendar-dialog::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: no-preference) {
   .calendar-dialog[open] { animation: calendar-open 165ms cubic-bezier(.2,.75,.25,1); }
   @keyframes calendar-open { from { opacity: 0; transform: translateY(.35rem); } }
@@ -395,7 +414,7 @@ onUnmounted(() => {
   height: calc(100dvh - var(--drawer-top) - var(--drawer-bottom)); max-height: none; max-width: none;
   padding: 0; margin: 0; border: 0; overflow: visible; color: var(--ink); background: transparent;
 }
-.mobile-drawer::backdrop { background: rgb(0 0 0 / .22); }
+.mobile-drawer::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: no-preference) {
   .app-shell.has-sidebar { transition: grid-template-columns 220ms cubic-bezier(.2,.75,.25,1); }
   .mobile-drawer {

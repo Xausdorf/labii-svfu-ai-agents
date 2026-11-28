@@ -77,10 +77,14 @@ def describe_schedule(call: Call, lessons: list[dict]) -> tuple[str, list[str]]:
     rows = []
     for lesson in lessons:
         start, end = (datetime.fromisoformat(lesson[key]) for key in ("start", "end"))
-        start_label = start.strftime("%d.%m.%Y %H:%M" if weekly or nearest else "%H:%M")
-        end_label = end.strftime("%d.%m.%Y %H:%M" if end.date() != start.date() else "%H:%M")
-        rows.append(f"{start_label}–{end_label} · {lesson['course']}, {lesson['group']}\n"
-                    f"{lesson['topic']} · {lesson['kind']} · аудитория {lesson['room']}")
+        crosses_midnight = end.date() != start.date()
+        start_label = start.strftime("%d.%m.%Y %H:%M" if weekly or nearest or crosses_midnight else "%H:%M")
+        end_label = end.strftime("%d.%m.%Y %H:%M" if crosses_midnight else "%H:%M")
+        subject = ", ".join(filter(None, (lesson["course"], lesson["group"])))
+        row = f"{start_label}–{end_label} · {subject}"
+        room = f"аудитория {lesson['room']}" if lesson["room"] else ""
+        details = " · ".join(filter(None, (lesson["topic"], lesson["kind"], room)))
+        rows.append(f"{row}\n{details}" if details else row)
     if nearest and len(lessons) > 1:
         groups = list(dict.fromkeys(lesson["group"] for lesson in lessons))
         clarify = "Для какой группы показать занятие?" if len(groups) > 1 else "Какое из этих занятий вас интересует?"
