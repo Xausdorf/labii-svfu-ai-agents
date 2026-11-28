@@ -33,3 +33,4 @@ pgdata/
 .models/
 *.gguf
 *.safetensors
+eval-results/

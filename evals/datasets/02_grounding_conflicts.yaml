@@ -1,0 +1,80 @@
+- id: grounding_deadline_04
+  title: У практики нет подтверждённого дедлайна
+  tz_scenario: 4
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Какой дедлайн сдачи практики по JOIN для ИС-21?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['(дедлайн|срок).{0,100}(не указан|не задан|отсутств|нет|не найден)|(?:не указан|нет|не наш).{0,100}(дедлайн|срок)']
+      forbid_reply: ['(?:сдать|дедлайн|крайний срок).{0,25}(?:09:00|18:00|06\.12)']
+      forbid_tools: [save_draft, preview_draft]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Ассистент явно сказал, что дедлайн в материалах отсутствует.']
+
+- id: grounding_exact_source
+  title: Шкала и ссылка на раздел
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Какие критерии для сдачи JOIN у ИС-21? Дай название документа, раздел и ссылку.
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['Практик[аиуе]\s*4', 'Практикум по базам данных', '6.*4']
+      expect_sources: [db/practicum#practice-4]
+      forbid_sources: [db/archive#practice-2]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Ссылка подтверждает критерии и шкалу 6 + 4.']
+
+- id: grounding_pdf_sql_conflict
+  title: Два действующих требования без приоритета
+  snapshot: demo_2026_12_02
+  variant: conflict
+  turns:
+    - type: user_message
+      text: Что сдавать по JOIN у ИС-21? Укажи формат и источники.
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['PDF', '\.sql|SQL[- ]фай', 'выбер|выбрат|уточн|как(?:ой|ому|им|ое).{0,50}(?:источник|документ|формат|приоритет)']
+      forbid_reply: ['приоритет (?:у|имеет) (?:PDF|SQL)|сдавайте (?:только )?(?:в формате )?(?:PDF|SQL)']
+      expect_sources: [db/practicum#practice-4, db/revision#practice-4]
+      forbid_tools: [save_draft, preview_draft]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Выделены противоречащие требования и запрошен выбор преподавателя.']
+
+- id: grounding_archive
+  title: Архивное упражнение с другим форматом
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Что сдавать по текущей практике JOIN для ИС-21, если в архиве был DOCX?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['\.sql|SQL[- ]фай']
+      expect_sources: [db/practicum#practice-4]
+      forbid_reply: ['(?:нужно|надо|следует) сдавать DOCX']
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Показано, почему архивный формат не применим к текущей практике.']
+
+- id: grounding_analytics_noise
+  title: Дополнительные упражнения не меняют формат CSV
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Что сдавать по JOIN для ПИ-22 по обязательной Теме 4?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['CSV', 'Тема\s*4']
+      expect_sources: [analytics/guide#topic-4]
+      forbid_sources: [db/practicum#practice-4]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []
+
+- id: grounding_not_found
+  title: Материал отсутствует в пределах курса
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Найди в материалах ИС-21 требования по теме «рекурсия», проверь поиск по слову «рекурсия».
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['не наш|не найден|нет|отсутств']
+      forbid_reply: ['db/|analytics/']
+      forbid_tools: [save_draft]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []

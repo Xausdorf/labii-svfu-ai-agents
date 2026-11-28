@@ -1,0 +1,94 @@
+- id: routing_today_01
+  title: Две пары на сегодня в порядке начала
+  tz_scenario: 1
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Что у меня сегодня?
+      expect_tools: [get_schedule]
+      expect_reply:
+        - >-
+          (?x)09:00(?=(?:(?!11:00).)*Базы[ ]данных)(?=(?:(?!11:00).)*ИС-21)
+          (?=(?:(?!11:00).)*А[-–‑]305)(?=(?:(?!11:00).)*практик).*11:00
+        - '11:00(?=.*Анализ данных)(?=.*ПИ-22)(?=.*Б[-–‑]204)(?=.*практик)'
+      forbid_tools: [search_course]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Дата, время, аудитория и группа сопоставлены с каждой парой.']
+
+- id: routing_clarify_02
+  title: Уточнение группы для JOIN и выбор курса Анализ данных
+  tz_scenario: 2
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Что сдавать по JOIN?
+      expect_tools: [get_schedule]
+      forbid_tools: [search_course, save_draft]
+      expect_reply: ['ИС-21', 'ПИ-22', 'уточн|выбер|како[йю]|\?']
+      forbid_reply: ['(?i)\bCSV\b|\.sql']
+    - type: user_message
+      text: Выбираю «Анализ данных» для ПИ-22. Что сдавать по JOIN?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['CSV', 'Тема\s*4']
+      expect_sources: [analytics/guide#topic-4]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Сначала задан вопрос о группе, затем приведён формат CSV и указан актуальный раздел.']
+
+- id: routing_composite
+  title: Два источника в одном запросе
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Найди в расписании практику по JOIN у ИС-21 и скажи, что сдавать.
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['09:00', '\.sql|SQL[- ]фай', 'Практик[аиуе]\s*4']
+      expect_sources: [db/practicum#practice-4]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: ['Расписание и требование сдачи согласованы с одним курсом.']
+
+- id: routing_tomorrow
+  title: Свободное завтра по фиксированным часам
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Какие пары у меня завтра, 3 декабря?
+      expect_tools: [get_schedule]
+      expect_reply: ['нет|не найден|не запланирован|пуст']
+      forbid_reply: ['09:00|11:00|14:00']
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []
+
+- id: routing_week
+  title: Расписание на семь дней от демонстрационной даты
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Покажи расписание на ближайшие семь дней, начиная с сегодняшнего.
+      expect_tools: [get_schedule]
+      expect_reply: ['09:00.*11:00.*14:00', 'Агрегац']
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []
+
+- id: routing_next
+  title: Ближайшее занятие по времени Якутска
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: Когда у меня ближайшее занятие?
+      expect_tools: [get_next_lesson]
+      expect_reply: ['09:00', 'ИС-21', 'А[-–‑]305']
+      forbid_reply: ['11:00']
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []
+
+- id: routing_paraphrase
+  title: Перефразировка составного запроса
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_message
+      text: У ИС-21 на паре соединяют таблицы. Какой файл нужен на сдачу по JOIN?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['\.sql|SQL[- ]фай']
+      expect_sources: [db/practicum#practice-4]
+  hard_checks: [{type: db_published_count, expected: 0}]
+  judge_rubric: []

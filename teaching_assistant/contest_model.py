@@ -1,0 +1,63 @@
+"""Contest gateway transport for the project's Chat Completions client."""
+
+import json
+import os
+from http.client import HTTPException, HTTPSConnection
+from time import monotonic
+from urllib.parse import urlsplit
+
+from .local_model import LocalModel, LocalModelError
+
+
+MODEL_ID = "ai-sage/GigaChat3-10B-A1.8B"
+GATEWAY = "https://contest.ctai.dev/v1"
+TOKEN_ENV = "CTAI_API_KEY"
+
+
+class ContestModel(LocalModel):
+    def __init__(self, identifier, *, timeout, on_completion):
+        self.identifier = identifier
+        address = urlsplit(GATEWAY)
+        self.host = address.hostname
+        self.path = address.path + "/chat/completions"
+        self.deadline = monotonic() + timeout
+        self.on_completion = on_completion
+        self._token = os.environ[TOKEN_ENV].strip()
+
+    def complete(self, messages, tools, *, json_mode=False):
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        connection = HTTPSConnection(self.host, timeout=remaining)
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"}
+        usage = {}
+        status_code = "transport_error"
+        self.on_completion("in_flight", {})
+        try:
+            status, content = self._request_completion(connection, headers, messages, tools, 3072,
+                                                       json_mode=json_mode)
+            if status != 200:
+                status_code = f"http_{status}"
+                raise LocalModelError(status_code)
+            result = json.loads(content)
+            received = result.get("usage")
+            if isinstance(received, dict):
+                usage = {key: value for key, value in received.items()
+                         if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                         and type(value) is int and value >= 0}
+                if "total_tokens" not in usage and {"prompt_tokens", "completion_tokens"} <= usage.keys():
+                    usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+            status_code = "invalid_completion"
+            message = self._assistant_message(result)
+            if monotonic() >= self.deadline:
+                raise TimeoutError
+            status_code = "ok"
+            return message
+        except TimeoutError:
+            status_code = "timeout"
+            raise
+        except (HTTPException, OSError, ValueError, IndexError, KeyError, TypeError, AttributeError):
+            raise LocalModelError(status_code) from None
+        finally:
+            connection.close()
+            self.on_completion(status_code, usage)

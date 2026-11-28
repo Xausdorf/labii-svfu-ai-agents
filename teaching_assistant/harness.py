@@ -36,6 +36,15 @@ class Observation:
 Model = Callable[[str, tuple[ToolSpec, ...], tuple[Observation, ...]], Call | str]
 
 
+class ToolFailure(RuntimeError):
+    """Allow tools to expose a fixed failure code without exposing exception text."""
+
+    def __init__(self, status: str):
+        if status not in {"timeout", "http_500", "confirmation_required", "invalid_file"}:
+            raise ValueError("Unrecognized tool failure")
+        self.status = status
+
+
 def _invoke(tool: Tool | None, call: Call) -> Observation:
     if tool is None:
         return Observation(call, error="unknown_tool")
@@ -49,6 +58,8 @@ def _invoke(tool: Tool | None, call: Call) -> Observation:
 
     try:
         return Observation(call, value=tool.handler(**call.arguments))
+    except ToolFailure as error:
+        return Observation(call, error=error.status)
     except ValueError:
         return Observation(call, error="invalid_arguments")
     except Exception:
@@ -82,10 +93,15 @@ def run(
             return step
         if not isinstance(step, Call):
             raise TypeError("Expected a Call or a final answer")
+        tool = registry.get(step.name) if isinstance(step.name, str) else None
         if len(observations) >= max_calls:
+            if on_trace is not None:
+                on_trace({
+                    "request_id": request_id, "trace_id": trace_id,
+                    "tool": tool.spec.name if tool else "<unknown>", "status": "call_limit",
+                })
             raise RuntimeError("Tool call limit exceeded")
 
-        tool = registry.get(step.name) if isinstance(step.name, str) else None
         result = _invoke(tool, step)
         observations.append(result)
         if on_trace is not None:
