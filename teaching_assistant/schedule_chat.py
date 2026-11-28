@@ -3,17 +3,19 @@
 import re
 from datetime import date, datetime, timedelta
 
+from .calendar_dates import CalendarDateQuestion, WEEKDAY, calendar_date
+
 from .courses import CourseCatalog, reference_time, schedule_end
 from .harness import Call
 
 
-def _course_filter(question: str, catalog: CourseCatalog) -> str | None:
+def course_filter(question: str, courses) -> str | None:
     def name_words(text: str) -> list[str]:
         return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
                 for word in re.findall(r"\w+", text.casefold())]
 
     words = name_words(question)
-    for course in catalog.list_courses():
+    for course in courses:
         name = name_words(course["name"])
         if any(words[i:i + len(name)] == name for i in range(len(words))):
             return course["id"]
@@ -30,29 +32,47 @@ def _course_filter(question: str, catalog: CourseCatalog) -> str | None:
 
 
 def schedule_call(
-    question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None
+    question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None, history=()
 ) -> Call | None:
     words = question.casefold()
-    nearest = bool(re.search(r"\b(?:ближайш|следующ)\w*\b(?!\s+(?:недел|дн))|\bдальше\b", words))
+    period_words = words
+    if (len(history) >= 2 and history[-1]["role"] == "assistant"
+            and history[-1]["content"].startswith(("Уточните дату", "Уточните одну дату"))
+            and history[-2]["role"] == "user" and not re.search(r"расписани|пар[аыу]|заняти", words)):
+        replacement = calendar_date(words, day)
+        if replacement:
+            day = replacement
+            original = history[-2]["content"].casefold()
+            for earlier in reversed(history[:-2]):
+                if earlier["role"] == "user" and re.search(r"расписани|пар[аыу]|заняти", earlier["content"].casefold()):
+                    if not re.search(r"расписани|пар[аыу]|заняти", original):
+                        original = earlier["content"].casefold()
+                    break
+            words, period_words = original, ""
+            old_group = re.search(r"\b[а-яёa-z]+-\d+\b", original)
+            if not group and old_group:
+                group = old_group[0].upper()
+    nearest = bool(re.search(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)?(?:пар|заняти|лекци)|"
+                             r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b", words))
     if not re.search(r"расписани|что у меня|(?:каки[ех]|какая|какое|когда|есть ли|будут ли|ближайш\w*|следующ\w*)\b.*?\b(?:пар[аыу]?|заняти\w*|лекци\w*)"
-                     r"|\b(?:пара|занятие|лекция)\b.*(?:ближайш|следующ)|(?:пары|занятия)\s+(?:на |сегодня|завтра)", words):
-        return None
-    if "месяц" in words:
+                     r"|\b(?:пара|занятие|лекция)\b.*(?:ближайш|следующ)|(?:пары|занятия)\s+(?:на |сегодня|завтра)"
+                     r"|^\s*(?:пары|занятия|лекции)\b", words):
         return None
     filters = {"group": group.strip()} if group else {}
-    course_id = _course_filter(words, catalog)
+    course_id = course_filter(words, catalog.list_courses())
     if course_id:
         filters["course_id"] = course_id
     try:
-        if "завтра" in words:
-            day += timedelta(days=1)
+        day = calendar_date(period_words, day) or day
         if nearest:
             after = reference_time(day, now).isoformat()
             return Call("get_next_lesson", {"after": after, **filters})
-        if "недел" in words:
+        if "недел" in words and not WEEKDAY.search(words):
             day -= timedelta(days=day.weekday())
             if re.search(r"следующ\w*\s+недел", words):
                 day += timedelta(days=7)
+            if re.search(r"прошл\w*\s+недел", words):
+                day -= timedelta(days=7)
             schedule_end(day, 7)
             return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
     except OverflowError:

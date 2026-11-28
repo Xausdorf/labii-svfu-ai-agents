@@ -7,8 +7,9 @@ from pathlib import Path
 
 import psycopg
 
+from .account_errors import AccountError
 from .accounts import session_key
-from .calendar_edits import VISIBLE_COURSES
+from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
 from .courses import CourseCatalog, YAKUTSK, _lesson_time, matching_fragments, schedule_filters, search_terms
 from .db import connect, database_url
 
@@ -18,25 +19,6 @@ _VISIBLE = """WITH viewer AS (
     SELECT owner FROM sessions WHERE token_hash = %s AND expires > CURRENT_TIMESTAMP
 ), """ + VISIBLE_COURSES
 
-_PERSONAL = """, personal AS (
-    SELECT e.id, e.revision, COALESCE(c.id, 'personal:' || e.course_name) AS course_id,
-           e.course_name AS course, e.group_code, e.topic, e.kind, e.room, e.starts_at, e.ends_at
-    FROM calendar_edits e JOIN viewer v ON v.owner = e.owner
-    LEFT JOIN visible c ON c.id = e.linked_course_id
-    LEFT JOIN catalog_lessons source ON source.id = e.source_lesson_id
-    WHERE NOT e.deleted AND (source.id IS NULL OR source.course_id IN (SELECT id FROM visible))
-)"""
-_SCHEDULE = _PERSONAL + """, lessons AS (
-    SELECT 'catalog:' || l.id AS id, 0::bigint AS revision, c.id AS course_id, c.name AS course,
-           l.group_code, l.topic, l.kind, l.room, l.starts_at, l.ends_at
-    FROM visible c JOIN catalog_lessons l ON l.course_id = c.id
-    WHERE NOT EXISTS (SELECT 1 FROM calendar_edits e JOIN viewer v ON e.owner = v.owner
-                      WHERE e.source_lesson_id = l.id)
-    UNION ALL
-    SELECT id, revision, course_id, course, group_code, topic, kind, room, starts_at, ends_at FROM personal
-)
-SELECT id, revision, course_id, course, group_code AS "group", topic, kind, room, starts_at AS start, ends_at AS "end"
-FROM lessons l """
 _FRAGMENTS = "s.source_id, d.title AS document, s.heading AS section, s.content AS text"
 
 
@@ -53,13 +35,19 @@ class PostgresCatalog(CourseCatalog):
             raise OSError("Учебные данные сейчас недоступны.") from error
 
     def list_courses(self) -> list[dict[str, str]]:
-        return self._read(_PERSONAL + """
+        return self._read(PERSONAL_CTE + """
             SELECT c.id, c.name, COALESCE(g.group_code, '') AS "group"
             FROM visible c LEFT JOIN catalog_course_groups g ON g.course_id = c.id
             UNION
             SELECT course_id, course, group_code FROM personal
             ORDER BY id, "group"
         """)
+
+    def calendar_display_name(self, expected_owner: str | None) -> str:
+        rows = self._read(" SELECT p.id, p.display_name FROM viewer v JOIN profiles p ON p.id=v.owner")
+        if not rows or rows[0]["id"] != expected_owner:
+            raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
+        return rows[0]["display_name"]
 
     def list_materials(self) -> list[dict[str, str]]:
         return self._read(f"""
@@ -82,7 +70,7 @@ class PostgresCatalog(CourseCatalog):
             WHERE c.id = %s ORDER BY d.id, s.source_id
         """, (course_id,))
         if not rows:
-            if self._read(_PERSONAL + " SELECT 1 FROM personal WHERE course_id = %s LIMIT 1", (course_id,)):
+            if self._read(PERSONAL_CTE + " SELECT 1 FROM personal WHERE course_id = %s LIMIT 1", (course_id,)):
                 return []
             raise ValueError("Курс недоступен.")
         return matching_fragments((row for row in rows if row["source_id"] is not None), terms)
@@ -97,7 +85,7 @@ class PostgresCatalog(CourseCatalog):
             condition += ' AND lower(l.group_code COLLATE pg_catalog."und-x-icu") = lower(%s COLLATE pg_catalog."und-x-icu")'
             params.append(group)
         order = " ORDER BY l.starts_at FETCH FIRST 1 ROW WITH TIES" if nearest else " ORDER BY l.starts_at, l.id"
-        rows = self._read(_SCHEDULE + " WHERE " + condition + order, params)
+        rows = self._read(SCHEDULE_ROWS + " WHERE " + condition + order, params)
         for row in rows:
             for key in ("start", "end"):
                 row[key] = row[key].astimezone(YAKUTSK).isoformat()

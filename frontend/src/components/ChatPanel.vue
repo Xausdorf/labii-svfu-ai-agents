@@ -4,6 +4,7 @@ import { assistantMessage, emptyAnswer } from "../chat-messages.js";
 import AssistantReply from "./AssistantReply.vue";
 import CopyReply from "./CopyReply.vue";
 import Composer from "./Composer.vue";
+import CalendarProposalDialog from "./CalendarProposalDialog.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -15,11 +16,41 @@ const props = defineProps({
   mode: String,
   modelLabel: String,
   courses: { type: Array, default: () => [] },
+  profile: Object,
+  applyCalendar: Function,
 });
 const emit = defineEmits(["select-model"]);
 const messages = computed(() => props.chat.messages);
 const busy = computed(() => props.chat.busy);
 const scroll = ref();
+const proposal = ref(null);
+let opener;
+
+function showProposal(message = null) {
+  if (!props.profile || proposal.value) return;
+  opener = document.activeElement;
+  proposal.value = { message };
+}
+async function closeProposal() {
+  proposal.value = null;
+  await nextTick();
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  else document.querySelector("#chat-question")?.focus({ preventScroll: true });
+}
+function applied(result) {
+  const target = proposal.value?.message;
+  const summary = "Сохранено изменений: " + result.applied + "."
+    + (result.skipped ? " Уже учтено в расписании: " + result.skipped + "." : "");
+  if (target) {
+    delete target.calendarChanges;
+    target.text = summary;
+  } else {
+    props.chat.messages.push({ role: "user", text: "Импорт расписания" }, { role: "assistant", text: summary });
+  }
+  props.persist(props.chat);
+  closeProposal();
+  scrollToReply();
+}
 
 function normalized(text) {
   return text.trim().toLowerCase().replace(/[–‑]/g, "-")
@@ -49,17 +80,15 @@ async function ask(text, selectedGroup) {
   const last = chat.messages.at(-1);
   const reply = normalized(text);
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
-  const group = selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
-    || (local && last?.question && matchingCourse?.group);
+  const group = !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+    || (local && last?.question && matchingCourse?.group));
   const question = (group && typeof last?.question === "string" && last.question) || text;
-  const day = (group && last?.day) || props.day;
+  const day = ((group || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
-  const history = local
-    ? chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
-        .slice(-6).map(({ role, text }, i, all) => ({
-          role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
-        }))
-    : undefined;
+  const history = chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
+    .slice(-6).map(({ role, text }, i, all) => ({
+      role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
+    }));
 
   const payload = { question, group: group || undefined, day, model, history };
   chat.messages.push({ role: "user", text, pending: payload });
@@ -81,11 +110,11 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
   persist(chat);
   let message;
   try {
-    const result = await request("/api/ask", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-    });
+    const headers = { "Content-Type": "application/json" };
+    if (props.profile) headers["X-Account-Id"] = props.profile.id;
+    const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(payload) });
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
-    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation);
+    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result);
   } catch (error) {
     message = { role: "service", text: error?.message || "Не удалось получить ответ.", request: payload };
   }
@@ -132,6 +161,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"
               @click="ask(group, group)">{{ group }}</button>
           </div>
+          <button v-if="profile && message.calendarChanges?.length" class="choice-button" type="button"
+            aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
         </article>
         <p v-if="busy" class="chat-pending">Готовлю ответ…</p>
@@ -140,8 +171,10 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     <div class="composer-dock">
       <Composer :disabled="busy" :model-label="modelLabel" :show-example="!messages.length"
         :models="models" :model-id="chat.modelId" :draft="chat.draft" @update:draft="chat.draft = $event"
-        @select-model="emit('select-model', $event)" @send="ask" />
+        @select-model="emit('select-model', $event)" @send="ask" @import-schedule="showProposal()" />
     </div>
+    <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
+      :model="chat.modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
   </section>
 </template>
 
