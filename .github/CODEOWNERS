@@ -1,0 +1,9 @@
+# Human review for changes affecting production or account data.
+/.github/                         @Xausdorf
+/AGENTS.md                        @Xausdorf
+/deploy/                          @Xausdorf
+/teaching_assistant/accounts.py   @Xausdorf
+/teaching_assistant/account_http.py @Xausdorf
+/teaching_assistant/db.py         @Xausdorf
+/teaching_assistant/import_accounts.py @Xausdorf
+/teaching_assistant/migrations/   @Xausdorf

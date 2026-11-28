@@ -1,0 +1,67 @@
+:root {
+  --page: light-dark(#f3f3f1, #222426);
+  --ink: light-dark(#26282a, #f2f3f1);
+  --secondary: light-dark(#505457, #c0c5c6);
+  --surface: light-dark(#fafbf9, #303335);
+  --user-fill: light-dark(#e4e6e5, #383c3e);
+  --accent: light-dark(#41494c, #dce0df);
+  --on-accent: light-dark(#fff, #252a2b);
+  --button-hover: light-dark(#30383a, #f0f2f0);
+  --glass-fill: var(--surface);
+  --glass-filter: none;
+  --glass-rim: light-dark(#a0a5a8, #64696c);
+  --glass-glint: light-dark(#fffffff2, #ffffff3b);
+  --glass-shadow: inset 0 1px 0 var(--glass-glint), inset 0 -1px 0 light-dark(#ffffff80, #ffffff09),
+    0 6px 20px -10px light-dark(#414d536b, #07080996);
+  --arc-light: light-dark(#ffffffed, #c9d2d33b);
+  --arc-shade: light-dark(#84939333, #080c0f68);
+  --arc-tint: light-dark(#c0d0ce65, #8a9b9a28);
+  --scene:
+    radial-gradient(ellipse 83% 103% at 98% -41%, transparent 58%, var(--arc-tint) 65%, var(--arc-shade) 68%,
+      var(--arc-light) 68.6%, transparent 71%),
+    radial-gradient(ellipse 78% 107% at -24% 117%, transparent 59%, var(--arc-tint) 70%,
+      var(--arc-light) 72.5%, var(--arc-shade) 73.2%, transparent 81%),
+    linear-gradient(125deg, light-dark(#e3e7e5, #272d2c), var(--page) 45%, var(--page) 66%, light-dark(#e7e4e4, #292728));
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-filter: blur(20px) saturate(1.17);
+    --glass-fill: linear-gradient(145deg, light-dark(#ffffff9e, #ffffff16), transparent 48%),
+      light-dark(rgb(248 250 248 / .65), rgb(48 52 54 / .78));
+    --glass-rim: light-dark(#b0b7b6aa, #81888973);
+  }
+}
+
+.app-shell { background-color: var(--page); background-image: var(--scene); }
+.glass-surface, .composer::before {
+  border: 1px solid var(--glass-rim); background: var(--glass-fill); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+}
+.composer::before { border-radius: 1.45rem; border-color: color-mix(in srgb, var(--stroke) 66%, var(--glass-rim)); }
+.composer:focus-within::before { border-color: var(--focus); }
+.send-button:enabled { box-shadow: inset 0 1px 1px var(--glass-glint); }
+.chat-welcome h1 { font-weight: 560; }
+
+/* Keep reflections quieter behind a page of text than on the empty chat. */
+:root:has(.messages, .account-view) {
+  --arc-light: light-dark(#ffffff70, #c9d2d312);
+  --arc-shade: light-dark(#84939316, #080c0f30);
+  --arc-tint: light-dark(#c0d0ce30, #8a9b9a12);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .appearance-control button, .workspace-bar .open-sidebar { transition: transform 140ms ease-out, background-color 140ms ease-out; }
+  .appearance-control button:active, .workspace-bar .open-sidebar:active { transform: scale(.96); }
+}
+
+/* Keep the solid treatment for users who reduce transparency or increase contrast. */
+:root[data-low-vision] {
+  --glass-fill: var(--surface); --glass-rim: var(--stroke); --glass-shadow: none;
+  --glass-filter: none; --glass-glint: transparent; --scene: none;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root {
+    --glass-fill: var(--surface); --glass-rim: var(--stroke); --glass-shadow: none;
+    --glass-filter: none; --glass-glint: transparent; --scene: none;
+  }
+}

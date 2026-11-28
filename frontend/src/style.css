@@ -1,0 +1,232 @@
+:root {
+  color-scheme: light dark;
+  font: 100%/1.5 "Source Sans 3 Variable", "Segoe UI", sans-serif;
+  --page: light-dark(#f7f7f7, #222222);
+  --ink: light-dark(#29292b, #efefef);
+  --secondary: light-dark(#626264, #bdbdbf);
+  --stroke: #858587;
+  --accent: light-dark(#56535a, #c8c5cc);
+  --user-fill: light-dark(#eae9eb, #353436);
+  --surface: light-dark(#ffffff, #2b2b2b);
+  --calendar-track: light-dark(#edf0f2, #363c41);
+  --calendar-slot: light-dark(#406d97, #79a4cc);
+  --calendar-slot-ink: light-dark(#fff, #102232);
+  --calendar-now: light-dark(#a33630, #ff9993);
+  --focus: light-dark(#625e68, #d5d2d9);
+  --on-accent: light-dark(#ffffff, #252427);
+  --button-hover: light-dark(#454249, #d9d6dc);
+  --disabled-fill: light-dark(#e6e6e6, #414143);
+  --disabled-ink: light-dark(#666568, #bfbec1);
+  --error: light-dark(#893e46, #eab1b7);
+  --shadow: light-dark(#00000009, #00000020);
+  --column: 43rem;
+  --gutter: clamp(1rem, 4vw, 2.5rem);
+  color: var(--ink);
+  background: var(--page);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body, h1, p { margin: 0; }
+button, textarea { font: inherit; color: inherit; }
+button, summary { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.icon { width: 1.2rem; height: 1.2rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+.calendar-now-line {
+  position: absolute; inset-inline: 0; height: 0; pointer-events: none; color: var(--calendar-now);
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: inherit;
+}
+.calendar-now-line::before, .calendar-today-line { filter: drop-shadow(0 1px 0 var(--surface)); }
+.calendar-now-line::before {
+  content: ""; position: absolute; top: 0; inset-inline: var(--now-rule-start, 0) 0; height: 1px;
+  background: repeating-linear-gradient(to right, currentColor 0 3px, transparent 3px 8px);
+}
+.calendar-today-line { position: relative; top: -1px; height: 2px; background: currentColor; }
+.calendar-today-line::before {
+  content: ""; position: absolute; inset-inline-start: 0; top: 50%; transform: translateY(-50%);
+  width: .5rem; height: .5rem; border-radius: 50%; background: currentColor;
+}
+@media (forced-colors: active) {
+  .calendar-now-line { forced-color-adjust: none; color: ButtonText; --surface: Canvas; }
+}
+
+.workspace { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+.appearance-control { display: flex; flex: none; justify-content: flex-end; padding: .5rem var(--gutter); }
+.theme-toggle { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; color: var(--secondary); background: transparent; border: 0; border-radius: 50%; }
+.theme-toggle:hover { color: var(--ink); background: var(--user-fill); }
+.chat-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
+.chat-panel ::selection { background: var(--accent); color: var(--on-accent); }
+.chat-welcome, .messages, .composer-dock, .connection-error {
+  width: min(var(--column), calc(100% - 2 * var(--gutter)));
+  margin-inline: auto;
+}
+.chat-panel.is-empty { min-height: min-content; justify-content: center; padding-bottom: clamp(0rem, 8vh, 5rem); }
+.is-empty .chat-scroll { flex: none; overflow: visible; }
+.chat-welcome { text-align: center; padding-bottom: 1.65rem; }
+.chat-welcome h1 { font-size: 2.75rem; font-weight: 530; letter-spacing: -.032em; line-height: 1.12; text-wrap: balance; }
+
+.composer-dock { flex: none; padding-block: .75rem max(1rem, env(safe-area-inset-bottom)); }
+.is-empty .composer-dock { padding-top: 0; }
+.composer {
+  --entry-inset: 1.125rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "input input" "model send";
+  align-items: center;
+  gap: .375rem 0;
+  isolation: isolate;
+  position: relative;
+}
+.composer::before {
+  content: "";
+  grid-area: 1 / 1 / -1 / -1;
+  z-index: -1;
+  place-self: stretch;
+  pointer-events: none;
+  border: 1px solid var(--stroke);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.composer:focus-within::before { border-color: var(--focus); }
+.composer:has(textarea:focus-visible)::before {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+/* The entire writing surface carries the keyboard focus ring. */
+.composer:has(textarea:focus-visible) textarea { outline: none; }
+.composer textarea {
+  grid-area: input;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 2lh;
+  max-height: min(12rem, 30vh);
+  margin: var(--entry-inset) 0 0;
+  padding: 0 var(--entry-inset);
+  border: 0;
+  background: transparent;
+  caret-color: var(--ink);
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
+  font-size: 1.125rem;
+  line-height: 1.5;
+}
+.composer textarea::placeholder { color: var(--secondary); opacity: 1; }
+.model-label {
+  grid-area: model;
+  min-width: 0;
+  margin: 0 .5rem .5rem var(--entry-inset);
+  color: var(--secondary);
+  font-size: .9rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.model-select {
+  justify-self: start; max-width: calc(100% - var(--entry-inset) - .5rem);
+  min-height: 2rem; margin-inline-start: calc(var(--entry-inset) - .375rem); padding-inline: .375rem;
+  border: 0; border-radius: .375rem; background: transparent; font-family: inherit;
+  text-overflow: ellipsis; cursor: pointer;
+}
+.model-select option { color: var(--ink); background: var(--surface); }
+.send-button {
+  grid-area: send;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0 .625rem .5rem 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.send-button:active:enabled { background: var(--button-hover); }
+.send-button:disabled { background: var(--disabled-fill); color: var(--disabled-ink); cursor: default; }
+
+/* In a conversation, the model name sits below the compact field. */
+:where(.chat-panel:not(.is-empty)) {
+  .composer { grid-template-areas: "input send" "model model"; }
+  .composer::before { grid-row: 1; }
+  .composer textarea { min-height: 1lh; margin-block: .75rem; padding-inline: var(--entry-inset) .5rem; }
+  .model-label { margin: 0 .375rem; }
+  .send-button { margin: .4rem .45rem .4rem .15rem; }
+}
+.composer-example { display: flex; justify-content: center; margin-top: .55rem; }
+.composer-example button {
+  min-height: 2.75rem; max-width: 100%; padding: .4rem .2rem;
+  border: 0; background: transparent; color: var(--accent);
+  font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; text-wrap: pretty;
+}
+.composer-example span { margin-inline-end: .45em; color: var(--secondary); }
+.composer-example button:hover { text-decoration: underline; text-underline-offset: .2em; }
+
+.messages { display: flex; flex-direction: column; gap: 1.25rem; padding-block: clamp(1.5rem, 5vh, 3rem) 1rem; }
+.chat-message { min-width: 0; font-size: 1.125rem; line-height: 1.55; overflow-wrap: anywhere; }
+.chat-message.assistant { width: min(100%, 68ch); }
+.chat-message.user {
+  align-self: flex-end; max-width: min(85%, 58ch); padding: .625rem 1rem;
+  background: var(--user-fill); border-radius: 1rem 1rem .375rem 1rem;
+}
+.chat-message + .chat-message.user { margin-block-start: .875rem; }
+.message-body:not(.formatted-reply), .source-detail p { white-space: pre-wrap; }
+.message-sources { margin-top: 1.1rem; padding-top: .8rem; border-top: 1px solid color-mix(in srgb, var(--stroke) 35%, transparent); }
+.sources-heading { margin: 0; font-size: .9rem; line-height: 1.4; font-weight: 620; color: var(--secondary); }
+.source-section { color: var(--secondary); }
+.message-choices { margin-top: .65rem; }
+.message-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+.choice-button {
+  max-width: 100%; min-height: 2.75rem; padding: .35rem .9rem;
+  border: 1px solid var(--stroke); border-radius: .55rem;
+  background: var(--surface); color: var(--accent); font-size: .97rem; overflow-wrap: anywhere;
+}
+.choice-button:hover { border-color: var(--accent); }
+.source-detail { min-width: 0; font-size: .9375rem; }
+.source-detail summary {
+  display: inline-grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
+  gap: .45rem; max-width: 100%; min-height: 2.75rem; padding-block: .5rem;
+  color: var(--accent); list-style: none; line-height: 1.45; overflow-wrap: anywhere;
+}
+.source-detail summary:hover { text-decoration: underline; text-underline-offset: .18em; }
+.source-detail summary::-webkit-details-marker { display: none; }
+.source-detail summary .icon { align-self: start; width: 1rem; height: 1rem; margin-block-start: .22rem; }
+.source-detail summary::after {
+  content: ""; align-self: start; width: .35rem; height: .35rem; margin: .45rem .2rem 0 0;
+  border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg);
+}
+.source-detail[open] summary::after { transform: rotate(225deg); }
+.source-detail p { margin: 0 0 .75rem 1.45rem; color: var(--secondary); line-height: 1.55; }
+.chat-pending { color: var(--secondary); font-size: .95rem; }
+.connection-error { padding-top: .8rem; font-size: .95rem; color: var(--error); }
+.connection-error button { min-height: 2.75rem; border: 0; background: transparent; color: inherit; text-decoration: underline; }
+
+@media (hover: hover) {
+  .model-select:hover { background: var(--user-fill); color: var(--ink); }
+  .send-button:hover:enabled { background: var(--button-hover); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer::before { transition: border-color 120ms ease-out; }
+  .send-button { transition: background-color 120ms ease-out, color 120ms ease-out; }
+  .send-button .icon { transition: transform 120ms ease-out; }
+  .send-button:active:enabled .icon { transform: scale(.9); }
+}
+@media (pointer: coarse) {
+  .model-select { min-height: 2.75rem; }
+}
+@media (max-width: 37.5rem) {
+  .chat-welcome { padding-bottom: 1.25rem; }
+  .chat-welcome h1 { font-size: 2.125rem; }
+  .composer { --entry-inset: .875rem; }
+  .composer-dock { padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+  .chat-message.user { max-width: 92%; }
+}
+@media (max-height: 27.5rem) {
+  .chat-panel.is-empty { padding-bottom: 0; }
+  .chat-welcome { padding-block: .35rem .55rem; }
+  .composer-example { margin-top: .1rem; }
+}

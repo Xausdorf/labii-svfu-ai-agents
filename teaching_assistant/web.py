@@ -1,0 +1,303 @@
+"""Локальный веб-интерфейс к инструментам преподавателя."""
+
+import argparse
+import json
+import mimetypes
+import re
+from datetime import date, datetime, timedelta
+from http.cookies import CookieError
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from .account_http import check_origin, handle_account_request, https_origin, session_token
+from .accounts import AccountError
+from .catalog_db import PostgresCatalog
+from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
+from .db import database_url
+from .demo import DEMO_DAY
+from .harness import Call, Observation, ToolSpec, run
+from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory
+from .schedule_chat import describe_schedule, schedule_call
+
+
+STATIC = Path(__file__).with_name("static") / "dist"
+
+
+def selected_day(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
+
+
+def server_time(clock_mode: str) -> datetime:
+    if clock_mode == "live":
+        return datetime.now(YAKUTSK).replace(microsecond=0)
+    if clock_mode == "demo":
+        return reference_time(date.fromisoformat(DEMO_DAY))
+    raise ValueError("Режим часов должен быть live или demo.")
+
+
+def workspace(catalog: CourseCatalog, day: str | None = None, model: LocalModel | None = None, *, clock_mode: str = "demo") -> dict:
+    now = server_time(clock_mode)
+    selected = selected_day(day) if day is not None else now.date()
+    day = selected.isoformat()
+    return {
+        "day": day,
+        "now": (now if clock_mode == "live" else reference_time(selected)).isoformat(),
+        "clockMode": clock_mode,
+        "mode": "local" if model else "demo",
+        "model": model.identifier if model else None,
+        "lessons": catalog.get_schedule(day=day),
+        "courses": catalog.list_courses(),
+        "materials": catalog.list_materials(),
+    }
+
+
+def calendar(catalog: CourseCatalog, query: dict[str, list[str]]) -> dict:
+    starts = query.get("start", [])
+    if len(starts) != 1 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", starts[0]):
+        raise ValueError("Укажите одну начальную дату в формате ГГГГ-ММ-ДД.")
+    start = selected_day(starts[0])
+    durations = query.get("days", ["7"])
+    if durations not in (["1"], ["7"]):
+        raise ValueError("Выберите период в 1 или 7 дней.")
+    days = int(durations[0])
+    end = schedule_end(start, days)
+    filters = {}
+    for key in ("course_id", "group"):
+        if key in query:
+            values = query[key]
+            if len(values) != 1 or not values[0].strip():
+                raise ValueError(f"Укажите одно непустое значение {key}.")
+            filters[key] = values[0].strip()
+    return {"start": start.isoformat(), "days": days, "timezone": "Asia/Yakutsk",
+            "lessons": catalog.schedule_between(start, end, **filters)}
+
+
+def chat_history(value: object) -> list[dict[str, str]]:
+    if not isinstance(value, list) or len(value) > 6:
+        raise ValueError("Передайте до шести предыдущих реплик.")
+    result = []
+    for message in value:
+        if not isinstance(message, dict) or set(message) != {"role", "content"}:
+            raise ValueError("В каждой реплике нужны только role и content.")
+        role, content = message["role"], message["content"]
+        if role not in ("user", "assistant") or not isinstance(content, str) or not 0 < len(content) <= 2000:
+            raise ValueError("Допустимы реплики пользователя и ассистента длиной до 2000 символов.")
+        result.append({"role": role, "content": content})
+    if sum(len(message["content"]) for message in result) > 4000:
+        raise ValueError("Сократите историю до 4000 символов.")
+    return result
+
+
+def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo") -> dict:
+    question = payload.get("question")
+    if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+        raise ValueError("Введите вопрос длиной до 2000 символов.")
+    group = payload.get("group")
+    if group is not None and (not isinstance(group, str) or not group.strip()):
+        raise ValueError("Укажите группу или оставьте выбор пустым.")
+    question = question.strip()
+    words = question.casefold().replace("‑", "-").replace("–", "-")
+    now = server_time(clock_mode)
+    day = selected_day(payload.get("day", now.date().isoformat()))
+    anchor = reference_time(day, now)
+    mentioned_group = re.search(r"\b[а-яёa-z]+-\d+\b", words)
+    if mentioned_group:
+        group = mentioned_group.group().upper()
+    deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|когда сдат", words))
+    material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
+    schedule = None if material or deadline else schedule_call(words, day, group, catalog, now=anchor)
+    if model:
+        return model.ask(catalog, question, day.isoformat(), group, chat_history(payload.get("history", [])),
+                         schedule=schedule, now=anchor)
+    if not schedule and "завтра" in words:
+        if day == date.max:
+            raise ValueError("Следующая дата выходит за пределы расписания.")
+        day += timedelta(days=1)
+
+    topic = "join" if re.search(r"\bjoin\b", words) else None
+    if "агрегац" in words:
+        topic = "агрегац"
+    deadline_for_lesson = deadline and (topic or not re.search(r"\bпо (?!практике\b|заданию\b)", words))
+    sources, trace, choices = [], [], []
+
+    def next_step(_prompt: str, _specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
+        if not history:
+            if schedule:
+                return schedule
+            if not ((topic and material) or deadline_for_lesson):
+                return "Могу показать расписание на день или неделю, найти ближайшее занятие и проверить требования к практике по JOIN."
+            args = {"day": day.isoformat()}
+            if group:
+                args["group"] = group.strip()
+            return Call("get_schedule", args)
+
+        last = history[-1]
+        if last.error:
+            return "Источник сейчас недоступен. Повторите запрос позже."
+        if schedule:
+            answer, groups = describe_schedule(schedule, last.value)
+            choices.extend(groups)
+            return answer
+        if last.call.name == "get_schedule":
+            rows = last.value
+            candidates = [row for row in rows if topic is None or topic in row["topic"].casefold()]
+            if not candidates:
+                return f"На {day:%d.%m.%Y} подходящего занятия в расписании нет."
+            if len(candidates) > 1:
+                choices.extend(dict.fromkeys(row["group"] for row in candidates))
+                return "Для какой группы найти требования? На эту дату подходят несколько занятий."
+            lesson = candidates[0]
+            return Call("search_course", {"course_id": lesson["course_id"], "query": lesson["topic"]})
+
+        fragments = last.value
+        if not fragments:
+            return "В материалах этого курса сведений по теме не найдено."
+        sources.extend({**item, "course_id": last.call.arguments["course_id"]} for item in fragments)
+        if deadline:
+            dated = [item for item in sources if re.search(r"дедлайн|срок|сдать до", item["text"].casefold())]
+            if not dated:
+                return "Срок сдачи в найденных материалах не указан. Его нужно уточнить у преподавателя."
+            return "\n\n".join(item["text"] for item in dated)
+        return "\n\n".join(item["text"] for item in fragments)
+
+    answer = run(question, next_step, course_tools(catalog), on_trace=trace.append)
+    return {"answer": answer, "sources": sources, "trace": trace, "choices": choices}
+
+
+class Handler(BaseHTTPRequestHandler):
+    models = ModelDirectory()
+    clock_mode = "demo"
+    public_origin: str | None = None
+
+    def catalog(self) -> PostgresCatalog:
+        try:
+            token = session_token(self.headers)
+        except CookieError:
+            token = None
+        return PostgresCatalog(database_url(), token)
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self.command == "GET" and self.path == "/healthz":
+            return True
+        try:
+            check_origin(self, self.public_origin, api=urlsplit(self.path).path.startswith("/api/"))
+        except AccountError as error:
+            self.json_reply(error.status, {"error": str(error), "code": error.code})
+            return False
+        except ValueError:
+            self.json_reply(400, {"error": "Проверьте адрес запроса."})
+            return False
+        return True
+
+    def reply(self, status: int, content: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def json_reply(self, status: int, data: dict) -> None:
+        self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    def do_GET(self) -> None:
+        if self.path == "/healthz":
+            self.json_reply(200, {"status": "ok"})
+            return
+        if handle_account_request(self, public_origin=self.public_origin):
+            return
+        url = urlsplit(self.path)
+        if url.path == "/api/models":
+            self.json_reply(200, self.models.options())
+            return
+        if url.path in ("/api/workspace", "/api/calendar"):
+            try:
+                query = parse_qs(url.query, keep_blank_values=True)
+                if url.path == "/api/calendar":
+                    result = calendar(self.catalog(), query)
+                else:
+                    day = query.get("day", [None])[0]
+                    result = workspace(self.catalog(), day, self.models.default, clock_mode=self.clock_mode)
+                self.json_reply(200, result)
+            except ValueError as error:
+                self.json_reply(400, {"error": str(error)})
+            except OSError:
+                self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
+            return
+        if url.path in ("/", "/hero.webp") or re.fullmatch(r"/assets/[\w.-]+\.(?:js|css|woff2?|ttf|png|webp|svg)", url.path):
+            filename = "index.html" if url.path == "/" else url.path[1:]
+            try:
+                content = (STATIC / filename).read_bytes()
+            except FileNotFoundError:
+                if url.path == "/":
+                    self.reply(503, "Соберите интерфейс из папки frontend командами pnpm install --frozen-lockfile и pnpm build.".encode("utf-8"),
+                               "text/plain; charset=utf-8")
+                    return
+            else:
+                mime = "text/javascript" if filename.endswith(".js") else mimetypes.guess_type(filename)[0]
+                self.reply(200, content, mime or "application/octet-stream")
+                return
+        self.json_reply(404, {"error": "Страница не найдена."})
+
+    def do_POST(self) -> None:
+        if handle_account_request(self, public_origin=self.public_origin):
+            return
+        if urlsplit(self.path).path != "/api/ask":
+            self.json_reply(404, {"error": "Страница не найдена."})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.json_reply(415, {"error": "Ожидается запрос в формате JSON."})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16384:
+                raise ValueError("Проверьте размер запроса.")
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("Ожидается объект с полем question.")
+            model = self.models.select(payload["model"]) if "model" in payload else self.models.default
+            self.json_reply(200, ask(self.catalog(), payload, model, clock_mode=self.clock_mode))
+        except LocalModelError as error:
+            self.json_reply(502, {"error": "Не удалось получить ответ модели. Повторите запрос." if self.public_origin else str(error)})
+        except OSError:
+            self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            self.json_reply(400, {"error": "Проверьте формат JSON."})
+        except ValueError as error:
+            self.json_reply(400, {"error": str(error)})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--public-origin", metavar="HTTPS_ORIGIN",
+                        help="внешний HTTPS-адрес интерфейса за прокси, который сохраняет Host")
+    parser.add_argument("--clock", choices=("demo", "live"), default="demo",
+                        help="demo — 02.12.2026 в 08:00, live — текущие дата и время Якутска")
+    parser.add_argument("--local-model", metavar="ID", help="идентификатор модели в LM Studio")
+    parser.add_argument("--local-base-url", help="локальный адрес API LM Studio, включая /v1")
+    args = parser.parse_args()
+    Handler.clock_mode = args.clock
+    try:
+        Handler.public_origin = https_origin(args.public_origin) if args.public_origin is not None else None
+        Handler.models = ModelDirectory(args.local_base_url or DEFAULT_URL, args.local_model,
+                                       discover=Handler.public_origin is None)
+    except ValueError as error:
+        parser.error(str(error))
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

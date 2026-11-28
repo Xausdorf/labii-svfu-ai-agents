@@ -1,0 +1,76 @@
+.appearance-control {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+
+:root[data-low-vision] {
+  font-size: 125%;
+  --page: light-dark(#fff, #101213);
+  --surface: light-dark(#fff, #171a1c);
+  --calendar-track: light-dark(#fff, #171a1c);
+  --calendar-slot: var(--accent);
+  --calendar-slot-ink: var(--on-accent);
+  --ink: light-dark(#121416, #fff);
+  --secondary: light-dark(#333b42, #e0e5e9);
+  --accent: light-dark(#003c79, #b6dcff);
+  --user-fill: light-dark(#e8edf1, #262b30);
+  --on-accent: light-dark(#fff, #101213);
+  --button-hover: light-dark(#002c5a, #e4f3ff);
+  --stroke: light-dark(#49535c, #c1cbd3);
+  --focus: light-dark(#00316b, #ffdc79);
+  --disabled-ink: light-dark(#39434c, #d5dce2);
+  --disabled-fill: light-dark(#e3e8ec, #32393f);
+  --error: light-dark(#781719, #ffbbaf);
+  --shadow: transparent;
+  --gutter: clamp(.75rem, 3vw, 1.6rem);
+}
+:root[data-low-vision] .chat-welcome h1 {
+  font-size: clamp(1.75rem, 4vw, 2.65rem);
+  line-height: 1.2;
+  letter-spacing: normal;
+  font-style: normal;
+  font-weight: 600;
+}
+:root[data-low-vision] .chat-message { font-size: 1.1rem; line-height: 1.65; }
+:root[data-low-vision] .chat-message.assistant { max-width: min(100%, 62ch); }
+:root[data-low-vision] .composer textarea { font-size: 1.1rem; line-height: 1.5; }
+:root[data-low-vision] :is(.model-label, .composer-example button, .composer-example button span,
+  .source-detail, .choice-button, .chat-pending, .connection-error, .low-vision-toggle) {
+  font-size: 1rem;
+}
+:root[data-low-vision] .composer-example button,
+:root[data-low-vision] .source-detail summary { text-decoration: underline; text-underline-offset: .17em; }
+:root[data-low-vision] .source-detail summary {
+  min-height: 2.4rem;
+  align-items: center;
+  padding-block: .25rem;
+}
+:root[data-low-vision] button { min-height: 2.4rem; min-width: 2.4rem; }
+:root[data-low-vision] .formatted-reply code { font-size: .96em; }
+:root[data-low-vision] .formatted-reply pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-low-vision] :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+:root[data-low-vision] .composer:has(textarea:focus-visible)::before {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+:root[data-low-vision] .composer textarea:focus-visible { outline: none; }
+@media (max-height: 30rem) {
+  :root[data-low-vision] .chat-panel.is-empty {
+    display: block;
+    overflow-y: auto;
+    padding-block: .4rem;
+  }
+  :root[data-low-vision] .chat-welcome { padding-bottom: .6rem; }
+}
+@media (forced-colors: active) {
+  .low-vision-toggle[aria-pressed="true"], .send-button, .choice-button { border: 1px solid ButtonText; }
+  .send-button:disabled { border-color: GrayText; }
+  .composer:has(textarea:focus-visible)::before { outline-color: Highlight; }
+}

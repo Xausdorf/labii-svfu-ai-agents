@@ -1,0 +1,77 @@
+import json
+import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from unittest.mock import patch
+
+from teaching_assistant.account_http import https_origin
+from teaching_assistant.local_model import ModelDirectory
+from teaching_assistant.web import Handler
+
+
+class HostedWebTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        class PublicHandler(Handler):
+            public_origin = https_origin("https://TEACHER.example:443/")
+            models = ModelDirectory(default_id="gigachat-teacher", discover=False)
+
+            def log_message(self, *args):
+                pass
+
+        cls.handler = PublicHandler
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PublicHandler)
+        cls.port = server.server_port
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(thread.join)
+        cls.addClassCleanup(server.shutdown)
+
+    def request(self, path, headers, data=None):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            if data is None:
+                connection.request("GET", path, headers=headers)
+            else:
+                connection.request("POST", path, json.dumps(data), {**headers, "Content-Type": "application/json"})
+            response = connection.getresponse()
+            return response.status, response.headers, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def test_health_and_private_model_directory(self):
+        self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})
+        good = {"Host": "teacher.example", "Origin": "https://teacher.example"}
+        with patch.object(self.handler.models, "_loaded") as discover:
+            status, _, options = self.request("/api/models", good)
+            self.assertEqual(status, 200)
+            self.assertEqual([m["id"] for m in options["models"]], ["demo", "gigachat-teacher"])
+            self.assertEqual(options["defaultId"], "gigachat-teacher")
+            status, _, _ = self.request("/api/ask", good, {"question": "Вопрос", "model": "unlisted"})
+            self.assertEqual(status, 400)
+            discover.assert_not_called()
+
+    def test_cookie_uses_configured_https_and_host_even_behind_proxy(self):
+        with (patch("teaching_assistant.account_http.database_url", return_value="test"),
+              patch("teaching_assistant.account_http.AccountStore") as store):
+            store.return_value.request.return_value = ({"profile": {}}, "session")
+            status, headers, _ = self.request("/api/account", {"Host": "teacher.example", "X-Forwarded-Proto": "http"})
+            self.assertEqual(status, 200)
+            self.assertIn("; Secure", headers["Set-Cookie"])
+            self.assertIn("; HttpOnly", headers["Set-Cookie"])
+            self.assertIn("; SameSite=Strict", headers["Set-Cookie"])
+            for invalid in (
+                {"Host": "other.example", "X-Forwarded-Host": "teacher.example"},
+                {"Host": "teacher.example", "Origin": "https://other.example"},
+                {"Host": "teacher.example", "Origin": "http://teacher.example"},
+                {"Host": "teacher.example", "Sec-Fetch-Site": "cross-site"},
+            ):
+                with self.subTest(invalid=invalid):
+                    status, _, body = self.request("/api/account", invalid)
+                    self.assertEqual((status, body["code"]), (403, "origin_mismatch"))
+            with patch.object(self.handler, "public_origin", None):
+                status, headers, _ = self.request("/api/account", {"Host": "localhost", "X-Forwarded-Proto": "https"})
+                self.assertEqual(status, 200)
+                self.assertNotIn("; Secure", headers["Set-Cookie"])

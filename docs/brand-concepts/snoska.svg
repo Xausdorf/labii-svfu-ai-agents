@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">Сноска</title>
+  <style>
+    .letter { fill: #372737; }
+    .reference { fill: #9b2d54; }
+    @media (prefers-color-scheme: dark) {
+      .letter { fill: #f3e5e8; }
+      .reference { fill: #f5a5bf; }
+    }
+  </style>
+  <path class="letter" d="M66 22 56 35C52 30 48 28 43 28 31 28 23 38 23 51 23 64 32 72 44 72 53 72 60 67 65 59L78 69C71 81 59 88 43 88 22 88 6 73 6 51 6 29 21 12 43 12 53 12 61 16 66 22Z"/>
+  <path class="reference" d="M72 13 83 6H91V39H81V18L72 24Z"/>
+</svg>

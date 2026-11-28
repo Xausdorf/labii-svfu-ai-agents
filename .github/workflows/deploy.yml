@@ -1,0 +1,85 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  production:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    concurrency:
+      group: teaching-assistant-production
+      cancel-in-progress: false
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Check main and merged pull request
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')
+          merged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" |
+            jq -s --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              'any(.[][]; .merged_at != null and .base.ref == "main" and .base.repo.full_name == $repo and .merge_commit_sha == $sha)')
+          if [[ $main_sha == "$RELEASE_SHA" && $GITHUB_SHA == "$RELEASE_SHA" && $merged == true ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipped: this revision is no longer current or did not enter main via a merged PR." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Download artifact from the successful main run
+        if: steps.gate.outputs.publish == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: release-${{ github.event.workflow_run.head_sha }}
+          path: ${{ runner.temp }}/release
+      - name: Publish and check production
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.PRODUCTION_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ vars.PRODUCTION_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha') != "$RELEASE_SHA" ]]; then
+            echo "A newer merge is already on main." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > "$dir/known_hosts"
+          archive="$RUNNER_TEMP/release/teaching-assistant-release.tar.gz"
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          jwt=$(curl --fail --silent --show-error --get \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=https://assistant.dimkolya.ru/deploy/$RELEASE_SHA/$digest" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+          echo "::add-mask::$jwt"
+          { printf '%s\n' "$jwt"; cat "$archive"; } |
+            ssh -T -i "$dir/key" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes -o UserKnownHostsFile="$dir/known_hosts" \
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+              ta-release@136.234.124.199 "deploy $RELEASE_SHA $digest"
+          curl --fail --silent --show-error --retry 3 --max-time 15 \
+            https://assistant.dimkolya.ru/api/workspace | jq -e '.clockMode == "live" and (.courses | type == "array")'
+          echo "Published \`$RELEASE_SHA\` to https://assistant.dimkolya.ru." >> "$GITHUB_STEP_SUMMARY"
