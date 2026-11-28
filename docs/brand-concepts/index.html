@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>24 имени для помощника преподавателя</title>
+  <link id="browser-icon" rel="icon" href="snoska.svg" type="image/svg+xml">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif;
+      color: #20272c;
+      background: #fbfbf9;
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, h3, p, figure { margin: 0; }
+    button, a { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    a { color: inherit; }
+    :is(button, a):focus-visible { outline: 3px solid #205da4; outline-offset: 4px; }
+    .page { max-width: 1328px; margin: 0 auto; padding: clamp(25px,5vw,66px) clamp(16px,4.5vw,60px) 56px; }
+    h1 {
+      max-width: 20em; font-size: clamp(33px,4.9vw,68px); line-height: 1.03;
+      letter-spacing: -.057em; font-weight: 600; text-wrap: balance;
+    }
+    .intro { max-width: 63ch; margin: 15px 0 25px; color: #50575a; font-size: clamp(16px,1.45vw,19px); line-height: 1.5; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 19px; }
+    .filters button, .action {
+      display: inline-flex; align-items: center; justify-content: center; min-height: 40px;
+      border: 1px solid #babebd; border-radius: 6px; background: transparent;
+      padding: 7px 12px; text-decoration: none; font-size: 14px; line-height: 1.2; font-weight: 550;
+    }
+    .filters button[aria-pressed=true], .action.primary { background: #252f34; border-color: #252f34; color: #fff; }
+    .filters button:hover, .action:hover { border-color: #252f34; box-shadow: inset 0 0 0 1px #252f34; }
+    .gallery { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+    .poster {
+      color: var(--ink); background: var(--paper); border: 0; margin: 0; padding: 0;
+      min-width: 0; display: flex; flex-direction: column; align-items: stretch;
+      text-align: center; position: relative; border-radius: 3px;
+    }
+    .poster:hover { box-shadow: inset 0 0 0 2px var(--ink); }
+    .lockup { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+    .poster .lockup { min-height: clamp(180px,16.4vw,223px); padding: 20px 13px 9px; }
+    .lockup svg { width: clamp(62px,6.4vw,89px); height: auto; display: block; }
+    .word { line-height: 1.08; overflow-wrap: anywhere; text-wrap: balance; word-spacing: .03em; }
+    .type-editorial { font-family: Georgia, "Times New Roman", serif; font-weight: 700; letter-spacing: -.052em; }
+    .type-human { font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-weight: 700; letter-spacing: -.052em; word-spacing: .06em; }
+    .type-cut { font-family: "Bahnschrift", "Arial Narrow", "Segoe UI", sans-serif; font-weight: 700; letter-spacing: -.034em; }
+    .type-italic { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-style: italic; letter-spacing: -.045em; word-spacing: .055em; }
+    .type-sans { font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif; font-weight: 650; letter-spacing: -.054em; }
+    .type-book { font-family: Constantia, Georgia, serif; font-weight: 700; letter-spacing: -.036em; }
+    .poster .word { font-size: clamp(25px,2.65vw,39px); }
+    .poster .long { font-size: clamp(22px,2.3vw,34px); }
+    .poster .line {
+      padding: 0 14px 18px; display: block; font-size: clamp(13px,1.03vw,15px);
+      line-height: 1.35; text-wrap: balance;
+    }
+    dialog {
+      width: min(810px,calc(100% - 30px)); max-height: calc(100dvh - 30px); margin: auto;
+      padding: 0; border: 1px solid #b8bebb; border-radius: 12px;
+      color: #20272c; background: #fbfbf9; box-shadow: 0 15px 80px #111a2250;
+    }
+    dialog::backdrop { background: #121c27a8; }
+    body:has(dialog[open]) { overflow: hidden; }
+    .dialog-bar, .dialog-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 20px; }
+    .dialog-bar { border-bottom: 1px solid #d7dbd7; }
+    .dialog-bar h2 { font-size: 20px; line-height: 1.22; letter-spacing: -.035em; font-weight: 600; }
+    .dialog-nav { justify-content: flex-end; border-top: 1px solid #d7dbd7; }
+    .close { border: 0; background: transparent; font-size: 26px; line-height: 1; height: 40px; width: 40px; border-radius: 5px; }
+    .close:hover { background: #e7eae6; }
+    .detail { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.1fr); gap: 20px; padding: 20px; }
+    .sample { color: var(--ink); background: var(--paper); min-height: 178px; border-radius: 2px; padding: 16px; }
+    .sample svg { width: 90px; }
+    .sample .word { font-size: clamp(26px,3vw,40px); }
+    .sample .word.long { font-size: clamp(23px,2.7vw,34px); }
+    .detail-text { align-self: center; }
+    .detail-text p { font-size: 17px; line-height: 1.48; text-wrap: pretty; }
+    .exports { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 16px; }
+    .examples { grid-column: 1 / -1; }
+    .examples h3 { font-size: 17px; font-weight: 600; margin-bottom: 9px; }
+    .themes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+    .mini {
+      --surface: #f3f3f1; --chrome: #dfe2e0; --tab: #fafbf9; --text: #26282a; --muted: #505457; --rim: #b8bdbc;
+      border: 1px solid var(--rim); border-radius: 8px; overflow: hidden; color: var(--text); background: var(--surface); min-width: 0;
+    }
+    .mini.dark { --surface: #222426; --chrome: #191c1e; --tab: #303335; --text: #f2f3f1; --muted: #c0c5c6; --rim: #5f6364; }
+    .tabs { padding: 6px 7px 0; background: var(--chrome); border-bottom: 1px solid var(--rim); }
+    .tab { display: inline-flex; gap: 6px; align-items: center; max-width: 100%; padding: 4px 11px 4px 7px; background: var(--tab); border-radius: 6px 6px 0 0; font: 12px/1.3 "Segoe UI",sans-serif; }
+    .tab svg { width: 16px; height: 16px; flex: none; }
+    .app-head { min-height: 51px; padding: 8px 12px; display: flex; align-items: center; gap: 7px; }
+    .app-head svg { width: 25px; height: 25px; flex: none; }
+    .app-head .word { font-size: 18px; }
+    .app-head .context { color: var(--muted); font-size: 12px; border-left: 1px solid var(--rim); padding-left: 8px; margin-left: 2px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 820px) { .gallery { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+    @media (max-width: 560px) {
+      .detail { grid-template-columns: 1fr; gap: 15px; padding: 15px; }
+      .themes { grid-template-columns: 1fr; }
+      .poster .lockup { min-height: 146px; padding-inline: 5px; }
+      .poster .word { font-size: 23px; }
+      .poster .long { font-size: 20px; }
+      .poster[data-id="prepodavatelskaya"] .word { font-size: clamp(15px,4.2vw,20px); }
+      .poster .line { min-height: 3.75em; font-size: 12px; padding: 0 7px 10px; }
+      .gallery { gap: 6px; }
+    }
+    @media (max-width: 370px) { .gallery { grid-template-columns: 1fr; } }
+    @media print {
+      .page { padding: 0; }
+      .filters, dialog { display: none; }
+      .gallery { grid-template-columns: repeat(3,1fr); }
+      .poster { break-inside: avoid; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <h1>Как назвать помощника преподавателя?</h1>
+      <p class="intro">24 названия и знака. Выберите эскиз, чтобы примерить его к шапке чата и вкладке браузера или сохранить вектор.</p>
+    </header>
+    <div class="filters" role="group" aria-label="Отбор вариантов"></div>
+    <p class="sr-only" role="status" id="count"></p>
+    <div class="gallery" id="gallery"></div>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <header class="dialog-bar">
+      <h2 id="detail-title"></h2>
+      <button type="button" class="close" autofocus aria-label="Закрыть">×</button>
+    </header>
+    <div class="detail">
+      <div class="sample lockup" id="detail-sample" aria-hidden="true"></div>
+      <div class="detail-text">
+        <p id="detail-idea"></p>
+        <div class="exports">
+          <button type="button" class="action primary" id="save-color">Скачать цветной SVG</button>
+          <button type="button" class="action" id="save-mono">Одноцветный SVG</button>
+        </div>
+      </div>
+      <section class="examples">
+        <h3>Во вкладке и в шапке чата</h3>
+        <div class="themes" id="examples"></div>
+      </section>
+    </div>
+    <footer class="dialog-nav">
+      <button type="button" class="action" id="prev">← Назад</button>
+      <button type="button" class="action" id="next">Дальше →</button>
+    </footer>
+  </dialog>
+  <script>
+    // Each symbol uses two inks on a 96-unit drawing area. Cutouts are transparent.
+    const primary = 'var(--ink)', accent = 'var(--accent)';
+    const shape = (d, fill = primary) => `<path d="${d}" fill="${fill}" fill-rule="evenodd"/>`;
+    const pen = (d, width, color = primary, cap = 'round') =>
+      `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="${cap}" stroke-linejoin="round"/>`;
+    const dot = (x, y, r, fill = primary) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`;
+
+    const ideas = [
+      {
+        id: 'snoska', name: 'Сноска', group: 'source', type: 'editorial',
+        colors: ['#F3E5E8','#372737','#9B2D54'], line: 'Ответ ведёт к нужной строке.',
+        idea: 'Надстрочная единица у буквы «С» работает как ссылка в учебнике. Преподаватель спрашивает, что ПИ-22 сдаёт по JOIN, получает ответ «CSV» и открывает раздел «Тема 4» в методических указаниях.',
+        mark: shape('M66 22 56 35C52 30 48 28 43 28 31 28 23 38 23 51 23 64 32 72 44 72 53 72 60 67 65 59L78 69C71 81 59 88 43 88 22 88 6 73 6 51 6 29 21 12 43 12 53 12 61 16 66 22Z')
+          + shape('M72 13 83 6H91V39H81V18L72 24Z', accent)
+      },
+      {
+        id: 'para-slov', name: 'Пара слов', group: 'campus', type: 'human',
+        colors: ['#DFEDC7','#254836','#36734D'], line: 'Пара в расписании. Пара слов в чате.',
+        idea: '«Можно пару слов?» звучит как обращение к коллеге в коридоре. Для преподавателя в этой фразе слышна и учебная пара. Две встречные кавычки похожи на короткие реплики.',
+        mark: shape('M6 30Q6 16 21 16H35Q44 16 44 25V40Q44 51 33 57L16 67 20 53Q6 53 6 40Z')
+          + shape('M90 65Q90 80 75 80H61Q52 80 52 71V56Q52 45 63 39L80 29 76 43Q90 43 90 56Z', accent)
+      },
+      {
+        id: 'paragrafit', name: 'Параграфит', group: 'paper', type: 'cut',
+        colors: ['#303047','#F2EFFB','#F7AC72'], line: 'Параграф с грифелем на конце.',
+        idea: 'В названии слышны «параграф» и «графит». Верхний штрих знака § заточен, как карандаш. На защите проекта название можно представить одним движением — нарисовать знак на доске.',
+        mark: shape('M70 22C66 10 50 5 37 11 23 17 21 30 30 40 16 49 21 63 35 70L49 77C55 80 54 84 49 86 43 88 37 85 32 79L23 86C30 95 44 98 56 93 71 86 70 74 61 67 74 57 72 44 58 37L43 30C36 27 37 23 42 20 48 17 55 20 59 28Z M39 46 52 53C58 56 59 60 54 63L40 56C34 53 34 50 39 46Z')
+          + shape('M59 28 70 22 75 39Z', accent)
+          + shape('M69 35 73 32 75 39Z')
+      },
+      {
+        id: 'na-polyah', name: 'На полях', group: 'source', type: 'italic',
+        colors: ['#E3EEEA','#264D4B','#A84336'], line: 'Пометка рядом с важным.',
+        idea: 'У хорошей пометки всегда есть адрес на странице. Звёздочка рядом с полем тетради отмечает именно ту строку, которую преподаватель хотел бы показать группе.',
+        mark: shape('M42 8H49V88H42Z M57 24H89V31H57Z M57 46H80V53H57Z M57 68H89V75H57Z')
+          + pen('M22 33 19 62M7 42 33 54M7 55 33 40',5.5,accent)
+      },
+      {
+        id: 'okno', name: 'Окно', group: 'campus', type: 'sans',
+        colors: ['#DAEAF6','#203D62','#347896'], line: 'Свободная клетка в расписании.',
+        idea: 'Университетское «окно» — время между занятиями. В знаке одна клетка расписания открывается, как створка. Имя хорошо звучит в коротком разговоре между парами.',
+        mark: shape('M10 15H76V24H21V43H44V52H21V72H76V81H10Z')
+          + shape('M44 25 84 8V88L44 71Z M54 32V64L73 72V24Z', accent)
+      },
+      {
+        id: 'severnyi-semestr', name: 'Северный семестр', group: 'course', type: 'book',
+        colors: ['#203C4A','#EFF3E7','#F4B578'], line: 'Северный горизонт на развороте.',
+        idea: 'Для проекта из Якутска северный горизонт может стать частью подписи. Солнце встаёт над сгибом раскрытой книги. У знака есть связь с местом, а слово «семестр» сразу задаёт университетский масштаб.',
+        mark: shape('M24 43A24 24 0 0 1 72 43C63 43 55 45 48 49 40 45 33 43 24 43Z', accent)
+          + shape('M7 50C22 49 36 53 48 59 61 52 74 49 89 50V60C73 59 61 63 48 69 35 62 22 59 7 60Z M7 67C22 66 36 70 48 76 61 69 74 66 89 67V75C73 74 61 78 48 85 35 78 22 75 7 75Z')
+      },
+      {
+        id: 'predmetno', name: 'Предметно', group: 'source', type: 'sans',
+        colors: ['#DFE8F0','#283E51','#407795'], line: 'К делу и по своему предмету.',
+        idea: '«Предметно» обещает конкретный ответ и напоминает про учебные предметы. Язычки двух папок образуют перекладину буквы «П». Такой знак естественно встанет рядом со списком дисциплин.',
+        mark: shape('M9 80V28Q9 20 18 20H37L45 28H79Q86 28 86 36V80H67V45H29V80Z')
+          + shape('M43 12H67L77 21H52Z', accent)
+      },
+      {
+        id: 'krasnaya-stroka', name: 'Красная строка', group: 'source', type: 'book',
+        colors: ['#F7E9E1','#50312F','#AF3C37'], line: 'У каждого ответа своё начало.',
+        idea: 'Первую строку видно по отступу. В знаке она набрана киноварью, а две нижние строки держат общий левый край. Это имя для сервиса, в котором важно точно сформулировать ответ.',
+        mark: shape('M35 16H85V30H35Z', accent)
+          + shape('M11 41H85V55H11Z M11 66H63V80H11Z')
+      },
+      {
+        id: 'sverka', name: 'Сверка', group: 'source', type: 'cut',
+        colors: ['#E5E8EC','#344354','#427574'], line: 'Можно открыть документ и сверить.',
+        idea: 'Это привычное преподавателю действие. Два листа наложены друг на друга, а в верхнем вырезана галочка. Так в одном знаке встречаются ответ и документ, с которым его сверяют.',
+        mark: shape('M10 13H65V23H21V71H10Z', accent)
+          + shape('M29 30H85V83H29Z M36 55 49 68 76 42 69 36 49 55 42 48Z')
+      },
+      {
+        id: 'skobka', name: 'Скобка', group: 'source', type: 'human',
+        colors: ['#ECE5F3','#4A355F','#7A558A'], line: 'Всё, что относится к одному вопросу.',
+        idea: 'Фигурной скобкой на полях объединяют несколько условий задачи. Здесь она собирает две точки, как чат собирает относящиеся к вопросу требования.',
+        mark: shape('M57 8H49C35 8 30 15 30 28V34Q30 42 19 43V53Q30 54 30 62V68C30 81 36 88 49 88H57V76H52Q43 76 43 66V60Q43 52 36 48 43 44 43 35V29Q43 20 52 20H57Z')
+          + dot(70,34,7,accent) + dot(70,63,7,accent)
+      },
+      {
+        id: 'do-pary', name: 'До пары', group: 'campus', type: 'cut',
+        colors: ['#FAE8CB','#523928','#A95729'], line: 'Есть минута сверить занятие.',
+        idea: 'Название ловит конкретный момент — преподаватель уже идёт в аудиторию и уточняет группу или задание. В разомкнутый циферблат входят две короткие строки расписания.',
+        mark: pen('M31 21A33 33 0 1 1 26 71',9)
+          + pen('M52 30V49L66 56',8)
+          + shape('M7 34H33V42H7Z M13 51H34V59H13Z',accent)
+      },
+      {
+        id: 's-poluslova', name: 'С полуслова', group: 'campus', type: 'italic',
+        colors: ['#F3E5D8','#473730','#8F5142'], line: 'Один начинает, другой подхватывает.',
+        idea: 'Первая половина знака начинает реплику, вторая завершает контур и даёт ей хвост. В названии слышно, как преподаватель мог бы описать разговор с хорошим коллегой.',
+        mark: pen('M44 18H29C17 18 10 25 10 37V47C10 59 18 65 31 65H36L30 78',9)
+          + pen('M43 74 60 64H68C79 64 86 57 86 47V36C86 25 79 18 67 18H58',9,accent)
+      },
+      {
+        id: 'prepodavatelskaya', name: 'Преподавательская', group: 'campus', type: 'book',
+        colors: ['#E8E1D7','#473E36','#816444'], line: 'Место, где можно спросить коллегу.',
+        idea: 'Знакомое вузовское пространство становится названием чата. Если взглянуть сверху, в знаке видны общий стол и два стула по разные его стороны.',
+        mark: shape('M12 46Q12 33 25 33H71Q84 33 84 46V50Q84 63 71 63H25Q12 63 12 50Z')
+          + shape('M19 26V22Q19 12 30 12H43Q53 12 53 22V26Z M43 70H77V74Q77 84 66 84H54Q43 84 43 74Z',accent)
+      },
+      {
+        id: 'metodich', name: 'Методич', group: 'campus', type: 'human',
+        colors: ['#F4DFCE','#603D30','#AD582E'], line: 'Методичка с именем и характером.',
+        idea: 'Шутливое имя звучит как прозвище коллеги. У маленькой методички один глаз и улыбка, а за уголком обложки торчит карандаш. К ней легко обратиться по имени в демо.',
+        mark: shape('M12 21H52L69 37V79H12Z M25 42A4.5 4.5 0 1 0 34 42 4.5 4.5 0 1 0 25 42Z M27 57Q36 66 47 55L52 60Q37 75 22 62Z')
+          + shape('M63 41 76 13 84 17 71 44 61 51Z',accent)
+      },
+      {
+        id: 'razvorot', name: 'Разворот', group: 'paper', type: 'editorial',
+        colors: ['#EEE4EA','#50384E','#975878'], line: 'Два листа сходятся в одном сгибе.',
+        idea: 'Одна страница лежит на столе, вторая ещё переворачивается. Это образ материалов курса, открытых на нужном месте. Широкое имя подойдёт и расписанию, и чату.',
+        mark: shape('M7 22C21 21 34 25 46 34V79C34 71 21 67 7 68Z')
+          + shape('M51 34 85 10V59L51 82Z',accent)
+      },
+      {
+        id: 'melom', name: 'Мелом', group: 'paper', type: 'italic',
+        colors: ['#244B45','#F3F1DA','#D2BE91'], line: 'Объяснение одним движением руки.',
+        idea: 'Меловая буква «М» написана одним движением, а рядом остался короткий обломок. Имя звучит по-преподавательски — «сейчас покажу мелом».',
+        mark: pen('M11 73 27 25Q29 21 30 27L34 59 56 24Q59 20 58 27L52 64Q50 78 62 70L72 61',8.5)
+          + shape('M69 39 78 21 88 26 78 44Z',accent)
+      },
+      {
+        id: 'koreshok', name: 'Корешок', group: 'paper', type: 'human',
+        colors: ['#F1EAD5','#504432','#897034'], line: 'Нужный курс узнаётся с полки.',
+        idea: 'Книжный корешок помогает узнать предмет с одного взгляда. Три переплёта, один чуть наклонён, дают узнаваемый силуэт. У слова есть и дружеская интонация.',
+        mark: shape('M10 22H26V79H10Z M33 14H50V79H33Z M37 24V31H46V24Z')
+          + shape('M54 30 69 25 87 74 72 79Z',accent)
+      },
+      {
+        id: 'kursiv', name: 'Курсив', group: 'paper', type: 'italic',
+        colors: ['#E1E9EC','#294A58','#38768A'], line: 'Курс, написанный от руки.',
+        idea: 'В начале слова уже есть «курс». Буква «К» наклонена вперёд, а нижний штрих уходит в росчерк. Так могла бы выглядеть короткая подпись преподавателя в конспекте.',
+        mark: shape('M23 18H47L44 24H37L24 72H33L31 79H8L10 72H15L28 24H21Z')
+          + shape('M36 49 62 24H55L58 18H82L79 24H73L48 48 60 69Q63 75 74 67L78 72Q59 91 49 75Z',accent)
+      },
+      {
+        id: 'kafedra', name: 'Кафедра', group: 'paper', type: 'book',
+        colors: ['#E6E9DE','#36463A','#687747'], line: 'Рабочее место преподавателя.',
+        idea: 'Наклонная крышка кафедры держит лист с конспектом. Простая геометрия придаёт знаку официальный тон для университетского сервиса.',
+        mark: shape('M11 33 76 15 82 25 17 44Z',accent)
+          + shape('M26 47 69 35 62 68H70V80H20V68H32Z')
+      },
+      {
+        id: 'parallel', name: 'Параллель', group: 'course', type: 'sans',
+        colors: ['#DFEAF0','#273F56','#53758B'], line: 'Одна тема, две разные группы.',
+        idea: 'Параллельные линии проходят одну тему каждая своим путём. На одной конечная точка круглая, на другой квадратная. Как у ИС-21 и ПИ-22 — тема общая, требования к сдаче различаются.',
+        mark: pen('M12 64 55 21H70',9) + dot(76,21,9)
+          + pen('M23 80H39L80 39',9,accent,'butt') + shape('M73 32H88V47H73Z',accent)
+      },
+      {
+        id: 'lenskiy-list', name: 'Ленский лист', group: 'course', type: 'book',
+        colors: ['#DDEDE7','#295447','#417E71'], line: 'Русло Лены в просвете листа.',
+        idea: 'На силуэте листа остаётся светлая извилистая полоса. Её можно прочитать как русло Лены. Два слова на «л» делают название мягким и связывают его с Якутском.',
+        mark: shape('M14 9H48C67 28 29 40 42 57 50 67 48 75 36 87H14Z')
+          + shape('M60 9H67L82 24V87H48C61 72 63 62 52 49 44 39 77 26 60 9Z',accent)
+      },
+      {
+        id: 'lotsiya', name: 'Лоция', group: 'course', type: 'editorial',
+        colors: ['#DDE6F3','#304563','#547AA2'], line: 'Путеводитель по материалам курса.',
+        idea: 'Складная карта и точка назначения превращают учебный курс в маршрут. «Лоция» коротко звучит и даёт направление всей графике сервиса.',
+        mark: shape('M7 26 29 15V67L7 78Z M35 15 55 25V78L35 68Z M61 26 82 15V67L61 78Z')
+          + dot(78,19,10,accent)
+      },
+      {
+        id: 'delta', name: 'Дельта', group: 'course', type: 'cut',
+        colors: ['#ECE8D8','#44493C','#72805A'], line: 'Один вопрос расходится по группам.',
+        idea: 'В треугольнике греческой дельты оставлены три русла. В одном рисунке соединяются академический символ и развилка — какой группе адресован вопрос.',
+        mark: shape('M48 8 67 43 51 56 40 45 31 46Z M27 53 38 51 46 60 40 82H9Z')
+          + shape('M71 50 88 82H49L55 62Z',accent)
+      },
+      {
+        id: 'kursovod', name: 'Курсовод', group: 'course', type: 'human',
+        colors: ['#E9E0EE','#493950','#7B527E'], line: 'Проводник от вопроса к разделу.',
+        idea: '«Курс» и «проводник» складываются в имя помощника. Из сгиба книжной закладки выдвигается стрелка, которая указывает нужное место в курсе.',
+        mark: shape('M13 12H43V85L28 73 13 85Z')
+          + shape('M36 41H67L57 31 64 24 88 47 64 72 57 65 68 53H36Z',accent)
+      }
+    ];
+
+    const groups = [
+      ['all', 'Все 24'], ['favorites', 'Шесть фаворитов'], ['source', 'Ответ и источник'],
+      ['campus', 'Жизнь в вузе'], ['paper', 'Бумага и мел'], ['course', 'Курс и Север']
+    ];
+    const favorites = new Set(['snoska','para-slov','paragrafit','na-polyah','okno','severnyi-semestr']);
+    const gallery = document.getElementById('gallery');
+    const dialog = document.getElementById('detail');
+    const filterBar = document.querySelector('.filters');
+    const browserIcon = document.getElementById('browser-icon');
+    const galleryTitle = document.title;
+    let visible = ideas;
+    let selected = ideas[0];
+
+    function symbol(idea, ink, second, paper) {
+      const drawing = idea.mark.replaceAll(primary, ink).replaceAll(accent, second);
+      const ground = paper ? `<rect width="96" height="96" fill="${paper}"/>` : '';
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" aria-hidden="true" focusable="false">${ground}${drawing}</svg>`;
+    }
+    function colorize(el, idea) {
+      el.style.setProperty('--paper', idea.colors[0]);
+      el.style.setProperty('--ink', idea.colors[1]);
+    }
+    function word(idea) {
+      const long = idea.name.length > 12 ? ' long' : '';
+      return `<span class="word type-${idea.type}${long}">${idea.name}</span>`;
+    }
+    function lockup(idea) {
+      return symbol(idea, idea.colors[1], idea.colors[2]) + word(idea);
+    }
+    function filter(key) {
+      visible = ideas.filter(idea => key === 'all' || (key === 'favorites' ? favorites.has(idea.id) : idea.group === key));
+      for (const button of filterBar.children) button.setAttribute('aria-pressed', String(button.dataset.key === key));
+      const posters = visible.map(idea => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'poster';
+        card.dataset.id = idea.id;
+        card.setAttribute('aria-haspopup', 'dialog');
+        colorize(card, idea);
+        card.innerHTML = `<span class="lockup">${lockup(idea)}</span><span class="line">${idea.line}</span>`;
+        card.addEventListener('click', () => openIdea(idea));
+        return card;
+      });
+      gallery.replaceChildren(...posters);
+      document.getElementById('count').textContent = `Вариантов на экране — ${visible.length}.`;
+    }
+    function mini(idea, dark) {
+      const scheme = dark ? 'Тёмная тема' : 'Светлая тема';
+      const logo = symbol(idea,'currentColor','currentColor');
+      return `<figure class="mini${dark ? ' dark' : ''}" aria-label="${scheme}">
+        <div class="tabs"><div class="tab">${logo}<span>${idea.name}</span></div></div>
+        <div class="app-head">${logo}${word(idea)}<span class="context">Чаты</span></div>
+      </figure>`;
+    }
+    function openIdea(idea) {
+      selected = idea;
+      document.getElementById('detail-title').textContent = idea.name;
+      document.getElementById('detail-idea').textContent = idea.idea;
+      const art = document.getElementById('detail-sample');
+      colorize(art, idea);
+      art.innerHTML = lockup(idea);
+      document.getElementById('examples').innerHTML = mini(idea,false) + mini(idea,true);
+      browserIcon.href = 'data:image/svg+xml,' + encodeURIComponent(symbol(idea,idea.colors[1],idea.colors[2],idea.colors[0]));
+      document.title = idea.name + ' — эскиз';
+      if (!dialog.open) dialog.showModal();
+    }
+    function step(offset) {
+      const current = visible.indexOf(selected);
+      openIdea(visible[(current + offset + visible.length) % visible.length]);
+    }
+    function save(mono) {
+      const [paper, ink, second] = selected.colors;
+      const svg = mono ? symbol(selected,'#26282a','#26282a') : symbol(selected,ink,second,paper);
+      const labeled = svg.replace('aria-hidden="true" focusable="false"', 'role="img" aria-labelledby="title"')
+        .replace('><', `><title id="title">${selected.name}</title><`);
+      const url = URL.createObjectURL(new Blob([labeled], {type:'image/svg+xml'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${selected.id}${mono ? '-mono' : ''}.svg`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+    for (const [key, label] of groups) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.dataset.key = key;
+      button.addEventListener('click', () => filter(key));
+      filterBar.append(button);
+    }
+    dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      document.title = galleryTitle;
+      browserIcon.href = 'snoska.svg';
+    });
+    dialog.addEventListener('click', event => { if (event.target === dialog) {
+      const b = dialog.getBoundingClientRect();
+      if (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom) dialog.close();
+    } });
+    document.getElementById('prev').addEventListener('click', () => step(-1));
+    document.getElementById('next').addEventListener('click', () => step(1));
+    document.getElementById('save-color').addEventListener('click', () => save(false));
+    document.getElementById('save-mono').addEventListener('click', () => save(true));
+    filter('all');
+  </script>
+</body>
+</html>

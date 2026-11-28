@@ -1,0 +1,30 @@
+name: teaching-assistant
+services:
+  db:
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    restart: unless-stopped
+    mem_limit: 192m
+    command: ["postgres", "-c", "shared_buffers=16MB", "-c", "max_connections=24", "-c", "work_mem=1MB"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_password
+      POSTGRES_INITDB_ARGS: "--auth-local=peer --auth-host=scram-sha-256"
+    ports:
+      - "127.0.0.1:15434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    secrets:
+      - admin_password
+    healthcheck:
+      test: ["CMD", "su-exec", "postgres", "pg_isready", "-U", "postgres"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+secrets:
+  admin_password:
+    file: /etc/teaching-assistant/postgres.password
+volumes:
+  pgdata:

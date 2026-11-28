@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the Teaching Assistant PostgreSQL database
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/libexec/teaching-assistant/backup.sh

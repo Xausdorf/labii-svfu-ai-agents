@@ -1,0 +1,203 @@
+import json
+import re
+from collections.abc import Collection
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Protocol
+
+from .harness import Tool, ToolSpec
+
+
+YAKUTSK = timezone(timedelta(hours=9))
+
+
+def reference_time(day: date, now: datetime | None = None) -> datetime:
+    if now is not None:
+        local = now.astimezone(YAKUTSK)
+        if day == local.date():
+            return local.replace(second=0, microsecond=0)
+    return datetime.combine(day, time(8), tzinfo=YAKUTSK)
+
+
+def schedule_end(start: date, days: int) -> date:
+    if type(days) is not int or days not in (1, 7):
+        raise ValueError("Выберите период в 1 или 7 дней.")
+    try:
+        return start + timedelta(days=days - 1)
+    except OverflowError:
+        raise ValueError("Период выходит за пределы календаря.") from None
+
+
+def _lesson_time(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise ValueError("Время занятия должно содержать смещение UTC.")
+    return stamp.astimezone(YAKUTSK)
+
+
+def schedule_filters(course_id: str | None, group: str | None) -> tuple[str | None, str | None]:
+    if course_id is not None and (not isinstance(course_id, str) or not course_id.strip()):
+        raise ValueError("Укажите идентификатор курса.")
+    if group is not None and (not isinstance(group, str) or not group.strip()):
+        raise ValueError("Укажите название группы.")
+    return course_id.strip() if course_id else None, group.strip() if group else None
+
+
+def search_terms(query: str) -> set[str]:
+    terms = set(re.findall(r"\w+", query.casefold())) if isinstance(query, str) else set()
+    if not terms:
+        raise ValueError("Укажите слова для поиска по курсу.")
+    return terms
+
+
+def matching_fragments(fragments, terms: set[str]) -> list[dict[str, str]]:
+    results = []
+    for fragment in fragments:
+        content = " ".join(fragment[key] for key in ("document", "section", "text"))
+        if terms.issubset(re.findall(r"\w+", content.casefold())):
+            results.append(fragment)
+    return results
+
+
+class CourseCatalog(Protocol):
+    def list_courses(self) -> list[dict[str, str]]: ...
+    def list_materials(self) -> list[dict[str, str]]: ...
+    def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]: ...
+    def schedule_between(self, start: date, end: date, *, course_id: str | None = None,
+                         group: str | None = None) -> list[dict[str, str]]: ...
+    def get_next_lesson(self, *, after: str, group: str | None = None,
+                        course_id: str | None = None) -> list[dict[str, str]]: ...
+
+    def get_schedule(
+        self, *, day: str, group: str | None = None, course_id: str | None = None, days: int = 1
+    ) -> list[dict[str, str]]:
+        try:
+            selected = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
+        rows = self.schedule_between(selected, schedule_end(selected, days), group=group, course_id=course_id)
+        if days == 1:
+            return [row for row in rows if row["start"][:10] == selected.isoformat()]
+        return rows
+
+
+class Catalog(CourseCatalog):
+    """File-backed reference catalog for isolated tests using synthetic fixtures."""
+    def __init__(self, data_dir: Path, allowed_course_ids: Collection[str]):
+        self.data_dir = data_dir
+        self.allowed_course_ids = frozenset(allowed_course_ids)
+
+    def list_courses(self) -> list[dict[str, str]]:
+        groups = {}
+        for row in self._load("schedule.json"):
+            course_id, group = row["course_id"], row["group"]
+            if course_id in self.allowed_course_ids:
+                groups[course_id, group] = {"id": course_id, "name": row["course"], "group": group}
+        return list(groups.values())
+
+    def list_materials(self) -> list[dict[str, str]]:
+        return [
+            {**fragment, "course_id": course_id}
+            for course_id, fragments in self._load("materials.json").items()
+            if course_id in self.allowed_course_ids
+            for fragment in fragments
+        ]
+
+    def get_next_lesson(
+        self, *, after: str, group: str | None = None, course_id: str | None = None
+    ) -> list[dict[str, str]]:
+        try:
+            reference = _lesson_time(after)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Укажите дату и время со смещением UTC.") from None
+        rows = self.schedule_between(reference.date(), date.max, group=group, course_id=course_id)
+        earliest = next((row["start"] for row in rows if row["start"] >= reference.isoformat()), None)
+        return [row for row in rows if row["start"] == earliest]
+
+    def schedule_between(
+        self, start: date, end: date, *, course_id: str | None = None, group: str | None = None
+    ) -> list[dict[str, str]]:
+        """Include any lesson overlapping these local dates, including overnight lessons."""
+        course_id, group = schedule_filters(course_id, group)
+        midnight = datetime.combine(start, time.min, tzinfo=YAKUTSK)
+        lessons = []
+        for row in self._load("schedule.json"):
+            if row["course_id"] not in self.allowed_course_ids:
+                continue
+            if course_id is not None and row["course_id"] != course_id:
+                continue
+            if group is not None and row["group"].casefold() != group.casefold():
+                continue
+            try:
+                begins = _lesson_time(row["start"])
+                ends = _lesson_time(row["end"])
+                if ends <= begins:
+                    raise ValueError("Занятие должно заканчиваться после начала.")
+            except (KeyError, TypeError, ValueError, OverflowError) as error:
+                raise OSError("В расписании указано некорректное время занятия.") from error
+            if begins.date() <= end and ends > midnight:
+                lessons.append({**row, "start": begins.isoformat(), "end": ends.isoformat()})
+        return sorted(lessons, key=lambda lesson: lesson["start"])
+
+    def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]:
+        if not isinstance(course_id, str) or course_id not in self.allowed_course_ids:
+            raise ValueError("Курс недоступен.")
+        terms = search_terms(query)
+
+        materials = self._load("materials.json")
+        if course_id not in materials:
+            raise ValueError("Курс недоступен.")
+        return matching_fragments(materials[course_id], terms)
+
+    def _load(self, filename: str):
+        try:
+            with (self.data_dir / filename).open(encoding="utf-8") as stream:
+                return json.load(stream)
+        except (OSError, ValueError) as error:
+            raise OSError(f"Не удалось прочитать источник {filename}.") from error
+
+
+def course_tools(catalog: CourseCatalog) -> tuple[Tool, ...]:
+    filters = {
+        "group": {"type": "string", "description": "Шифр группы, например ИС-21."},
+        "course_id": {"type": "string", "description": "Идентификатор курса, если пользователь выбрал курс."},
+    }
+    schedule = ToolSpec(
+        name="get_schedule",
+        description="Расписание с выбранной даты на день или семь дней по времени Якутска.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "day": {"type": "string", "format": "date", "description": "Дата ГГГГ-ММ-ДД."},
+                "days": {"type": "integer", "enum": [1, 7], "description": "По умолчанию один день."},
+                **filters,
+            },
+            "required": ["day"],
+            "additionalProperties": False,
+        },
+    )
+    upcoming = ToolSpec(
+        name="get_next_lesson",
+        description="Найти ближайший старт занятия в момент after или позже. При совпадении времени вернуть все варианты.",
+        parameters={
+            "type": "object",
+            "properties": {"after": {"type": "string", "format": "date-time",
+                                     "description": "Опорная дата и время со смещением UTC."}, **filters},
+            "required": ["after"],
+            "additionalProperties": False,
+        },
+    )
+    search = ToolSpec(
+        name="search_course",
+        description="Найти фрагменты в материалах одного курса по всем указанным словам.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "course_id": {"type": "string", "description": "Идентификатор курса из расписания."},
+                "query": {"type": "string", "description": "Точные слова из материала, например JOIN."},
+            },
+            "required": ["course_id", "query"],
+            "additionalProperties": False,
+        },
+    )
+    return Tool(schedule, catalog.get_schedule), Tool(search, catalog.search_course), Tool(upcoming, catalog.get_next_lesson)

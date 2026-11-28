@@ -1,0 +1,426 @@
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import ChatPanel from "./components/ChatPanel.vue";
+import ChatSidebar from "./components/ChatSidebar.vue";
+import AppearanceControls from "./components/AppearanceControls.vue";
+import AccountView from "./components/AccountView.vue";
+import HistoryActionDialog from "./components/HistoryActionDialog.vue";
+import ScheduleCalendar from "./components/ScheduleCalendar.vue";
+import Icon from "./components/Icon.vue";
+import { useChatHistory } from "./chat-history.js";
+import { useCalendar } from "./use-calendar.js";
+import { useWorkspaceClock } from "./use-workspace-clock.js";
+
+const workspace = ref(null);
+const directory = ref({ models: [], defaultId: "" });
+const loadError = ref("");
+const screen = ref("chat");
+const compact = window.matchMedia("(max-width: 50rem)");
+const narrow = ref(compact.matches);
+const desktopOpen = ref(true);
+const drawer = ref(null);
+const calendarDialog = ref(null);
+const menuButton = ref(null);
+const drawerOpen = ref(false);
+const changingAccount = ref(false);
+const historyAction = ref(null);
+const announcement = ref("");
+const dropError = ref("");
+let lastDrop = 0;
+let actionOpener;
+const sidebarPreference = "teaching-assistant.sidebar.v1";
+const sessionEvent = "teaching-assistant.session-event";
+let sessionVersion = 0;
+let modelsRequest;
+try { desktopOpen.value = localStorage.getItem(sidebarPreference) !== "closed"; } catch { /* Use the default. */ }
+
+async function request(url, options) {
+  let response;
+  try { response = await fetch(url, options); }
+  catch { throw new Error("Нет связи с сервером. Проверьте соединение и повторите запрос."); }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    const error = new Error(data?.error || "Сервер не смог выполнить запрос.");
+    error.code = data?.code;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function post(url, data, owner) {
+  return request(url, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Account-Id": owner }, body: JSON.stringify(data),
+  });
+}
+
+const history = useChatHistory(post, () => directory.value.defaultId || workspace.value?.model || "demo");
+const { active, recent, subjects, profile, error: saveError } = history;
+const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
+const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
+const calendar = useCalendar(request, calendarToday);
+const { opened: calendarOpen, day: calendarDay, group: calendarGroup, courseId: calendarCourse,
+  previewLessons, lessons: calendarLessons, result: calendarResult } = calendar;
+const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
+const answering = computed(() => history.chats.value.some(chat => chat.busy));
+const availableModels = computed(() => {
+  const choices = directory.value.models;
+  const id = active.value?.modelId;
+  if (!id || choices.some(m => id === m.id)) return choices;
+  return [...choices, { id, label: id + " (недоступна)", disabled: true }];
+});
+const modelLabel = computed(() => availableModels.value.find(model => model.id === active.value?.modelId)?.label || "");
+
+function refreshModels() {
+  if (!modelsRequest) {
+    modelsRequest = request("/api/models").then(value => { directory.value = value; })
+      .finally(() => { modelsRequest = null; });
+  }
+  return modelsRequest;
+}
+
+async function start(snapshot) {
+  const version = ++sessionVersion;
+  loadError.value = "";
+  workspace.value = null;
+  calendarOpen.value = false;
+  try {
+    // A first visit may create a guest cookie. Resolve the account before reading its catalog.
+    const [account] = await Promise.all([snapshot || request("/api/account"), refreshModels().catch(() => null)]);
+    if (version !== sessionVersion) return;
+    if (!directory.value.models.length) directory.value = { defaultId: "demo", models: [{ id: "demo", label: "Деморежим" }] };
+    const settingsReady = request("/api/workspace").then(settings => {
+      if (version === sessionVersion) workspace.value = settings;
+    });
+    await Promise.all([settingsReady, history.open(account)]);
+  } catch (error) {
+    if (version === sessionVersion) loadError.value = error.message;
+  }
+}
+
+function chooseModel(id) {
+  if (!active.value || !directory.value.models.some(model => model.id === id)) return;
+  active.value.modelId = id;
+  history.changed(active.value);
+}
+
+async function accountAction(command, data) {
+  if (changingAccount.value || answering.value) throw new Error("Дождитесь завершения текущего запроса.");
+  changingAccount.value = true;
+  const owner = profile.value?.id, version = sessionVersion;
+  try {
+    if (!await history.flush()) throw new Error("Сначала сохраните текущий чат. " + saveError.value);
+    const result = await post("/api/account/" + command, data, owner);
+    if (profile.value?.id !== owner || version !== sessionVersion) return;
+    if (command === "profile") profile.value = result.profile;
+    else {
+      try { localStorage.setItem(sessionEvent, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
+      dropError.value = "";
+      history.clear();
+      await start(result);
+    }
+  } finally { changingAccount.value = false; }
+}
+
+function onStorage(event) {
+  if (event.key !== sessionEvent) return;
+  historyAction.value = null;
+  calendarOpen.value = false;
+  announcement.value = "";
+  dropError.value = "";
+  history.clear();
+  screen.value = "chat";
+  start();
+}
+
+function setDesktopOpen(open) {
+  desktopOpen.value = open;
+  try { localStorage.setItem(sidebarPreference, open ? "open" : "closed"); } catch { /* Keep this session's choice. */ }
+}
+
+async function openSidebar() {
+  if (!drawer.value || drawer.value.open) return;
+  drawer.value.showModal();
+  drawerOpen.value = true;
+  await nextTick();
+  drawer.value?.querySelector("[data-sidebar-toggle]")?.focus();
+}
+
+function closeDrawer() {
+  drawer.value?.close();
+  drawerOpen.value = false;
+  menuButton.value?.focus({ preventScroll: true });
+}
+
+async function openCalendar() {
+  if (calendarOpen.value || changingAccount.value || historyAction.value) return;
+  calendar.open();
+  await nextTick();
+  if (!calendarDialog.value || calendarDialog.value.open) return;
+  calendarDialog.value.showModal();
+  calendarDialog.value.querySelector("[data-close-calendar]")?.focus({ preventScroll: true });
+}
+
+async function closeCalendar() {
+  calendarDialog.value?.close();
+  calendarOpen.value = false;
+  await nextTick();
+  if (narrow.value && !drawer.value?.open) menuButton.value?.focus({ preventScroll: true });
+  else document.querySelector("#chat-sidebar")?.querySelector("[data-open-calendar]")?.focus({ preventScroll: true });
+}
+
+async function navigate(target, id) {
+  if (changingAccount.value || !profile.value) return;
+  if (target === "new") history.newChat(id || null);
+  else if (target === "chat" && id) history.select(id);
+  screen.value = target === "account" ? "account" : "chat";
+  if (drawer.value?.open) closeDrawer();
+  await nextTick();
+  const heading = document.querySelector(screen.value === "account" ? "#account-heading" : ".chat-panel h1");
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+}
+
+function openHistoryAction(kind, id) {
+  if (!profile.value || changingAccount.value || historyAction.value) return;
+  const action = { kind, id: id || crypto.randomUUID(), owner: profile.value.id };
+  if (kind === "rename-subject") {
+    const subject = subjects.value.find(item => item.id === id);
+    if (!subject) return;
+    action.title = subject.name;
+    action.expectedName = subject.name;
+  } else if (kind !== "create") {
+    const chat = recent.value.find(item => item.id === id);
+    if (!chat) return;
+    action.title = chat.title || "Новый чат";
+    action.subjectId = chat.subjectId || null;
+    if (kind === "rename-chat") action.expectedName = history.chats.value.find(item => item.id === id).title;
+  }
+  actionOpener = document.activeElement;
+  announcement.value = "";
+  dropError.value = "";
+  historyAction.value = action;
+}
+
+async function dropChat(id, subjectId) {
+  const owner = profile.value?.id;
+  if (!owner || changingAccount.value || historyAction.value) return;
+  const move = ++lastDrop;
+  dropError.value = "";
+  announcement.value = "";
+  try {
+    await history.moveChat(id, subjectId);
+    if (move === lastDrop && owner === profile.value?.id) announcement.value = actionAnnouncements.move;
+  } catch (error) {
+    if (move === lastDrop && owner === profile.value?.id && (drawerOpen.value || error.message !== saveError.value)) {
+      dropError.value = error.message;
+    }
+  }
+}
+
+const sidebarActions = {
+  "open-calendar": openCalendar,
+  "create-subject": () => openHistoryAction("create"),
+  "rename-subject": id => openHistoryAction("rename-subject", id),
+  "rename-chat": id => openHistoryAction("rename-chat", id),
+  "move-chat": id => openHistoryAction("move", id),
+  "drop-chat": dropChat,
+  "dismiss-move-error": () => { dropError.value = ""; },
+  "delete-chat": id => openHistoryAction("delete", id),
+};
+
+async function submitHistoryAction(action, value) {
+  if (action.owner !== profile.value?.id) throw new Error("Профиль изменился. Откройте историю ещё раз.");
+  if (action.kind === "create") return history.createSubject(value, action.id);
+  if (action.kind === "move") return history.moveChat(action.id, value);
+  try {
+    if (action.kind === "rename-chat") return await history.renameChat(action.id, value, action.expectedName);
+    if (action.kind === "rename-subject") return await history.renameSubject(action.id, value, action.expectedName);
+    if (action.kind === "delete") return await history.remove(action.id);
+    throw new Error("Действие с историей недоступно.");
+  } catch (error) {
+    if (action.owner !== profile.value?.id) throw error;
+    if (error.code === "subject_conflict") action.expectedName = subjects.value.find(item => item.id === action.id)?.name;
+    if (error.code === "title_conflict") action.expectedName = history.chats.value.find(item => item.id === action.id)?.title;
+    if (action.kind === "delete") action.title = recent.value.find(item => item.id === action.id)?.title || action.title;
+    throw error;
+  }
+}
+
+const actionAnnouncements = {
+  move: "Чат перемещён.", delete: "Чат удалён.", "rename-subject": "Предмет переименован.", "rename-chat": "Чат переименован.",
+};
+
+async function finishHistoryAction(done, result) {
+  const action = historyAction.value;
+  const opener = actionOpener;
+  historyAction.value = null;
+  actionOpener = null;
+  if (!action || action.owner !== profile.value?.id) return;
+  if (done && action.kind === "create") {
+    await navigate("new", result.id);
+    return;
+  }
+  if (done) announcement.value = actionAnnouncements[action.kind];
+  await nextTick();
+  if ((!done || action.kind.startsWith("rename-")) && opener?.isConnected) opener.focus({ preventScroll: true });
+  else if (narrow.value && !drawer.value?.open) menuButton.value?.focus();
+  else {
+    const sidebar = document.querySelector("#chat-sidebar");
+    const target = sidebar?.querySelector('button[aria-current="page"]') || sidebar?.querySelector(".new-chat");
+    target?.focus({ preventScroll: true });
+  }
+}
+
+function onResize(event) {
+  if (!event.matches && drawer.value?.open) closeDrawer();
+  narrow.value = event.matches;
+}
+function onWindowFocus() { refreshModels().catch(() => {}); }
+onMounted(() => {
+  compact.addEventListener("change", onResize);
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("focus", onWindowFocus);
+  start();
+});
+onUnmounted(() => {
+  compact.removeEventListener("change", onResize);
+  window.removeEventListener("storage", onStorage);
+  window.removeEventListener("focus", onWindowFocus);
+});
+</script>
+
+<template>
+  <div class="app-shell" :class="{ 'has-sidebar': !narrow && profile, 'has-rail': !desktopOpen }">
+    <div v-if="!narrow && profile" id="chat-sidebar" class="sidebar-column">
+      <ChatSidebar :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
+        :move-error="dropError"
+        :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
+        :is-account="screen === 'account'" :collapsed="!desktopOpen"
+        :display-name="profile.guest ? '' : profile.displayName"
+        v-on="sidebarActions"
+        @account="navigate('account')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
+    </div>
+    <dialog v-if="narrow && profile" id="chat-sidebar" ref="drawer" class="mobile-drawer" aria-label="История и личный кабинет"
+      @close="drawerOpen = false" @click.self="closeDrawer">
+      <ChatSidebar mobile :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
+        :move-error="dropError"
+        :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
+        :is-account="screen === 'account'"
+        :display-name="profile.guest ? '' : profile.displayName"
+        v-on="sidebarActions"
+        @account="navigate('account')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
+    </dialog>
+    <main class="workspace" aria-label="Помощник преподавателя вуза">
+      <header class="workspace-bar">
+        <button v-if="profile && narrow" ref="menuButton" class="open-sidebar glass-surface" aria-controls="chat-sidebar"
+          aria-haspopup="dialog" :aria-expanded="drawerOpen" aria-label="Открыть историю чатов и личный кабинет" title="История чатов и личный кабинет" @click="openSidebar">
+          <Icon name="panel" />
+        </button>
+        <div v-if="screen === 'chat' && activeSubject" class="current-subject" :title="activeSubject.name">
+          <Icon name="folder" /><span><span class="sr-only">Предмет — </span>{{ activeSubject.name }}</span>
+        </div>
+        <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"><AppearanceControls /></div>
+      </header>
+      <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
+      <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
+      <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
+        :action="accountAction" @back="navigate('chat')" />
+      <ChatPanel v-else-if="active && workspace" :key="active.id" :chat="active" :persist="history.changed"
+        :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
+        :courses="workspace.courses" :request="request" @select-model="chooseModel" />
+      <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
+    </main>
+    <p role="status" class="sr-only">{{ announcement }}</p>
+    <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog" aria-labelledby="schedule-calendar-heading"
+      @cancel.prevent="closeCalendar" @click.self="closeCalendar">
+      <ScheduleCalendar v-model:day="calendarDay" v-model:course-id="calendarCourse"
+        v-model:group="calendarGroup" :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
+        :lessons="calendarLessons" :loading="calendarResult.loading" :error="calendarResult.error"
+        @retry="calendar.retry" @close="closeCalendar" />
+    </dialog>
+    <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="subjects" :submit="submitHistoryAction"
+      @cancel="finishHistoryAction(false)" @done="finishHistoryAction(true, $event)" />
+  </div>
+</template>
+
+<style scoped>
+.app-shell { --frame-gap: .75rem; display: grid; grid-template-columns: minmax(0, 1fr); }
+.app-shell.has-sidebar { grid-template-columns: 17rem minmax(0, 1fr); }
+.app-shell.has-sidebar.has-rail { grid-template-columns: 4.75rem minmax(0, 1fr); }
+.app-shell > .workspace { min-width: 0; }
+.workspace-bar {
+  display: flex; align-items: center; gap: .65rem; flex: none;
+  padding: var(--frame-gap) max(var(--frame-gap), env(safe-area-inset-right)) .25rem max(var(--frame-gap), env(safe-area-inset-left));
+}
+.workspace-bar .appearance-control {
+  flex: 0 1 auto; flex-wrap: nowrap; gap: 0; min-width: 0; max-width: 100%;
+  margin-inline-start: auto; padding: 2px; border-radius: 999px;
+}
+.current-subject { display: flex; align-items: center; gap: .5rem; min-width: 0; color: var(--secondary); }
+.current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.current-subject .icon { width: 1rem; height: 1rem; }
+.workspace-loading { margin: auto; color: var(--secondary); }
+.calendar-dialog {
+  width: min(68rem, calc(100% - 2rem)); height: min(48rem, calc(100dvh - 2rem)); max-width: none; max-height: none;
+  padding: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: 1.25rem;
+  color: var(--ink); background: var(--surface);
+}
+.calendar-dialog::backdrop { background: rgb(0 0 0 / .34); }
+@media (prefers-reduced-motion: no-preference) {
+  .calendar-dialog[open] { animation: calendar-open 165ms cubic-bezier(.2,.75,.25,1); }
+  @keyframes calendar-open { from { opacity: 0; transform: translateY(.35rem); } }
+}
+@media (max-width: 42rem) {
+  .calendar-dialog {
+    width: 100%; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border: 0; border-radius: 0;
+  }
+}
+.sidebar-column {
+  min-width: 0; height: 100vh; height: 100dvh;
+  padding: max(var(--frame-gap), env(safe-area-inset-top)) .5rem max(var(--frame-gap), env(safe-area-inset-bottom)) max(var(--frame-gap), env(safe-area-inset-left));
+}
+.open-sidebar {
+  display: grid; place-items: center; flex: none; width: max(44px, 2.75rem); height: max(44px, 2.75rem);
+  padding: 0; color: var(--ink); border-radius: 50%;
+}
+.open-sidebar:hover { color: var(--accent); }
+.open-sidebar .icon { width: 1.25rem; height: 1.25rem; }
+.mobile-drawer {
+  --drawer-top: max(var(--frame-gap), env(safe-area-inset-top));
+  --drawer-bottom: max(var(--frame-gap), env(safe-area-inset-bottom));
+  --drawer-left: max(var(--frame-gap), env(safe-area-inset-left));
+  position: fixed; inset: var(--drawer-top) auto auto var(--drawer-left);
+  width: min(18rem, calc(100% - var(--drawer-left) - max(1.5rem, env(safe-area-inset-right))));
+  height: calc(100dvh - var(--drawer-top) - var(--drawer-bottom)); max-height: none; max-width: none;
+  padding: 0; margin: 0; border: 0; overflow: visible; color: var(--ink); background: transparent;
+}
+.mobile-drawer::backdrop { background: rgb(0 0 0 / .22); }
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell.has-sidebar { transition: grid-template-columns 220ms cubic-bezier(.2,.75,.25,1); }
+  .mobile-drawer {
+    transform: translateX(calc(-100% - var(--drawer-left)));
+    transition: transform 170ms ease-in, display 170ms allow-discrete, overlay 170ms allow-discrete;
+  }
+  .mobile-drawer[open] {
+    transform: translateX(0);
+    transition: transform 220ms cubic-bezier(.2,.75,.25,1), display 220ms allow-discrete, overlay 220ms allow-discrete;
+  }
+  .mobile-drawer::backdrop {
+    opacity: 0;
+    transition: opacity 170ms ease-out, display 170ms allow-discrete, overlay 170ms allow-discrete;
+  }
+  .mobile-drawer[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .mobile-drawer[open] { transform: translateX(calc(-100% - var(--drawer-left))); }
+    .mobile-drawer[open]::backdrop { opacity: 0; }
+  }
+}
+@media (max-width: 32rem) {
+  .app-shell { --frame-gap: .5rem; }
+  .workspace-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .375rem; }
+  .open-sidebar { grid-area: 1 / 1; }
+  .workspace-bar .appearance-control { grid-area: 1 / 2; justify-self: end; }
+  .current-subject { grid-area: 2 / 1 / 3 / -1; padding-inline: .25rem; }
+}
+</style>

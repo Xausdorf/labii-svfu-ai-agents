@@ -1,0 +1,25 @@
+export const emptyAnswer = "Ассистент вернул пустой ответ. Повторите вопрос.";
+
+export function assistantMessage(text, sources, choices, question, day) {
+  return {
+    role: "assistant", text: typeof text === "string" && text.trim() ? text : emptyAnswer,
+    question, day,
+    sources: Array.isArray(sources) ? sources.filter(s => s && ["document", "section", "text"].every(k => typeof s[k] === "string")) : [],
+    choices: Array.isArray(choices) ? choices.filter(c => typeof c === "string" && c.trim()) : [],
+  };
+}
+
+export function restoreMessages(saved) {
+  if (!Array.isArray(saved)) return [];
+  const messages = saved.flatMap(m => {
+    if (m?.role === "user" && typeof m.text === "string" && m.text.trim()) return [{ role: "user", text: m.text }];
+    if (m?.role === "assistant") return [assistantMessage(m.text, m.sources, m.choices, m.question, m.day)];
+    if (m?.role === "service" && typeof m.text === "string") return [{ role: "service", text: m.text, request: m.request }];
+    return [];
+  });
+  const last = saved.at(-1);
+  if (last?.role === "user" && typeof last.pending?.question === "string") {
+    messages.push({ role: "service", text: "Ответ прервался при обновлении страницы.", request: last.pending });
+  }
+  return messages;
+}

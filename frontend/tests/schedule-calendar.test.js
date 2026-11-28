@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { createServer } from "vite";
+import { calendarLayout } from "../src/calendar-layout.js";
+
+const day = "2026-12-02";
+const lesson = (start, end) => ({ start: day + "T" + start + "+09:00", end: day + "T" + end + "+09:00" });
+
+test("сетке нужны колонки только для занятий, которые пересекаются по времени", () => {
+  const { firstHour, lastHour, columns: [{ events }] } = calendarLayout([day], [
+    lesson("11:00", "12:30"), lesson("08:30", "09:30"), lesson("09:00", "10:00"), lesson("09:30", "10:30"),
+  ]);
+  assert.deepEqual([firstHour, lastHour], [8, 21]);
+  assert.deepEqual(events.map(e => [e.from, e.lane, e.lanes]), [[510, 0, 2], [540, 1, 2], [570, 0, 2], [660, 0, 1]]);
+});
+
+test("ночное занятие занимает обе даты в Якутске, окончание в полночь не создаёт следующую карточку", () => {
+  const overnight = { start: "2026-12-02T14:30:00Z", end: "2026-12-02T15:30:00Z" };
+  const midnight = { start: "2026-12-02T22:00:00+09:00", end: "2026-12-03T00:00:00+09:00" };
+  const { firstHour, lastHour, columns } = calendarLayout([day, "2026-12-03"], [overnight, midnight]);
+  assert.deepEqual([firstHour, lastHour], [0, 24]);
+  assert.deepEqual(columns.map(c => c.events.map(e => [e.from, e.to])), [[[1320, 1440], [1410, 1440]], [[0, 30]]]);
+  const empty = calendarLayout(["2026-12-04"], [overnight]);
+  assert.deepEqual([empty.firstHour, empty.lastHour, empty.columns[0].events], [9, 21, []]);
+});
+
+test("недельный календарь показывает диапазон дат, занятия и текущее время по Якутску", async t => {
+  const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
+  t.after(() => vite.close());
+  const { default: Calendar } = await vite.ssrLoadModule("/src/components/ScheduleCalendar.vue");
+  const lessons = JSON.parse(readFileSync(new URL("../../demo/schedule.json", import.meta.url)));
+  const props = { day, today: day, now: "2026-12-01T23:00:00Z", lessons, courses: [
+    { id: "db", name: "Базы данных", group: "ИС-21" }, { id: "analytics", name: "Анализ данных", group: "ПИ-22" },
+  ] };
+  const view = updates => renderToString(h(Calendar, { ...props, ...updates }));
+  const weekly = await view();
+  assert.equal([...weekly.matchAll(/class="lesson"/g)].length, 3);
+  assert.deepEqual([...weekly.matchAll(/<time\b[^>]*\bdata-day="([^"]+)"/g)].map(match => match[1]),
+    ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]);
+  const heading = weekly.match(/<h2\b[^>]*\bid="schedule-calendar-heading"[^>]*>(.*?)<\/h2>/s)?.[1];
+  assert.match(heading, /30\s+ноя.*6\s+дек.*2026/isu);
+  assert.doesNotMatch(weekly, />\s*(?:Календарь|Время|День|Неделя)\s*</u);
+  assert.match(weekly, /09:00–10:30 · Базы данных · практика · ИС-21 · SQL JOIN · ауд\. А-305/);
+  assert.match(weekly, /Время Якутска/);
+  assert.equal([...weekly.matchAll(/\bdata-calendar-now\b/g)].length, 1);
+  assert.match(weekly, /Сейчас 08:00 по Якутску/u);
+  const position = Number(weekly.match(/--now-position:\s*([-\d.]+)%/)?.[1]);
+  assert.ok(position >= 0 && position <= 100, "В 08:00 линия уже находится в пределах шкалы");
+  function checkTodayColumn(html, date, column) {
+    const lines = [...html.matchAll(/<[^>\s]+\b[^>]*\bdata-calendar-today-line\b[^>]*>/g)];
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0][0].match(/\bdata-day="([^"]+)"/)?.[1], date);
+    assert.equal(Number(lines[0][0].match(/grid-column:\s*(\d+)/)?.[1]), column);
+  }
+  checkTodayColumn(weekly, day, 3);
+  checkTodayColumn(await view({ day: "2026-12-06", today: "2026-12-06", now: "2026-12-06T14:59:00Z" }), "2026-12-06", 7);
+  checkTodayColumn(await view({ day: "2026-12-07", today: "2026-12-07", now: "2026-12-06T15:00:00Z" }), "2026-12-07", 1);
+  const filtered = await view({ courseId: "db", lessons: [lessons[0]] });
+  assert.equal([...filtered.matchAll(/class="lesson"/g)].length, 1);
+  assert.match(filtered, /<option[^>]*>ИС-21<\/option>/);
+  assert.doesNotMatch(filtered, /<option[^>]*>ПИ-22<\/option>/);
+  const nextWeek = await view({ day: "2026-12-10" });
+  assert.match(nextWeek, /Занятий нет\./);
+  assert.doesNotMatch(nextWeek, /data-calendar-(?:now|today-line)/);
+  assert.doesNotMatch(await view({ loading: true }), /class="lesson"|Занятий нет\./);
+  assert.match(await view({ error: "Нет связи" }), /Нет связи.*Повторить/s);
+});

@@ -1,0 +1,97 @@
+"""Run one model turn at a time against explicitly registered tools."""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from inspect import signature
+from typing import Any
+from uuid import uuid4
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Tool:
+    spec: ToolSpec
+    handler: Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Observation:
+    call: Call
+    value: Any = None
+    error: str | None = None
+
+
+Model = Callable[[str, tuple[ToolSpec, ...], tuple[Observation, ...]], Call | str]
+
+
+def _invoke(tool: Tool | None, call: Call) -> Observation:
+    if tool is None:
+        return Observation(call, error="unknown_tool")
+    if not isinstance(call.arguments, dict):
+        return Observation(call, error="invalid_arguments")
+
+    try:
+        signature(tool.handler).bind(**call.arguments)
+    except TypeError:
+        return Observation(call, error="invalid_arguments")
+
+    try:
+        return Observation(call, value=tool.handler(**call.arguments))
+    except ValueError:
+        return Observation(call, error="invalid_arguments")
+    except Exception:
+        # Tool failures can contain credentials or document text.
+        return Observation(call, error="tool_error")
+
+
+def run(
+    prompt: str,
+    model: Model,
+    tools: Iterable[Tool],
+    *,
+    max_calls: int = 5,
+    on_trace: Callable[[dict[str, str]], None] | None = None,
+) -> str:
+    """Return the model's answer. Each attempted tool call consumes one step."""
+    if max_calls < 0:
+        raise ValueError("max_calls must be nonnegative")
+    registry: dict[str, Tool] = {}
+    for tool in tools:
+        if tool.spec.name in registry:
+            raise ValueError(f"Duplicate tool name: {tool.spec.name}")
+        registry[tool.spec.name] = tool
+
+    specs = tuple(tool.spec for tool in registry.values())
+    observations: list[Observation] = []
+    request_id, trace_id = uuid4().hex, uuid4().hex
+    while True:
+        step = model(prompt, specs, tuple(observations))
+        if isinstance(step, str):
+            return step
+        if not isinstance(step, Call):
+            raise TypeError("Expected a Call or a final answer")
+        if len(observations) >= max_calls:
+            raise RuntimeError("Tool call limit exceeded")
+
+        tool = registry.get(step.name) if isinstance(step.name, str) else None
+        result = _invoke(tool, step)
+        observations.append(result)
+        if on_trace is not None:
+            on_trace({
+                "request_id": request_id,
+                "trace_id": trace_id,
+                "tool": tool.spec.name if tool else "<unknown>",
+                "status": result.error or "ok",
+            })
