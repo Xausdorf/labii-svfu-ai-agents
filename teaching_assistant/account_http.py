@@ -19,6 +19,7 @@ ACTIONS = {
     "/api/chats/save": "save", "/api/chats/delete": "delete", "/api/chats/rename": "rename_chat",
     "/api/subjects/create": "create_subject", "/api/subjects/rename": "rename_subject",
     "/api/calendar/save": "save_lesson", "/api/calendar/delete": "delete_lesson",
+    "/api/calendar/apply": "apply_calendar",
 }
 
 
@@ -71,7 +72,8 @@ def _payload(handler, action):
     if handler.headers.get_content_type() != "application/json":
         raise AccountError("Ожидается запрос в формате JSON.", 415)
     size = int(handler.headers.get("Content-Length", "0"))
-    limit = MAX_CHAT_BYTES + 16 * 1024 if action == "save" else 8192
+    limits = {"save": MAX_CHAT_BYTES + 16 * 1024, "apply_calendar": 1024 * 1024}
+    limit = limits.get(action, 8192)
     if not 0 < size <= limit:
         raise AccountError("Проверьте размер запроса.", 413)
     data = json.loads(handler.rfile.read(size))

@@ -1,0 +1,67 @@
+"""Russian calendar dates relative to a supplied Yakutsk reference day."""
+
+import re
+from datetime import date, timedelta
+
+
+class CalendarDateQuestion(ValueError):
+    """The user should choose a date before a calendar lookup or change."""
+
+
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+WEEKDAYS = ("понедельник", "вторник", "сред", "четверг", "пятниц", "суббот", "воскресень")
+MONTH = re.compile(r"\b(\d{1,2})(?:-?го)?\s+(" + "|".join(MONTHS) + r")(?:\s+(\d{4})\b)?")
+ISO = re.compile(r"(?<![\w-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\w-])")
+NUMERIC = re.compile(r"(?<![\w.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4})(?!\d))?(?!\.\d|\w)")
+WEEKDAY = re.compile(r"\b(?:(следующ\w*|прошл\w*|эт\w*|ближайш\w*)\s+)?("
+                     r"понедельник(?:а|у)?|вторник(?:а|у)?|сред[ауые]|четверг(?:а|у)?|"
+                     r"пятниц[ауые]|суббот[ауые]|воскресень[еяю])\b")
+RELATIVE = re.compile(r"\b(позавчера|послезавтра|вчера|сегодня|завтра)(?:шн\w*)?\b")
+OFFSETS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
+WEEK = re.compile(r"\b(следующ\w*|прошл\w*|эт\w*)\s+недел")
+
+
+def calendar_date(text, anchor):
+    """Return the one requested date, None when omitted, or ask for clarification."""
+    text = text.casefold()
+    if re.search(r"\b\d{1,2}(?:\s+(?:или|и|по)|\s*[–—-])\s*\d{1,2}\s+(?:" + "|".join(MONTHS) + r")\b", text):
+        raise CalendarDateQuestion("Уточните одну дату занятия. В запросе указано несколько разных дат.")
+    if re.search(r"\b\d{1,2}\.\d{1,2}\.\d{1,3}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", text):
+        raise CalendarDateQuestion("Уточните дату в формате ДД.ММ.ГГГГ, например 02.12.2026.")
+    dates = set()
+    try:
+        for year, month, day in ISO.findall(text):
+            dates.add(date(int(year), int(month), int(day)))
+        for day, month, year in MONTH.findall(text):
+            dates.add(date(int(year or anchor.year), MONTHS.index(month) + 1, int(day)))
+        for day, month, year in NUMERIC.findall(text):
+            dates.add(date(int(year or anchor.year), int(month), int(day)))
+        for match in RELATIVE.finditer(text):
+            dates.add(anchor + timedelta(days=OFFSETS[match[1]]))
+        for n in re.findall(r"\bчерез\s+(\d{1,4})\s+(?:день|дня|дней)\b", text):
+            dates.add(anchor + timedelta(days=int(n)))
+        for modifier, word in WEEKDAY.findall(text):
+            index = next(i for i, stem in enumerate(WEEKDAYS) if word.startswith(stem))
+            week = WEEK.search(text)
+            if week and not modifier:
+                modifier = week[1]
+            if modifier.startswith(("прошл", "следующ", "эт")):
+                weeks = -1 if modifier.startswith("прошл") else 1 if modifier.startswith("следующ") else 0
+                offset = index - anchor.weekday() + 7 * weeks
+            else:
+                offset = (index - anchor.weekday()) % 7
+            weekday = anchor + timedelta(days=offset)
+            # "В среду, 2 декабря" denotes one date even if it lies beyond the coming week.
+            if not dates or modifier or any(item.weekday() != index for item in dates):
+                dates.add(weekday)
+    except (ValueError, OverflowError):
+        raise CalendarDateQuestion("Уточните дату занятия. Укажите существующую дату с четырёхзначным годом.") from None
+    if len(dates) > 1:
+        raise CalendarDateQuestion("Уточните одну дату занятия. В запросе указано несколько разных дат.")
+    if dates:
+        return dates.pop()
+    if re.search(r"\b(?:на|за|с|до)\s+\d{1,2}(?:-?(?:е|го|ое)|\s+числ\w*)?\b(?![:\d])"
+                 r"|\b\d{1,2}[/-]\d{1,2}|\bчерез\s+\d+\s+д|\b(?:выходн|месяц)\w*\b|"
+                 r"\b(?:январ|феврал|март|апрел|ма[йея]|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*\b", text):
+        raise CalendarDateQuestion("Уточните дату занятия, например «2 декабря 2026» или «2026-12-02».")
+    return None

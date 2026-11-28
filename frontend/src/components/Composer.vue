@@ -6,7 +6,7 @@ const props = defineProps({
   disabled: Boolean, showExample: Boolean, modelLabel: String, modelId: String,
   models: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["send", "select-model"]);
+const emit = defineEmits(["send", "select-model", "import-schedule"]);
 const draft = defineModel("draft", { type: String, default: "" });
 const input = ref(null);
 const example = "Что нужно сдать группе ИС-21 по SQL JOIN?";
@@ -36,6 +36,8 @@ function enter(event) {
     <textarea id="chat-question" ref="input" v-model="draft"
       :placeholder="showExample ? 'Спросите о расписании или материалах курса…' : 'Продолжите разговор…'"
       rows="1" maxlength="2000" required @keydown.enter="enter"></textarea>
+    <button type="button" class="attach-schedule" title="Прикрепить расписание" aria-label="Прикрепить расписание"
+      aria-haspopup="dialog" :disabled="disabled" @click="emit('import-schedule')"><Icon name="paperclip" /></button>
     <select v-if="models.length" class="model-label model-select" aria-label="Модель ответа"
       :value="modelId" @change="emit('select-model', $event.target.value)">
       <option v-for="model in models" :key="model.id" :value="model.id" :disabled="model.disabled">{{ model.label }}</option>

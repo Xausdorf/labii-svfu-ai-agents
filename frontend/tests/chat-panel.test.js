@@ -80,7 +80,7 @@ test("после смены активного чата ответ и повто
   assert.equal(JSON.parse(requests[0].body).model, "model-a");
   assert.deepEqual(JSON.parse(requests[0].body).history, []);
   assert.equal(JSON.parse(requests[1].body).model, "demo");
-  assert.equal(JSON.parse(requests[1].body).history, undefined);
+  assert.deepEqual(JSON.parse(requests[1].body).history, []);
 
   second.unmount();
   const reopened = mount(a);

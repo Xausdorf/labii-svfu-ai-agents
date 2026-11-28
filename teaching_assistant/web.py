@@ -10,13 +10,14 @@ from html import escape
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from .account_http import check_origin, handle_account_request, https_origin, session_token
 from .accounts import AccountError
+from .calendar_agent import calendar_mutation
 from .catalog_db import PostgresCatalog
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import database_url
@@ -25,10 +26,12 @@ from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .presentations import PresentationFormatError, generate_presentation
-from .schedule_chat import describe_schedule, schedule_call
+from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
+from .schedule_import import import_schedule
 
 
 STATIC = Path(__file__).with_name("static") / "dist"
+IMPORT_SLOTS = BoundedSemaphore(2)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
@@ -143,14 +146,23 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     mentioned_group = re.search(r"\b[а-яёa-z]+-\d+\b", words)
     if mentioned_group:
         group = mentioned_group.group().upper()
+    history = chat_history(payload.get("history", []))
+    try:
+        pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"), now=anchor)
+        if pending is not None:
+            return pending
+    except CalendarDateQuestion as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
     deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|когда сдат", words))
     material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
     slides = is_presentation_request(words)
-    schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor)
+    try:
+        schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor, history=history)
+    except CalendarDateQuestion as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
     if model:
-        dialogue = chat_history(payload.get("history", []))
         if not slides or save_presentation is None:
-            return model.ask(catalog, question, day.isoformat(), group, dialogue, schedule=schedule, now=anchor)
+            return model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor)
         found, exports = {}, []
 
         def capture_sources(sources):
@@ -159,7 +171,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         tool = presentation_tool(lambda: found.values(), origin,
                                  lambda content, ids: exports.append(save_presentation(content, ids)))
         tools = (*course_tools(catalog, on_search=capture_sources), tool)
-        result = model.ask(catalog, question, day.isoformat(), group, dialogue, now=anchor,
+        result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
                            tools=tools, instructions=PRESENTATION_INSTRUCTIONS)
         if exports:
             result["presentation"] = exports[-1]
@@ -353,7 +365,8 @@ class Handler(BaseHTTPRequestHandler):
         if handle_account_request(self, public_origin=self.public_origin):
             return
         path = urlsplit(self.path).path
-        if path not in ("/api/ask", "/api/presentations/generate"):
+        importing = path == "/api/calendar/import"
+        if not importing and path not in ("/api/ask", "/api/presentations/generate"):
             self.json_reply(404, {"error": "Страница не найдена."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -361,8 +374,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 16384:
-                raise ValueError("Проверьте размер запроса.")
+            if not 0 < size <= (1450000 if importing else 16384):
+                self.json_reply(413, {"error": "Проверьте размер запроса."})
+                return
+            if importing:
+                display_name = self.catalog().calendar_display_name(self.headers.get("X-Account-Id"))
+                if not IMPORT_SLOTS.acquire(blocking=False):
+                    self.json_reply(429, {"error": "Сейчас разбираются другие расписания. Повторите чуть позже."})
+                    return
+                try:
+                    payload = json.loads(self.rfile.read(size))
+                    if not isinstance(payload, dict):
+                        raise ValueError("Ожидается файл расписания.")
+                    model = self.models.select(payload.get("model", "demo"))
+                    result = import_schedule(payload, display_name=display_name, model=model)
+                finally:
+                    IMPORT_SLOTS.release()
+                self.json_reply(200, result)
+                return
             payload = json.loads(self.rfile.read(size))
             if path == "/api/presentations/generate":
                 self.json_reply(200, generate_presentation(payload, self.models))
@@ -375,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json_reply(200, ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
                                      save_presentation=lambda content, ids: self.presentations.save(
                                          catalog.token_hash, content, ids)))
+        except AccountError as error:
+            self.json_reply(error.status, {"error": str(error), "code": error.code})
         except PresentationFormatError as error:
             self.json_reply(502, {"error": str(error)})
         except LocalModelError as error:

@@ -1,20 +1,14 @@
 """Personal schedule changes. AccountStore locks the session and profile before each write."""
 
+import json
 import re
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .account_errors import AccountError
+from .calendar_queries import SCHEDULE_ROWS, VISIBLE_COURSES
 from .courses import _lesson_time
 
 
-# The calling query supplies viewer(owner) from the authenticated session.
-VISIBLE_COURSES = """visible AS (
-    SELECT c.id, c.name FROM catalog_courses c
-    WHERE c.public_demo OR EXISTS (
-        SELECT 1 FROM catalog_course_access a JOIN viewer v ON v.owner = a.profile_id
-        WHERE a.course_id = c.id
-    )
-)"""
 _FOR_OWNER = "WITH viewer(owner) AS (VALUES (%s::text)), " + VISIBLE_COURSES
 
 
@@ -128,3 +122,59 @@ def delete_lesson(db, owner, data):
                     group_code='', topic='', kind='', room=''""",
                (owner, ident, source, current + 1))
     return {"id": ident, "revision": current + 1}
+
+
+def _fold(text):
+    return " ".join(text.casefold().split())
+
+
+def _create_once(db, owner, lesson):
+    course, group, start, end, topic, kind, room = _fields(lesson)
+    key = [_fold(course), _fold(group), start.isoformat()]
+    ident = "personal:" + str(uuid5(NAMESPACE_URL, json.dumps(["calendar/create/v1", owner, *key])))
+    rows = db.execute(_FOR_OWNER + SCHEDULE_ROWS + " WHERE l.starts_at = %s", (owner, start)).fetchall()
+    for row in rows:
+        if (_fold(row["course"]), _fold(row["group"])) != tuple(key[:2]):
+            continue
+        if end != row["end"] or any(new and old and _fold(new) != _fold(old) for new, old in (
+            (topic, row["topic"]), (kind, row["kind"]), (room, row["room"]),
+        )):
+            raise AccountError(f"На это время уже есть занятие «{course}» с другими данными. "
+                               "Откройте его в календаре, чтобы внести правку.", 409, "calendar_conflict")
+        return False
+    # Retrying an import after a teacher moved or deleted its entry must preserve that edit.
+    if db.execute("SELECT 1 FROM calendar_edits WHERE owner=%s AND id=%s", (owner, ident)).fetchone():
+        return False
+    save_lesson(db, owner, {**lesson, "id": ident, "revision": 0})
+    return True
+
+
+def apply_calendar_changes(db, owner, data):
+    """Apply the selected preview rows in the profile's existing locked transaction."""
+    changes = data.get("changes")
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 100:
+        raise AccountError("Выберите от 1 до 100 изменений расписания.")
+    applied = 0
+    touched = set()
+    for number, change in enumerate(changes, 1):
+        if not isinstance(change, dict) or not isinstance(change.get("lesson"), dict):
+            raise AccountError(f"Проверьте изменение №{number}.")
+        action, lesson = change.get("action"), change["lesson"]
+        try:
+            if action == "create":
+                applied += _create_once(db, owner, lesson)
+                continue
+            if action not in ("update", "delete"):
+                raise AccountError("Неизвестное действие с занятием.")
+            ident, _, source, _, previous = _context(db, owner, lesson)
+            if source is None and previous is None:
+                raise AccountError("Занятие недоступно.", 404, "lesson_unavailable")
+            if ident in touched:
+                raise AccountError("Для одного занятия выбрано несколько действий.")
+            touched.add(ident)
+            operation = save_lesson if action == "update" else delete_lesson
+            result = operation(db, owner, lesson)
+            applied += result["revision"] != (previous["revision"] if previous else 0)
+        except AccountError as exc:
+            raise AccountError(f"Изменение №{number}. {exc}", exc.status, exc.code) from exc
+    return {"applied": applied, "skipped": len(changes) - applied}

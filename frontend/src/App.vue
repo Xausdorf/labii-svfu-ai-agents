@@ -42,6 +42,7 @@ async function request(url, options) {
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     const error = new Error(data?.error || "Сервер не смог выполнить запрос.");
+    error.status = response.status;
     error.code = data?.code;
     error.data = data;
     throw error;
@@ -171,11 +172,12 @@ async function openCalendar() {
   calendarDialog.value.querySelector("[data-close-calendar]")?.focus({ preventScroll: true });
 }
 
-async function changeCalendar(action, fields) {
-  const owner = profile.value?.id, version = sessionVersion;
-  if (!owner || changingAccount.value) throw new Error("Откройте календарь в текущем профиле.");
+async function changeCalendar(action, fields, owner = profile.value?.id) {
+  const version = sessionVersion;
+  if (!owner || owner !== profile.value?.id || changingAccount.value) throw new Error("Откройте календарь в текущем профиле.");
+  let result;
   try {
-    await post("/api/calendar/" + action, fields, owner);
+    result = await post("/api/calendar/" + action, fields, owner);
   } catch (error) {
     if (version === sessionVersion && ["calendar_conflict", "calendar_deleted", "lesson_unavailable"].includes(error.code))
       calendar.refresh();
@@ -186,9 +188,11 @@ async function changeCalendar(action, fields) {
   // Update suggestions across weeks, including groups created or removed by this edit.
   const settings = await request("/api/workspace").catch(() => null);
   if (settings && version === sessionVersion && workspace.value) workspace.value.courses = settings.courses;
+  return result;
 }
 const saveCalendarLesson = fields => changeCalendar("save", fields);
 const deleteCalendarLesson = fields => changeCalendar("delete", fields);
+const applyCalendarChanges = (changes, owner) => changeCalendar("apply", { changes }, owner);
 
 async function closeCalendar() {
   calendarDialog.value?.close();
@@ -354,7 +358,8 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" @back="navigate('chat')" />
-      <ChatPanel v-else-if="active && workspace" :key="active.id" :chat="active" :persist="history.changed"
+      <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
+        :profile="profile" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
         :courses="workspace.courses" :request="request" @select-model="chooseModel">
         <template #presentations>
