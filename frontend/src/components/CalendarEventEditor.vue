@@ -12,7 +12,7 @@ const props = defineProps({
   remove: Function,
 });
 const emit = defineEmits(["close", "saved"]);
-const dialog = ref(null), titleInput = ref(null), backButton = ref(null), deleteButton = ref(null);
+const dialog = ref(null), heading = ref(null), titleInput = ref(null), backButton = ref(null), deleteButton = ref(null);
 const busy = ref(false), stale = ref(false), confirmDelete = ref(false), error = ref("");
 const minute = 60_000;
 const zone = "+09:00";
@@ -37,7 +37,7 @@ const canSave = computed(() => !busy.value && !stale.value && draft.course.trim(
 
 onMounted(() => {
   dialog.value.showModal();
-  titleInput.value.focus();
+  (lesson ? heading.value : titleInput.value).focus();
 });
 
 function close() {
@@ -98,39 +98,44 @@ async function submit() {
     @cancel.stop.prevent="confirmDelete && !stale ? showRemoval(false) : close()">
     <form :aria-busy="busy" @submit.prevent="submit">
       <header>
-        <h2 id="event-editor-heading">{{ confirmDelete ? "Удалить занятие?" : lesson ? "Редактировать занятие" : "Новое занятие" }}</h2>
+        <h2 id="event-editor-heading" ref="heading" tabindex="-1">{{ confirmDelete ? "Удалить занятие?" : lesson ? "Редактировать занятие" : "Новое занятие" }}</h2>
         <button type="button" class="close" aria-label="Закрыть редактор" :disabled="busy" @click="close"><Icon name="close" /></button>
       </header>
 
-      <p v-if="confirmDelete" class="delete-question">«{{ lesson.course }}» исчезнет из вашего календаря.</p>
-      <fieldset v-else class="fields" :disabled="busy">
-        <label class="wide">Предмет или событие
-          <input ref="titleInput" v-model="draft.course" type="text" list="event-subjects" required maxlength="200" autocomplete="off">
-        </label>
-        <datalist id="event-subjects"><option v-for="subject in subjects" :key="subject" :value="subject" /></datalist>
+      <div class="editor-body">
+        <p v-if="confirmDelete" class="delete-question">«{{ lesson.course }}» исчезнет из вашего календаря.</p>
+        <fieldset v-else class="fields" :disabled="busy">
+          <label class="wide">Предмет или событие
+            <input ref="titleInput" v-model="draft.course" type="text" list="event-subjects" required maxlength="200" autocomplete="off">
+          </label>
+          <datalist id="event-subjects"><option v-for="subject in subjects" :key="subject" :value="subject" /></datalist>
 
-        <fieldset class="time-range wide">
-          <legend>Время по Якутску</legend>
-          <label>Начало<input type="datetime-local" required :value="draft.start" @change="moveStart($event.target.value)"></label>
-          <label>Окончание<input v-model="draft.end" type="datetime-local" required :aria-invalid="invalidRange ? 'true' : undefined"
-            :aria-describedby="invalidRange ? 'event-range-error' : undefined"></label>
-          <p v-if="invalidRange" id="event-range-error" class="wide error" role="status">Окончание должно быть позже начала.</p>
+          <fieldset class="time-range wide">
+            <legend>Время по Якутску</legend>
+            <label>Начало<input type="datetime-local" required :value="draft.start" @change="moveStart($event.target.value)"></label>
+            <label>Окончание<input v-model="draft.end" type="datetime-local" required :aria-invalid="invalidRange ? 'true' : undefined"
+              :aria-describedby="invalidRange ? 'event-range-error' : undefined"></label>
+            <p v-if="invalidRange" id="event-range-error" class="wide error" role="status">Окончание должно быть позже начала.</p>
+          </fieldset>
+
+          <label>Группа<input v-model="draft.group" type="text" list="event-groups" maxlength="80" autocomplete="off"></label>
+          <datalist id="event-groups"><option v-for="group in groupOptions" :key="group" :value="group" /></datalist>
+          <label>Аудитория<input v-model="draft.room" type="text" maxlength="120"></label>
+          <details class="wide">
+            <summary>
+              <span>Тема и вид занятия</span>
+              <span v-if="draft.topic || draft.kind" class="details-value">{{ [draft.kind, draft.topic].filter(Boolean).join(" · ") }}</span>
+            </summary>
+            <label>Тема<input v-model="draft.topic" type="text" maxlength="300"></label>
+            <label>Вид занятия<input v-model="draft.kind" type="text" maxlength="100" list="event-kinds"></label>
+            <datalist id="event-kinds">
+              <option value="Лекция" /><option value="Практика" /><option value="Семинар" /><option value="Консультация" />
+            </datalist>
+          </details>
         </fieldset>
 
-        <label>Группа<input v-model="draft.group" type="text" list="event-groups" maxlength="80" autocomplete="off"></label>
-        <datalist id="event-groups"><option v-for="group in groupOptions" :key="group" :value="group" /></datalist>
-        <label>Аудитория<input v-model="draft.room" type="text" maxlength="120"></label>
-        <details class="wide" :open="Boolean(lesson?.topic || lesson?.kind)">
-          <summary>Тема и вид занятия</summary>
-          <label>Тема<input v-model="draft.topic" type="text" maxlength="300"></label>
-          <label>Вид занятия<input v-model="draft.kind" type="text" maxlength="100" list="event-kinds"></label>
-          <datalist id="event-kinds">
-            <option value="Лекция" /><option value="Практика" /><option value="Семинар" /><option value="Консультация" />
-          </datalist>
-        </details>
-      </fieldset>
-
-      <p v-if="!confirmDelete && lesson?.id?.startsWith('catalog:')" class="scope-note">Изменения увидите только вы.</p>
+        <p v-if="!confirmDelete && lesson?.id?.startsWith('catalog:')" class="scope-note">Изменения увидите только вы.</p>
+      </div>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <footer>
         <template v-if="confirmDelete">
@@ -150,43 +155,73 @@ async function submit() {
 
 <style scoped>
 .event-editor {
-  width: min(31rem, calc(100% - 1.5rem)); max-width: none; max-height: calc(100dvh - 1.5rem);
-  padding: 0; overflow: auto; overscroll-behavior: contain; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--glass-rim, var(--stroke)); border-radius: 1rem; box-shadow: 0 1rem 3rem rgb(0 0 0 / .14);
+  --editor-gutter: clamp(1rem, 4vw, 1.5rem);
+  width: min(32rem, calc(100% - 1.5rem)); max-width: none; max-height: none; padding: 0;
+  overflow: hidden; color: var(--ink); background: var(--glass-panel, var(--surface));
+  border: 1px solid var(--glass-edge); border-radius: var(--panel-radius); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur, none); backdrop-filter: var(--glass-blur, none);
 }
-.event-editor::backdrop { background: rgb(0 0 0 / .35); }
-form { padding: clamp(1rem, 4vw, 1.5rem); }
-header, footer { display: flex; align-items: center; gap: .5rem; }
-header { justify-content: space-between; margin-bottom: .9rem; }
-h2 { margin: 0; font-size: 1.45rem; line-height: 1.17; font-weight: 620; letter-spacing: -.015em; }
+.event-editor::backdrop { background: var(--scrim); }
+form { display: flex; flex-direction: column; max-height: calc(100dvh - 1.625rem); }
+header, footer { display: flex; align-items: center; gap: .5rem; flex: none; }
+header { justify-content: space-between; padding: .85rem var(--editor-gutter) .45rem; }
+h2 { margin: 0; font-size: 1.4rem; line-height: 1.18; font-weight: 620; letter-spacing: -.015em; }
+h2:focus { outline: none; }
+.editor-body { padding: .35rem var(--editor-gutter) .85rem; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 .fields, .time-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: .8rem; row-gap: .9rem; }
 .wide { grid-column: 1 / -1; }
-label { display: grid; gap: .25rem; min-width: 0; color: var(--secondary); font-size: .94rem; font-weight: 540; }
+label { display: grid; gap: .28rem; min-width: 0; color: var(--secondary); font-size: .91rem; font-weight: 550; }
 input {
-  display: block; width: 100%; min-width: 0; min-height: 2.65rem; padding: .4rem .55rem; font: inherit;
-  font-size: 1rem; font-weight: 450; color: var(--ink); background: var(--surface); border: 1px solid var(--stroke); border-radius: .55rem;
+  display: block; width: 100%; min-width: 0; min-height: 2.65rem; padding: .4rem .65rem; font: inherit;
+  font-size: 1rem; font-weight: 450; color: var(--ink); background: var(--control-surface, var(--surface));
+  border: 1px solid var(--control-border, var(--stroke)); border-radius: var(--control-radius, .55rem);
+  caret-color: var(--ink);
 }
+input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+input[aria-invalid="true"] { border-color: var(--error); }
 .time-range { row-gap: .4rem; }
-legend { padding: 0; margin-bottom: .35rem; font-weight: 570; }
+legend { padding: 0; margin-bottom: .3rem; color: var(--ink); font-size: .95rem; font-weight: 580; }
 input[type="datetime-local"] { font-variant-numeric: tabular-nums; }
-details label { margin-top: .5rem; }
-summary { width: fit-content; padding-block: .25rem; color: var(--secondary); font-weight: 550; }
+details > label { margin-top: .6rem; }
+summary {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: center;
+  min-height: 2.75rem; padding: .4rem 0; list-style: none; color: var(--ink); font-size: .95rem; font-weight: 570;
+}
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: ""; grid-column: 2; grid-row: 1 / 3; width: .48rem; height: .48rem; margin: 0 .25rem .2rem .7rem;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+details[open] summary::after { margin-block: .2rem 0; transform: rotate(225deg); }
+.details-value { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); font-weight: 450; }
+details[open] .details-value { display: none; }
 .error, .delete-question, .scope-note { overflow-wrap: anywhere; }
-.error { margin-top: .55rem; color: var(--error); }
-.time-range .error { margin: 0; }
-.scope-note { margin-top: .7rem; font-size: .94rem; color: var(--secondary); }
-footer { justify-content: flex-end; flex-wrap: wrap; margin-top: 1.1rem; }
-button { min-height: 2.75rem; padding: .4rem .85rem; font: inherit; font-weight: 570; border: 1px solid transparent; border-radius: .55rem; background: transparent; color: var(--ink); }
-button:hover:enabled { background: var(--user-fill); }
-.close { display: grid; place-items: center; min-width: 2.75rem; padding: 0; margin-inline-end: -.4rem; color: var(--secondary); }
-.remove { margin-inline-end: auto; color: var(--error); }
+.error { color: var(--error); }
+form > .error { margin: 0 var(--editor-gutter) .6rem; }
+.scope-note { margin-top: .35rem; color: var(--secondary); font-size: .91rem; }
+footer {
+  justify-content: flex-end; flex-wrap: wrap; padding: .7rem var(--editor-gutter);
+  border-top: 1px solid var(--glass-divider);
+}
+button {
+  min-height: 2.75rem; padding: .4rem .95rem; font: inherit; font-weight: 570;
+  border: 1px solid transparent; border-radius: var(--control-radius, .55rem); background: transparent; color: var(--ink);
+}
+button:hover:enabled { background: var(--control-hover, var(--user-fill)); }
+.close { display: grid; place-items: center; min-width: 2.75rem; padding: 0; margin-inline-end: -.45rem; color: var(--secondary); }
+.remove { margin-inline: -.5rem auto; color: var(--error); }
 .primary { background: var(--accent); color: var(--on-accent); }
 .primary:hover:enabled { background: var(--button-hover); }
 .danger { color: var(--surface); background: var(--error); }
 .danger:hover:enabled { background: color-mix(in srgb, var(--error) 85%, var(--ink)); }
 button:disabled { color: var(--disabled-ink); cursor: default; }
-.primary:disabled { background: var(--disabled-fill); }
+.primary:disabled, .danger:disabled { background: var(--disabled-fill); }
 @media (max-width: 32rem) { .time-range { grid-template-columns: 1fr; } }
+@media (max-height: 18rem) {
+  .event-editor { max-height: calc(100dvh - .75rem); overflow: auto; }
+  form { max-height: none; }
+  .editor-body { overflow: visible; }
+}
 @media (forced-colors: active) { button { border-color: ButtonText; } }
 </style>

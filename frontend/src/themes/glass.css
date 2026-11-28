@@ -1,18 +1,28 @@
 :root {
-  --page: light-dark(#f3f3f1, #222426);
-  --ink: light-dark(#26282a, #f2f3f1);
-  --secondary: light-dark(#505457, #c0c5c6);
-  --surface: light-dark(#fafbf9, #303335);
-  --user-fill: light-dark(#e4e6e5, #383c3e);
-  --accent: light-dark(#41494c, #dce0df);
+  --page: light-dark(#efefec, #222426);
+  --ink: light-dark(#272a2c, #f2f2ef);
+  --secondary: light-dark(#545b60, #c0c5c8);
+  --surface: light-dark(#fbfbf9, #2e3033);
+  --user-fill: light-dark(#e3e6e7, #3c4045);
+  --accent: light-dark(#37434b, #dce1e4);
   --on-accent: light-dark(#fff, #252a2b);
   --button-hover: light-dark(#30383a, #f0f2f0);
-  --glass-fill: var(--surface);
-  --glass-filter: none;
-  --glass-rim: light-dark(#a0a5a8, #64696c);
-  --glass-glint: light-dark(#fffffff2, #ffffff3b);
-  --glass-shadow: inset 0 1px 0 var(--glass-glint), inset 0 -1px 0 light-dark(#ffffff80, #ffffff09),
-    0 6px 20px -10px light-dark(#414d536b, #07080996);
+  --glass-panel: var(--surface);
+  --glass-blur: none;
+  --glass-edge: light-dark(#a8afb1, #737b80);
+  --glass-glint: light-dark(#ffffffed, #ffffff47);
+  --glass-shadow: inset 0 1px 0 var(--glass-glint), inset 1px 0 0 light-dark(#ffffff8c, #ffffff0e),
+    inset 0 -1px 0 light-dark(#ffffff66, #ffffff0d), 0 8px 30px -16px light-dark(#39484f52, #080a0ea3);
+  --glass-divider: color-mix(in srgb, var(--ink) 14%, transparent);
+  --scrim: light-dark(rgb(26 32 36 / .17), rgb(9 11 14 / .40));
+  --panel-radius: 1.25rem;
+  --control-radius: .625rem;
+  --control-surface: light-dark(rgb(255 255 255 / .56), rgb(255 255 255 / .055));
+  --control-hover: color-mix(in srgb, var(--ink) 8%, transparent);
+  --control-border: light-dark(rgb(39 42 44 / .54), rgb(242 242 239 / .45));
+  --calendar-paper: light-dark(#fafbf9, #292c30);
+  --calendar-track: light-dark(#dfe4e5, #373d42);
+  --focus: light-dark(#395773, #a9c6df);
   --arc-light: light-dark(#ffffffed, #c9d2d33b);
   --arc-shade: light-dark(#84939333, #080c0f68);
   --arc-tint: light-dark(#c0d0ce65, #8a9b9a28);
@@ -21,24 +31,24 @@
       var(--arc-light) 68.6%, transparent 71%),
     radial-gradient(ellipse 78% 107% at -24% 117%, transparent 59%, var(--arc-tint) 70%,
       var(--arc-light) 72.5%, var(--arc-shade) 73.2%, transparent 81%),
-    linear-gradient(125deg, light-dark(#e3e7e5, #272d2c), var(--page) 45%, var(--page) 66%, light-dark(#e7e4e4, #292728));
+    linear-gradient(122deg, light-dark(#d9e2e4, #2c353a), var(--page) 44%, var(--page) 68%, light-dark(#e7e1dc, #332f30));
 }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
-    --glass-filter: blur(20px) saturate(1.17);
-    --glass-fill: linear-gradient(145deg, light-dark(#ffffff9e, #ffffff16), transparent 48%),
-      light-dark(rgb(248 250 248 / .65), rgb(48 52 54 / .78));
-    --glass-rim: light-dark(#b0b7b6aa, #81888973);
+    --glass-blur: blur(24px) saturate(1.14);
+    --glass-panel: linear-gradient(125deg, light-dark(#ffffffa1, #ffffff20), transparent 42%),
+      light-dark(rgb(244 246 246 / .69), rgb(45 49 53 / .80));
+    --glass-edge: light-dark(rgb(119 131 138 / .40), rgb(194 203 210 / .28));
   }
 }
 
 .app-shell { background-color: var(--page); background-image: var(--scene); }
 .glass-surface, .composer::before {
-  border: 1px solid var(--glass-rim); background: var(--glass-fill); box-shadow: var(--glass-shadow);
-  -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--glass-edge); background: var(--glass-panel); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
 }
-.composer::before { border-radius: 1.45rem; border-color: color-mix(in srgb, var(--stroke) 66%, var(--glass-rim)); }
+.composer::before { border-radius: var(--panel-radius); border-color: var(--control-border); }
 .composer:focus-within::before { border-color: var(--focus); }
 .send-button:enabled { box-shadow: inset 0 1px 1px var(--glass-glint); }
 .chat-welcome h1 { font-weight: 560; }
@@ -56,12 +66,16 @@
 
 /* Keep the solid treatment for users who reduce transparency or increase contrast. */
 :root[data-low-vision] {
-  --glass-fill: var(--surface); --glass-rim: var(--stroke); --glass-shadow: none;
-  --glass-filter: none; --glass-glint: transparent; --scene: none;
+  --glass-panel: var(--surface); --glass-edge: var(--stroke); --glass-shadow: none;
+  --glass-blur: none; --glass-glint: transparent; --scene: none;
+  --control-surface: var(--surface); --control-hover: var(--user-fill); --control-border: var(--stroke);
+  --glass-divider: var(--stroke); --calendar-paper: var(--surface);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :root {
-    --glass-fill: var(--surface); --glass-rim: var(--stroke); --glass-shadow: none;
-    --glass-filter: none; --glass-glint: transparent; --scene: none;
+    --glass-panel: var(--surface); --glass-edge: var(--stroke); --glass-shadow: none;
+    --glass-blur: none; --glass-glint: transparent; --scene: none;
+    --control-surface: var(--surface); --control-hover: var(--user-fill); --control-border: var(--stroke);
+    --glass-divider: var(--stroke); --calendar-paper: var(--surface);
   }
 }

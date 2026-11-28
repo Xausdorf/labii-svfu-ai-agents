@@ -68,7 +68,8 @@ test("недельный календарь показывает диапазо�
   checkTodayColumn(await view({ day: "2026-12-07", today: "2026-12-07", now: "2026-12-06T15:00:00Z" }), "2026-12-07", 1);
   assert.match(weekly, /data-create-lesson/);
   assert.doesNotMatch(weekly, /<select\b|Фильтры/);
-  const groupStyles = [...weekly.matchAll(/class="group-option"[^>]*style="--group-hue:([\d.]+)/g)];
+  assert.match(weekly, /<button\b[^>]*aria-controls="schedule-groups"[^>]*aria-expanded="false"/);
+  const groupStyles = [...weekly.matchAll(/class="group-option calendar-group-color"[^>]*style="--group-hue:([\d.]+)/g)];
   assert.equal(new Set(groupStyles.map(match => match[1])).size, 2);
   const subjectStyle = /class="lesson-text calendar-subject-color"[^>]*style="--subject-hue:([\d.]+)/g;
   const recolored = await view({ lessons: [lessons[0], lessons[1], { ...lessons[2], group: "ПИ-22" }] });

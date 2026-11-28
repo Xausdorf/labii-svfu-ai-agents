@@ -56,7 +56,7 @@ button, summary { cursor: pointer; }
 .workspace { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
 .appearance-control { display: flex; flex: none; justify-content: flex-end; padding: .5rem var(--gutter); }
 .theme-toggle { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; color: var(--secondary); background: transparent; border: 0; border-radius: 50%; }
-.theme-toggle:hover { color: var(--ink); background: var(--user-fill); }
+.theme-toggle:hover { color: var(--ink); background: var(--control-hover); }
 .chat-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 .chat-panel ::selection { background: var(--accent); color: var(--on-accent); }
@@ -129,7 +129,7 @@ button, summary { cursor: pointer; }
 .model-select {
   justify-self: start; max-width: calc(100% - var(--entry-inset) - .5rem);
   min-height: 2rem; margin-inline-start: calc(var(--entry-inset) - .375rem); padding-inline: .375rem;
-  border: 0; border-radius: .375rem; background: transparent; font-family: inherit;
+  border: 0; border-radius: var(--control-radius); background: transparent; font-family: inherit;
   text-overflow: ellipsis; cursor: pointer;
 }
 .model-select option { color: var(--ink); background: var(--surface); }
@@ -182,8 +182,8 @@ button, summary { cursor: pointer; }
 .message-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
 .choice-button {
   max-width: 100%; min-height: 2.75rem; padding: .35rem .9rem;
-  border: 1px solid var(--stroke); border-radius: .55rem;
-  background: var(--surface); color: var(--accent); font-size: .97rem; overflow-wrap: anywhere;
+  border: 1px solid var(--control-border); border-radius: var(--control-radius);
+  background: var(--control-surface); color: var(--accent); font-size: .97rem; overflow-wrap: anywhere;
 }
 .choice-button:hover { border-color: var(--accent); }
 .source-detail { min-width: 0; font-size: .9375rem; }
@@ -206,7 +206,7 @@ button, summary { cursor: pointer; }
 .connection-error button { min-height: 2.75rem; border: 0; background: transparent; color: inherit; text-decoration: underline; }
 
 @media (hover: hover) {
-  .model-select:hover { background: var(--user-fill); color: var(--ink); }
+  .model-select:hover { background: var(--control-hover); color: var(--ink); }
   .send-button:hover:enabled { background: var(--button-hover); }
 }
 @media (prefers-reduced-motion: no-preference) {

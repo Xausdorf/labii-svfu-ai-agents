@@ -350,7 +350,7 @@ onUnmounted(() => {
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
     </main>
     <p role="status" class="sr-only">{{ announcement }}</p>
-    <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog" aria-labelledby="schedule-calendar-heading"
+    <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog glass-surface" aria-labelledby="schedule-calendar-heading"
       @cancel.prevent="closeCalendar" @click.self="closeCalendar">
       <ScheduleCalendar v-model:day="calendarDay" v-model:hidden-groups="hiddenGroups"
         :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
@@ -382,10 +382,9 @@ onUnmounted(() => {
 .workspace-loading { margin: auto; color: var(--secondary); }
 .calendar-dialog {
   width: min(78rem, calc(100% - 2rem)); height: min(52rem, calc(100dvh - 2rem)); max-width: none; max-height: none;
-  padding: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: 1.25rem;
-  color: var(--ink); background: var(--surface);
+  padding: 0; overflow: hidden; border-radius: var(--panel-radius); color: var(--ink);
 }
-.calendar-dialog::backdrop { background: rgb(0 0 0 / .34); }
+.calendar-dialog::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: no-preference) {
   .calendar-dialog[open] { animation: calendar-open 165ms cubic-bezier(.2,.75,.25,1); }
   @keyframes calendar-open { from { opacity: 0; transform: translateY(.35rem); } }
@@ -415,7 +414,7 @@ onUnmounted(() => {
   height: calc(100dvh - var(--drawer-top) - var(--drawer-bottom)); max-height: none; max-width: none;
   padding: 0; margin: 0; border: 0; overflow: visible; color: var(--ink); background: transparent;
 }
-.mobile-drawer::backdrop { background: rgb(0 0 0 / .22); }
+.mobile-drawer::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: no-preference) {
   .app-shell.has-sidebar { transition: grid-template-columns 220ms cubic-bezier(.2,.75,.25,1); }
   .mobile-drawer {

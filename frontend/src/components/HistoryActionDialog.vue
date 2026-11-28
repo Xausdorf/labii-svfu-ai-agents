@@ -96,22 +96,25 @@ async function confirm() {
 <style scoped>
 .history-dialog {
   width: min(25rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: 0;
-  color: var(--ink); border-radius: 1.2rem;
+  color: var(--ink); border-radius: var(--panel-radius); overscroll-behavior: contain;
 }
-.history-dialog::backdrop { background: rgb(0 0 0 / .3); }
+.history-dialog::backdrop { background: var(--scrim); }
 form { padding: clamp(1rem, 5vw, 1.5rem); }
-h2 { margin: 0 0 1rem; font-size: 1.35rem; line-height: 1.25; font-weight: 620; }
+h2 { margin: 0 0 1rem; font-size: 1.45rem; line-height: 1.2; font-weight: 620; letter-spacing: -.015em; }
 p { color: var(--secondary); overflow-wrap: anywhere; }
 p + label { margin-top: .95rem; }
-label { display: block; margin-bottom: .35rem; font-weight: 570; }
+label { display: block; margin-bottom: .35rem; color: var(--secondary); font-weight: 570; }
 input, select {
-  display: block; width: 100%; min-height: 2.75rem; padding: .5rem .7rem;
-  font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--stroke); border-radius: .55rem;
+  display: block; width: 100%; min-width: 0; min-height: 2.75rem; padding: .5rem .7rem;
+  font: inherit; color: var(--ink); background: var(--control-surface);
+  border: 1px solid var(--control-border); border-radius: var(--control-radius);
 }
+input:focus-visible, select:focus-visible { border-color: var(--focus); }
+select option { color: var(--ink); background: var(--surface); }
 .action-error { margin-top: .8rem; color: var(--error); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1.4rem; }
-button { min-height: 2.75rem; padding: .45rem .9rem; border: 1px solid transparent; border-radius: .55rem; background: transparent; }
-button:hover:enabled { background: var(--user-fill); }
+button { min-height: 2.75rem; padding: .45rem .9rem; border: 1px solid transparent; border-radius: var(--control-radius); background: transparent; }
+button:hover:enabled { background: var(--control-hover); }
 button.primary { font-weight: 580; background: var(--accent); color: var(--on-accent); }
 button.primary:hover:enabled { background: var(--button-hover); }
 button.destructive { color: var(--surface); background: var(--error); }

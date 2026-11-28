@@ -80,8 +80,9 @@ function leaveRow(id, event) {
 .history-chats { margin: 0; padding: 0; list-style: none; }
 .history-entry { --action-size: 2rem; }
 .history-line { position: relative; }
-.history-entry button { border: 0; border-radius: .55rem; background: transparent; font: inherit; color: inherit; }
-.history-entry button:hover, .open-chat[aria-current] { background: var(--user-fill); }
+.history-entry button { border: 0; border-radius: var(--control-radius); background: transparent; font: inherit; color: inherit; }
+.history-entry button:hover { background: var(--control-hover); }
+.open-chat[aria-current] { background: var(--user-fill); }
 .history-entry button:focus-visible { outline-offset: -2px; }
 .history-entry .open-chat {
   display: block; width: 100%; min-height: 2.55rem; padding: .45rem .8rem; text-align: start;

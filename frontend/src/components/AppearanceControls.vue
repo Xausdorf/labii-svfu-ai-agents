@@ -70,7 +70,7 @@ onUnmounted(() => system.removeEventListener("change", sync));
   fill: none; stroke: currentColor; stroke-width: 1.65;
   stroke-linecap: round; stroke-linejoin: round;
 }
-.low-vision-toggle:hover, .theme-toggle:hover { color: var(--ink); background: var(--user-fill); }
+.low-vision-toggle:hover, .theme-toggle:hover { color: var(--ink); background: var(--control-hover); }
 .low-vision-toggle[aria-pressed="true"] { border-color: var(--stroke); background: var(--user-fill); color: var(--ink); }
 .theme-toggle { flex: none; border-radius: 50%; }
 .low-vision-toggle:focus-visible, .theme-toggle:focus-visible { outline-offset: -3px; }
