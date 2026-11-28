@@ -24,6 +24,7 @@ from .demo import DEMO_DAY
 from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
+from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import describe_schedule, schedule_call
 
 
@@ -351,7 +352,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if handle_account_request(self, public_origin=self.public_origin):
             return
-        if urlsplit(self.path).path != "/api/ask":
+        path = urlsplit(self.path).path
+        if path not in ("/api/ask", "/api/presentations/generate"):
             self.json_reply(404, {"error": "Страница не найдена."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -362,6 +364,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 16384:
                 raise ValueError("Проверьте размер запроса.")
             payload = json.loads(self.rfile.read(size))
+            if path == "/api/presentations/generate":
+                self.json_reply(200, generate_presentation(payload, self.models))
+                return
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается объект с полем question.")
             model = self.models.select(payload["model"]) if "model" in payload else self.models.default
@@ -370,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json_reply(200, ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
                                      save_presentation=lambda content, ids: self.presentations.save(
                                          catalog.token_hash, content, ids)))
+        except PresentationFormatError as error:
+            self.json_reply(502, {"error": str(error)})
         except LocalModelError as error:
             self.json_reply(502, {"error": "Не удалось получить ответ модели. Повторите запрос." if self.public_origin else str(error)})
         except OSError:

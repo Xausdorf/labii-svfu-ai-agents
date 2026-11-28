@@ -6,6 +6,7 @@ import AppearanceControls from "./components/AppearanceControls.vue";
 import AccountView from "./components/AccountView.vue";
 import HistoryActionDialog from "./components/HistoryActionDialog.vue";
 import ScheduleCalendar from "./components/ScheduleCalendar.vue";
+import PresentationLibrary from "./components/PresentationLibrary.vue";
 import Icon from "./components/Icon.vue";
 import { useChatHistory } from "./chat-history.js";
 import { useCalendar } from "./use-calendar.js";
@@ -51,6 +52,15 @@ async function request(url, options) {
 function post(url, data, owner) {
   return request(url, {
     method: "POST", headers: { "Content-Type": "application/json", "X-Account-Id": owner }, body: JSON.stringify(data),
+  });
+}
+
+function generatePresentation(brief, signal) {
+  return request("/api/presentations/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Account-Id": profile.value.id },
+    body: JSON.stringify(brief),
+    signal,
   });
 }
 
@@ -346,7 +356,12 @@ onUnmounted(() => {
         :action="accountAction" @back="navigate('chat')" />
       <ChatPanel v-else-if="active && workspace" :key="active.id" :chat="active" :persist="history.changed"
         :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
-        :courses="workspace.courses" :request="request" @select-model="chooseModel" />
+        :courses="workspace.courses" :request="request" @select-model="chooseModel">
+        <template #presentations>
+          <PresentationLibrary v-if="profile" :key="profile.id" :owner="profile.id" :models="availableModels"
+            :model-id="active.modelId || directory.defaultId" :generate="generatePresentation" />
+        </template>
+      </ChatPanel>
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
     </main>
     <p role="status" class="sr-only">{{ announcement }}</p>

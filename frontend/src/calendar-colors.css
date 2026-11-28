@@ -1,10 +1,10 @@
 .calendar-subject-color {
-  --subject-fill: light-dark(oklch(94% .020 var(--subject-hue)), oklch(32% .024 var(--subject-hue)));
+  --subject-fill: light-dark(oklch(88% .085 var(--subject-hue)), oklch(42% .105 var(--subject-hue)));
   --subject-ink: var(--ink);
-  --subject-stroke: light-dark(oklch(53% .083 var(--subject-hue)), oklch(73% .075 var(--subject-hue)));
+  --subject-stroke: light-dark(oklch(49% .16 var(--subject-hue)), oklch(77% .14 var(--subject-hue)));
 }
 
-.calendar-group-color { --group-check: light-dark(oklch(48% .10 var(--group-hue)), oklch(75% .09 var(--group-hue))); }
+.calendar-group-color { --group-check: light-dark(oklch(49% .16 var(--group-hue)), oklch(76% .14 var(--group-hue))); }
 
 :root[data-low-vision] .calendar-subject-color {
   --subject-ink: var(--ink);

@@ -24,7 +24,7 @@ class ContestModel(LocalModel):
         self.on_completion = on_completion
         self._token = os.environ[TOKEN_ENV].strip()
 
-    def complete(self, messages, tools, *, json_mode=False):
+    def complete(self, messages, tools, *, json_mode=False, max_tokens=3072):
         remaining = self.deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -34,7 +34,7 @@ class ContestModel(LocalModel):
         status_code = "transport_error"
         self.on_completion("in_flight", {})
         try:
-            status, content = self._request_completion(connection, headers, messages, tools, 3072,
+            status, content = self._request_completion(connection, headers, messages, tools, max_tokens,
                                                        json_mode=json_mode)
             if status != 200:
                 status_code = f"http_{status}"

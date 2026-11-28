@@ -1,0 +1,30 @@
+[data-deck-theme="cobalt"] {
+  --deck-paper: #283fab;
+  --deck-ink: #fbfbff;
+  --deck-mark: #bed5ff;
+}
+[data-deck-theme="vermilion"] {
+  --deck-paper: #ffe8da;
+  --deck-ink: #422319;
+  --deck-mark: #bd4428;
+}
+[data-deck-theme="meadow"] {
+  --deck-paper: #204c42;
+  --deck-ink: #faf8e5;
+  --deck-mark: #cddf84;
+}
+
+.deck-cover-art { position: absolute; inset: 0; z-index: 0; pointer-events: none; color: var(--deck-mark); }
+[data-deck-theme="cobalt"] .deck-cover-art::after {
+  content: ""; position: absolute; width: 69%; aspect-ratio: 1; bottom: -91%; right: -2%;
+  border-radius: 100%; box-shadow: 0 0 0 1px currentColor, 0 0 0 8px var(--deck-paper), 0 0 0 9px currentColor,
+    0 0 0 16px var(--deck-paper), 0 0 0 17px currentColor, 0 0 0 24px var(--deck-paper), 0 0 0 25px currentColor;
+}
+[data-deck-theme="vermilion"] .deck-cover-art::after {
+  content: ""; position: absolute; width: 62%; height: 66%; right: 0; bottom: 0; background: currentColor;
+  clip-path: polygon(0 100%, 0 86%, 20% 86%, 20% 65%, 40% 65%, 40% 44%, 60% 44%, 60% 23%, 80% 23%, 80% 0, 100% 0, 100% 100%);
+}
+[data-deck-theme="meadow"] .deck-cover-art::after {
+  content: ""; position: absolute; width: 53%; aspect-ratio: 1; right: -7%; bottom: -67%;
+  border-radius: 100%; background: var(--deck-mark); box-shadow: -.8rem -.9rem 0 1px var(--deck-paper), -.8rem -.9rem 0 2px currentColor;
+}
