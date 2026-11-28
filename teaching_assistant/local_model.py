@@ -95,11 +95,11 @@ class LocalModel:
             raise ValueError("message")
         return message
 
-    def complete(self, messages: list[dict], tools: list[dict]) -> dict:
+    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024) -> dict:
         connection = HTTPConnection(self.host, self.port, timeout=180)
         try:
             status, content = self._request_completion(
-                connection, {"Content-Type": "application/json"}, messages, tools, 1024)
+                connection, {"Content-Type": "application/json"}, messages, tools, max_tokens)
             if status != 200:
                 detail = ""
                 try:

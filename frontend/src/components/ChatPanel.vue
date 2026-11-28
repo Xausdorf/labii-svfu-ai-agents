@@ -96,6 +96,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
 
 <template>
   <section id="view-assistant" class="chat-panel" :class="{ 'is-empty': !messages.length }" aria-label="Чат с ассистентом">
+    <slot v-if="!messages.length" name="presentations" />
     <div id="chat-log" ref="scroll" class="chat-scroll">
       <div v-if="!messages.length" id="chat-welcome" class="chat-welcome">
         <h1>Чем помочь с занятием?</h1>
