@@ -3,7 +3,7 @@
 import json
 import re
 
-from .local_model import LocalModelError, ModelDirectory
+from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError, ModelDirectory
 
 
 MAX_BRIEF = 2000
@@ -11,6 +11,7 @@ MAX_SLIDES = 8
 MAX_TITLE = 120
 MAX_BODY = 600
 INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+JSON_BLOCK = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
 
 SLIDE = {
     "type": "object",
@@ -38,10 +39,18 @@ INSTRUCTIONS = (
     "Ты готовишь учебную презентацию для преподавателя вуза. Составь слайды по заданию пользователя "
     "с учётом аудитории и цели. По умолчанию пиши по-русски. На обложке дай название и короткий "
     "подзаголовок. На следующих слайдах раскрой тему конкретными объяснениями, разбери пример "
-    "и закончи выводом или заданием. Пиши текст, который увидят студенты на экране. "
+    "и закончи выводом или заданием. В примере укажи исходные данные, ход решения и результат. "
+    "Проверь вычисления и шаги примера перед ответом. Пиши текст, который увидят студенты на экране. "
     "Обычно достаточно 4–6 слайдов. На каждом одна мысль и несколько коротких строк обычного текста. "
     "Не придумывай источники, цитаты и статистику. Вызови submit_presentation ровно один раз. "
-    'Если вызовы функций недоступны, верни только JSON с той же структурой {"slides":[{"title":"…","body":"…"}]}.'
+    "Используй ясный обычный текст; формулы можно писать символами Unicode."
+)
+PLAIN_SLIDES = (
+    "Ты преподаватель. Подготовь учебные слайды по заданию пользователя на его языке. "
+    "Обычно достаточно четырёх слайдов. Объясни тему и приведи конкретный решённый пример "
+    "с исходными данными и проверенным результатом. Начинай каждый слайд со строки "
+    "«СЛАЙД: заголовок», затем пиши «ТЕКСТ: содержание». Используй эти две метки буквально "
+    "на русском языке. Формулы пиши обычным текстом, например x². Начни сразу с первого слайда."
 )
 
 SQL_EXAMPLE = (
@@ -63,9 +72,29 @@ SQL_EXAMPLE = (
 class PresentationFormatError(LocalModelError):
     """Безопасное для показа описание ошибки в структуре слайдов."""
 
+    def __init__(self):
+        super().__init__("Модель вернула некорректные слайды. Попробуйте сгенерировать презентацию ещё раз.")
+
 
 def valid_text(value: object, limit: int) -> bool:
     return isinstance(value, str) and 0 < len(value) <= limit and bool(value.strip()) and not INVALID_TEXT.search(value)
+
+
+def checked_slides(slides):
+    if not isinstance(slides, list) or not 2 <= len(slides) <= MAX_SLIDES:
+        raise PresentationFormatError
+    for slide in slides:
+        if (not isinstance(slide, dict) or set(slide) != {"title", "body"}
+                or not valid_text(slide["title"], MAX_TITLE) or not valid_text(slide["body"], MAX_BODY)):
+            raise PresentationFormatError
+    return [{"title": slide["title"].strip(), "body": slide["body"].strip()} for slide in slides]
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate slide field")
+    return fields
 
 
 def model_slides(message: dict) -> list[dict]:
@@ -80,21 +109,33 @@ def model_slides(message: dict) -> list[dict]:
             raw = function["arguments"]
         else:
             raw = message["content"]
-        draft = json.loads(raw)
+            # LM Studio can deliver a complete Markdown JSON block as ordinary message content.
+            if isinstance(raw, str) and (block := JSON_BLOCK.fullmatch(raw.strip())):
+                raw = block[1]
+        draft = json.loads(raw, object_pairs_hook=_unique_fields)
         if not isinstance(draft, dict) or set(draft) != {"slides"}:
             raise ValueError
-        slides = draft["slides"]
-        if not isinstance(slides, list) or not 2 <= len(slides) <= MAX_SLIDES:
-            raise ValueError
-        for slide in slides:
-            if (not isinstance(slide, dict) or set(slide) != {"title", "body"}
-                    or not valid_text(slide["title"], MAX_TITLE) or not valid_text(slide["body"], MAX_BODY)):
-                raise ValueError
-        return [{"title": slide["title"].strip(), "body": slide["body"].strip()} for slide in slides]
+        return checked_slides(draft["slides"])
     except (TypeError, ValueError, KeyError, RecursionError) as error:
-        raise PresentationFormatError(
-            "Модель вернула некорректные слайды. Попробуйте сгенерировать презентацию ещё раз."
-        ) from error
+        raise PresentationFormatError from error
+
+
+def plain_slides(message):
+    # A second response in plain text needs no JSON escaping for quotes, equations or line breaks.
+    raw = message.get("content")
+    if not isinstance(raw, str) or message.get("tool_calls"):
+        raise PresentationFormatError
+    prefix, *blocks = re.split(r"^СЛАЙД:[ \t]*", raw.strip(), flags=re.MULTILINE)
+    if prefix:
+        raise PresentationFormatError
+    slides = []
+    for block in blocks:
+        title, _, text = block.partition("\n")
+        body = text.lstrip()
+        if not body.startswith("ТЕКСТ:"):
+            raise PresentationFormatError
+        slides.append({"title": title.strip(), "body": body.removeprefix("ТЕКСТ:").strip()})
+    return checked_slides(slides)
 
 
 def generate_presentation(payload: object, models: ModelDirectory) -> dict:
@@ -109,6 +150,12 @@ def generate_presentation(payload: object, models: ModelDirectory) -> dict:
             raise ValueError("Для своей темы выберите языковую модель. В деморежиме доступен готовый пример «SQL JOIN».")
         slides = [{"title": title, "body": body} for title, body in SQL_EXAMPLE]
     else:
-        messages = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": brief}]
-        slides = model_slides(model.complete(messages, [DRAFT_TOOL], max_tokens=3072))
+        messages = [{"role": "system", "content": INSTRUCTIONS}, *CALENDAR_TOOL_EXAMPLE,
+                    {"role": "user", "content": brief}]
+        message = model.complete(messages, [DRAFT_TOOL], max_tokens=3072, require_tool=True)
+        try:
+            slides = model_slides(message)
+        except PresentationFormatError:
+            messages = [{"role": "system", "content": PLAIN_SLIDES}, {"role": "user", "content": brief}]
+            slides = plain_slides(model.complete(messages, [], max_tokens=3072))
     return {"title": slides[0]["title"], "slides": slides}
