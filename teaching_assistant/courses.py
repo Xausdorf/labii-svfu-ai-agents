@@ -75,10 +75,7 @@ class CourseCatalog(Protocol):
             selected = date.fromisoformat(day)
         except (TypeError, ValueError):
             raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
-        rows = self.schedule_between(selected, schedule_end(selected, days), group=group, course_id=course_id)
-        if days == 1:
-            return [row for row in rows if row["start"][:10] == selected.isoformat()]
-        return rows
+        return self.schedule_between(selected, schedule_end(selected, days), group=group, course_id=course_id)
 
 
 class Catalog(CourseCatalog):

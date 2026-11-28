@@ -22,8 +22,8 @@ function placeOverlaps(events) {
 }
 
 export function calendarLayout(days, lessons) {
-  const intervals = lessons.map((lesson, key) => ({
-    lesson, key, start: Date.parse(lesson.start), end: Date.parse(lesson.end),
+  const intervals = lessons.map((lesson, index) => ({
+    lesson, key: lesson.id ?? index, start: Date.parse(lesson.start), end: Date.parse(lesson.end),
   })).filter(({ start, end }) => end > start);
   let firstHour = 9, lastHour = 21;
   const columns = days.map(day => {

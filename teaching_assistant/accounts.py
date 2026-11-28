@@ -14,6 +14,8 @@ from argon2.exceptions import VerificationError
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
+from .account_errors import AccountError
+from .calendar_edits import delete_lesson, save_lesson
 from .db import connect
 
 
@@ -22,14 +24,6 @@ MAX_CHAT_BYTES = 512 * 1024
 LEGACY_PASSWORD_ROUNDS = 600_000
 _PASSWORDS = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 _HASH_SLOTS = BoundedSemaphore(2)
-
-
-class AccountError(Exception):
-    def __init__(self, message, status=400, code="invalid_request", **details):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.details = details
 
 
 def _text(value, name, maximum):
@@ -250,9 +244,10 @@ def _save_chat(db, owner, data):
     return {"chat": _chat(row)}
 
 
-_HISTORY_ACTIONS = {
+_OWNED_ACTIONS = {
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,
     "create_subject": _create_subject, "rename_subject": _rename_subject,
+    "save_lesson": save_lesson, "delete_lesson": delete_lesson,
 }
 
 
@@ -275,8 +270,8 @@ class AccountStore:
             owner = session["owner"] if session else None
             if expected_owner is not None and expected_owner != owner:
                 raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
-            if action in _HISTORY_ACTIONS and not expected_owner:
-                raise AccountError("Перед изменением истории загрузите профиль.", 409, "account_changed")
+            if action in _OWNED_ACTIONS and not expected_owner:
+                raise AccountError("Перед изменением данных загрузите профиль.", 409, "account_changed")
             replacement = None
             if action == "account":
                 if owner is None:
@@ -285,10 +280,10 @@ class AccountStore:
             else:
                 if owner is None:
                     raise AccountError("Сессия завершена. Загрузите профиль.", 401, "session_expired")
-                if action in _HISTORY_ACTIONS:
+                if action in _OWNED_ACTIONS:
                     # Separate browser sessions for one owner must agree on revision and tombstones.
                     db.execute("SELECT id FROM profiles WHERE id=%s FOR UPDATE", (owner,))
-                    return _HISTORY_ACTIONS[action](db, owner, data), None
+                    return _OWNED_ACTIONS[action](db, owner, data), None
                 if action == "profile":
                     name = _text(data.get("displayName"), "Имя", 80)
                     db.execute("UPDATE profiles SET display_name = %s WHERE id = %s", (name, owner))

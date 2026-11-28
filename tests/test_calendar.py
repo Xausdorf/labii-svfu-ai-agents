@@ -58,8 +58,7 @@ class CalendarTests(unittest.TestCase):
         overnight = day["lessons"][1]
         self.assertEqual((overnight["start"], overnight["end"]),
                          ("2026-11-29T23:30:00+09:00", "2026-11-30T01:00:00+09:00"))
-        self.assertEqual([row["topic"] for row in model_lessons], ["начинается в понедельник"])
-        self.assertEqual(model_lessons[0]["start"], "2026-11-30T00:30:00+09:00")
+        self.assertEqual(model_lessons, day["lessons"])
 
     def test_rejects_invalid_or_ambiguous_ranges(self):
         for query in ["", "start=", "start=2026-02-29", "start=20261202", "start=2026-W49-3",

@@ -858,20 +858,13 @@ test("панель помнит свёрнутое состояние и выб�
   assert.ok(marker());
   assert.ok(find(marker(), n => "data-calendar-today-line" in n.attrs && n.attrs["data-day"] === "2026-12-02"));
   assert.equal(find(calendar(), n => String(n.attrs.class || "").split(/\s+/).includes("day-track") && n.contains(marker())), undefined);
-  await click(attr("aria-controls", "calendar-filters"));
-  const filter = name => {
-    const label = find(attr("id", "calendar-filters"), n => n.tag === "label" && renderedText(n).startsWith(name));
-    assert.ok(label, "Доступна подпись поля «" + name + "»");
-    return find(label, n => n.tag === "select");
-  };
-  for (const [name, value] of [["Курс", "db"], ["Группа", "ИС-21"]]) {
-    const select = filter(name);
-    assert.ok(find(select, n => n.tag === "option" && (n.attrs.value ?? n.text) === value));
-    select.focus();
-    select.attrs.onChange({ target: { value } });
-    await settle();
-    assert.equal(select.attrs.value, value);
-  }
+  const groupCheck = group => find(calendar(), n => n.tag === "input" && n.attrs.type === "checkbox" && n.attrs.value === group);
+  assert.equal(groupCheck("ИС-21").attrs.checked, true);
+  const analyticsGroup = groupCheck("ПИ-22");
+  analyticsGroup.attrs.onChange({ target: { checked: false } });
+  await settle();
+  assert.equal(groupCheck("ПИ-22").attrs.checked, false);
+  assert.equal(find(calendar(), n => n.tag === "button" && n.attrs["aria-label"]?.includes("Анализ данных")), undefined);
   const lesson = find(calendar(), n => n.tag === "button" && n.attrs["aria-label"]?.includes("А-305"));
   assert.equal(lesson.attrs.type, "button");
   assert.notEqual(Number(lesson.attrs.tabindex), -1);
@@ -883,8 +876,8 @@ test("панель помнит свёрнутое состояние и выб�
   assert.equal(marker(), undefined);
   assert.equal(attr("id", "calendar-lesson"), undefined);
   assert.ok(find(calendar(), n => n.attrs.role === "status" && n.text === "Занятий нет."));
-  assert.equal(filter("Курс").attrs.value, "db");
-  assert.equal(filter("Группа").attrs.value, "ИС-21");
+  assert.equal(groupCheck("ИС-21").attrs.checked, true);
+  assert.equal(groupCheck("ПИ-22").attrs.checked, false);
   await click(attr("aria-label", "Предыдущая неделя"));
   assert.match(heading(), /30\s+ноя.*6\s+дек.*2026/iu);
   assert.ok(marker());
@@ -945,4 +938,76 @@ test("панель помнит свёрнутое состояние и выб�
   assert.equal(String(opener.attrs["aria-expanded"]), "false");
   assert.equal(document.activeElement, opener);
   app.unmount();
+});
+
+test("создание, перенос на другую неделю и удаление занятия обновляют оба календаря текущего профиля", async t => {
+  const App = await sidebarApp("src/App.vue", {
+    CalendarEventEditor: `<script setup>
+      const props = defineProps(["lesson", "save", "remove", "day", "startMinute", "courses", "groups"]);
+      const emit = defineEmits(["saved", "close"]);
+      async function save(fields) { await props.save(fields); emit("saved", fields.start.slice(0, 10)); }
+      async function remove() { await props.remove(); emit("saved", props.day); }
+      </script><template><div><button data-editor-save @click="save($event.detail)">Сохранить</button>
+      <button v-if="lesson" data-editor-delete @click="remove">Удалить</button></div></template>`,
+  });
+  const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => Object.assign(new EventTarget(), { matches: false }) });
+  globalThis.document = { querySelector: () => null };
+  globalThis.localStorage = storage();
+  globalThis.sessionStorage = storage();
+  const today = "2026-12-02", nextDate = "2026-12-09", owner = "test-teacher";
+  const writes = [];
+  let lesson;
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    if (url === "/api/account") return Response.json({ profile: { id: owner, displayName: "Тест", guest: false }, chats: [] });
+    if (url === "/api/models") return Response.json({ models: [], defaultId: "demo" });
+    if (url === "/api/workspace") return Response.json({ day: today, now: today + "T09:00:00+09:00",
+      courses: [{ id: "math", name: "Математика", group: "Т-01" }] });
+    if (url.startsWith("/api/calendar?")) {
+      const period = new URL(url, "http://localhost").searchParams.get("start");
+      const lessonWeek = lesson?.start.startsWith(nextDate) ? "2026-12-07" : "2026-11-30";
+      return Response.json({ lessons: lesson && lessonWeek === period ? [lesson] : [] });
+    }
+    const body = JSON.parse(options.body);
+    writes.push({ url, method: options.method, owner: options.headers["X-Account-Id"], body });
+    lesson = url === "/api/calendar/save" ? { ...body, revision: body.revision + 1 } : undefined;
+    return Response.json({ ok: true });
+  });
+  const tree = element("root"), app = renderer.createApp(App);
+  t.after(() => {
+    app.unmount();
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  });
+  app.mount(tree);
+  const by = attr => find(tree, node => attr in node.attrs);
+  async function click(node, detail) {
+    assert.ok(node?.attrs.onClick);
+    await node.attrs.onClick({ currentTarget: node, target: node, detail });
+    await settle();
+  }
+  const fields = date => ({ course: "Математика", group: "Т-01", room: "101", topic: "", kind: "лекция",
+    start: date + "T09:00:00+09:00", end: date + "T10:30:00+09:00" });
+  await settle();
+  await click(by("data-open-calendar"));
+  await click(by("data-create-lesson"));
+  await click(by("data-editor-save"), fields(today));
+  const id = writes[0].body.id;
+  assert.match(id, /^personal:[\da-f-]{36}$/);
+  assert.equal(by("data-mini-slot").attrs["data-mini-slot"], id);
+  await click(byClass(tree, "lesson"));
+  await click(by("data-editor-save"), fields(nextDate));
+  assert.equal(by("data-mini-slot"), undefined);
+  const moved = byClass(tree, "lesson");
+  assert.match(moved.attrs["aria-label"], /9 декабря.*Математика/);
+  await click(moved);
+  await click(by("data-editor-delete"));
+  assert.equal(byClass(tree, "lesson"), undefined);
+  assert.equal(by("data-mini-slot"), undefined);
+  assert.deepEqual(writes, [
+    { url: "/api/calendar/save", method: "POST", owner, body: { ...fields(today), id, revision: 0 } },
+    { url: "/api/calendar/save", method: "POST", owner, body: { ...fields(nextDate), id, revision: 1 } },
+    { url: "/api/calendar/delete", method: "POST", owner, body: { id, revision: 2 } },
+  ]);
 });

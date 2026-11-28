@@ -25,9 +25,12 @@ class PostgresCatalogTests(unittest.TestCase):
         fixture = Catalog(DATA_DIR, {"analytics", "db"})
         self.assertCountEqual(self.public.list_courses(), fixture.list_courses())
         self.assertCountEqual(self.public.list_materials(), fixture.list_materials())
-        self.assertEqual(self.public.get_schedule(day="2026-11-30", days=7), fixture.get_schedule(day="2026-11-30", days=7))
-        self.assertEqual(self.public.get_schedule(day="2026-12-02", group="пи-22"),
-                         fixture.get_schedule(day="2026-12-02", group="ПИ-22"))
+        for selection in ({"day": "2026-11-30", "days": 7}, {"day": "2026-12-02", "group": "пи-22"}):
+            rows = self.public.get_schedule(**selection)
+            for row in rows:
+                self.assertRegex(row.pop("id"), r"^catalog:\d+$")
+                self.assertEqual(row.pop("revision"), 0)
+            self.assertEqual(rows, fixture.get_schedule(**selection))
         for course in ("analytics", "db"):
             self.assertEqual(self.public.search_course(course_id=course, query="sql JOIN"),
                              fixture.search_course(course_id=course, query="sql JOIN"))
@@ -106,7 +109,7 @@ class PostgresCatalogTests(unittest.TestCase):
         monday = date(2026, 12, 7)
         overnight, = self.public.schedule_between(monday, monday)
         self.assertEqual((overnight["start"], overnight["end"]), ("2026-12-06T23:45:00+09:00", "2026-12-07T00:15:00+09:00"))
-        self.assertEqual(self.public.get_schedule(day=monday.isoformat()), [])
+        self.assertEqual(self.public.get_schedule(day=monday.isoformat()), [overnight])
         self.assertEqual(len(self.public.get_next_lesson(after="2026-12-06T14:45Z", course_id="db")), 2)
         self.assertEqual(self.public.schedule_between(date.max, date.max), [])
         with self.assertRaises(psycopg.errors.ForeignKeyViolation), connect(self.dsn) as db:

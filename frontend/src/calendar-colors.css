@@ -1,0 +1,11 @@
+.calendar-subject-color {
+  --subject-fill: light-dark(oklch(92.5% .045 var(--subject-hue)), oklch(33% .045 var(--subject-hue)));
+  --subject-ink: light-dark(oklch(27% .045 var(--subject-hue)), oklch(95% .022 var(--subject-hue)));
+  --subject-stroke: light-dark(oklch(55% .115 var(--subject-hue)), oklch(73% .105 var(--subject-hue)));
+}
+
+:root[data-low-vision] .calendar-subject-color {
+  --subject-ink: var(--ink);
+  --subject-fill: var(--surface);
+  --subject-stroke: var(--ink);
+}

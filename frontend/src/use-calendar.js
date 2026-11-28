@@ -22,8 +22,7 @@ function useLessonWeek(start, request) {
 export function useCalendar(request, today) {
   const opened = ref(false);
   const day = ref("");
-  const courseId = ref("");
-  const group = ref("");
+  const hiddenGroups = ref([]);
   watch(today, (next, previous) => {
     if (opened.value && next && day.value === previous) day.value = next;
   }, { flush: "sync" });
@@ -36,20 +35,21 @@ export function useCalendar(request, today) {
   const preview = useLessonWeek(thisWeek, request);
   const away = useLessonWeek(otherWeek, request);
   const result = computed(() => (otherWeek.value ? away : preview).state.value);
-  const lessons = computed(() => result.value.lessons.filter(lesson =>
-    (!courseId.value || lesson.course_id === courseId.value)
-    && (!group.value || lesson.group === group.value)));
+  const previewLessons = computed(() => preview.state.value.lessons.filter(
+    lesson => !hiddenGroups.value.includes(lesson.group || "")
+  ));
 
   function open() {
     if (!today.value) return;
     day.value = today.value;
-    courseId.value = "";
-    group.value = "";
     opened.value = true;
     if (preview.state.value.error) preview.retry();
   }
 
-  return { opened, day, courseId, group, open, lessons, result,
-    previewLessons: computed(() => preview.state.value.lessons),
+  return { opened, day, hiddenGroups, open, result, previewLessons,
+    refresh() {
+      preview.retry();
+      if (otherWeek.value) away.retry();
+    },
     retry() { (otherWeek.value ? away : preview).retry(); } };
 }

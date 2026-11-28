@@ -5,9 +5,17 @@ import { h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createServer } from "vite";
 import { calendarLayout } from "../src/calendar-layout.js";
+import { subjectHue } from "../src/calendar-colors.js";
 
 const day = "2026-12-02";
 const lesson = (start, end) => ({ start: day + "T" + start + "+09:00", end: day + "T" + end + "+09:00" });
+
+test("цвет предмета сохраняется при смене группы, регистра и пробелов", () => {
+  const hue = subjectHue({ course: "Базы данных", course_id: "db", group: "ИС-21" });
+  assert.equal(subjectHue({ course: "  БАЗЫ  ДАННЫХ ", group: "ПИ-22" }), hue);
+  const names = ["Математика", "Физика", "Анализ данных", "Базы данных"];
+  assert.equal(new Set(names.map(course => subjectHue({ course }))).size, names.length);
+});
 
 test("сетке нужны колонки только для занятий, которые пересекаются по времени", () => {
   const { firstHour, lastHour, columns: [{ events }] } = calendarLayout([day], [
@@ -32,7 +40,7 @@ test("недельный календарь показывает диапазо�
   t.after(() => vite.close());
   const { default: Calendar } = await vite.ssrLoadModule("/src/components/ScheduleCalendar.vue");
   const lessons = JSON.parse(readFileSync(new URL("../../demo/schedule.json", import.meta.url)));
-  const props = { day, today: day, now: "2026-12-01T23:00:00Z", lessons, courses: [
+  const props = { day, today: day, now: "2026-12-01T23:00:00Z", lessons, saveLesson: async () => {}, courses: [
     { id: "db", name: "Базы данных", group: "ИС-21" }, { id: "analytics", name: "Анализ данных", group: "ПИ-22" },
   ] };
   const view = updates => renderToString(h(Calendar, { ...props, ...updates }));
@@ -58,10 +66,25 @@ test("недельный календарь показывает диапазо�
   checkTodayColumn(weekly, day, 3);
   checkTodayColumn(await view({ day: "2026-12-06", today: "2026-12-06", now: "2026-12-06T14:59:00Z" }), "2026-12-06", 7);
   checkTodayColumn(await view({ day: "2026-12-07", today: "2026-12-07", now: "2026-12-06T15:00:00Z" }), "2026-12-07", 1);
-  const filtered = await view({ courseId: "db", lessons: [lessons[0]] });
+  assert.match(weekly, /data-create-lesson/);
+  assert.doesNotMatch(weekly, /<select\b|Фильтры/);
+  const groupStyles = [...weekly.matchAll(/class="group-option"[^>]*style="--group-hue:([\d.]+)/g)];
+  assert.equal(new Set(groupStyles.map(match => match[1])).size, 2);
+  const subjectStyle = /class="lesson-text calendar-subject-color"[^>]*style="--subject-hue:([\d.]+)/g;
+  const recolored = await view({ lessons: [lessons[0], lessons[1], { ...lessons[2], group: "ПИ-22" }] });
+  const subjectHues = [...recolored.matchAll(subjectStyle)].map(match => match[1]);
+  assert.equal(subjectHues.length, 3);
+  assert.equal(subjectHues[0], subjectHues[2]);
+  assert.notEqual(subjectHues[0], subjectHues[1]);
+  const filtered = await view({ hiddenGroups: ["ИС-21"] });
   assert.equal([...filtered.matchAll(/class="lesson"/g)].length, 1);
-  assert.match(filtered, /<option[^>]*>ИС-21<\/option>/);
-  assert.doesNotMatch(filtered, /<option[^>]*>ПИ-22<\/option>/);
+  const checkbox = name => [...filtered.matchAll(/<input\b[^>]*>/g)].map(match => match[0])
+    .find(input => input.includes('value="' + name + '"'));
+  assert.doesNotMatch(checkbox("ИС-21"), /\bchecked\b/);
+  assert.match(checkbox("ПИ-22"), /\bchecked\b/);
+  const hidden = await view({ hiddenGroups: ["ИС-21", "ПИ-22"] });
+  assert.match(hidden, /Выберите группу/);
+  assert.doesNotMatch(hidden, /class="lesson"/);
   const nextWeek = await view({ day: "2026-12-10" });
   assert.match(nextWeek, /Занятий нет\./);
   assert.doesNotMatch(nextWeek, /data-calendar-(?:now|today-line)/);

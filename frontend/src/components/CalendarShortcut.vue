@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { clock, currentMinute, daysFrom, formatDay, weekStart } from "../calendar.js";
 import { calendarLayout } from "../calendar-layout.js";
+import { subjectHue } from "../calendar-colors.js";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -32,6 +33,7 @@ function position(minutes) {
 function slotStyle(slot) {
   const from = Math.max(slot.from, preview.value.start), to = Math.min(slot.to, preview.value.end);
   return {
+    "--subject-hue": subjectHue(slot.lesson),
     top: position(from), height: (to - from) / windowMinutes * 100 + "%",
     insetInlineStart: slot.lane / slot.lanes * 100 + "%", width: 100 / slot.lanes + "%",
   };
@@ -85,7 +87,7 @@ function open(event) {
       <span class="week-chart">
         <span v-for="hour in preview.hours" :key="hour" class="hour-guide" :style="{ top: position(hour * 60) }"></span>
         <span v-for="column in preview.columns" :key="column.day" class="day-track" :data-mini-day="column.day">
-          <span v-for="slot in column.events" :key="slot.key" class="busy-slot" :data-mini-slot="slot.key" :style="slotStyle(slot)" :title="lessonLabel(slot)"></span>
+          <span v-for="slot in column.events" :key="slot.key" class="busy-slot calendar-subject-color" :data-mini-slot="slot.key" :style="slotStyle(slot)" :title="lessonLabel(slot)"></span>
         </span>
         <span v-if="preview.current !== null" class="calendar-now-line mini-now" data-mini-now :style="{ top: position(preview.current) }">
           <span class="now-label" data-mini-now-label>{{ clock(preview.current) }}</span>
@@ -126,7 +128,7 @@ function open(event) {
 .week-chart { isolation: isolate; }
 .hour-guide { position: absolute; z-index: 1; inset-inline: 0; border-block-start: 1px solid color-mix(in srgb, var(--stroke) 24%, transparent); }
 .day-track { min-width: 0; overflow: hidden; background: var(--calendar-track); border-radius: .16rem; }
-.busy-slot { position: absolute; z-index: 2; min-height: 1px; border-radius: .14rem; background: var(--calendar-slot); }
+.busy-slot { position: absolute; z-index: 2; min-height: 1px; border-radius: .14rem; background: var(--subject-stroke); }
 .mini-now { z-index: 3; --now-rule-start: calc(.15rem - var(--axis-gap)); }
 .now-label {
   position: absolute; inset-inline-end: calc(100% + var(--axis-gap)); top: 0; transform: translateY(-50%);
