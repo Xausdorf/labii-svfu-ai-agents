@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, useId } from "vue";
 import Icon from "./Icon.vue";
 import "../deck-themes.css";
 
-const props = defineProps({ deck: { type: Object, required: true }, error: { type: String, default: "" } });
+const props = defineProps({ deck: { type: Object, required: true }, error: { type: String, default: "" }, saving: Boolean });
 const emit = defineEmits(["saved", "close"]);
 const dialog = ref(null);
 const titleField = ref(null);
@@ -39,6 +39,7 @@ function save() {
 }
 
 function cancel() {
+  if (props.saving) return;
   dialog.value.close();
   emit("close");
 }
@@ -49,8 +50,8 @@ function cancel() {
     <div class="editor-layout">
       <header class="editor-header">
         <h2 :id="headingId" tabindex="-1" autofocus>{{ documentTitle }}</h2>
-        <button type="button" class="cancel" @click="cancel">Отмена</button>
-        <button type="button" class="done" @click="save">Готово</button>
+        <button type="button" class="cancel" :disabled="saving" @click="cancel">Отмена</button>
+        <button type="button" class="done" :disabled="saving" @click="save">Готово</button>
       </header>
       <div class="editor-workspace">
         <div class="slide-counter" aria-live="polite">Слайд {{ active + 1 }} из {{ slides.length }}</div>

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 
 const props = defineProps({
   action: { type: Object, required: true },
-  subjects: { type: Array, required: true },
+  subjects: { type: Array, default: () => [] },
   submit: { type: Function, required: true },
 });
 const emit = defineEmits(["cancel", "done"]);
@@ -16,6 +16,7 @@ const actions = {
   "rename-chat": { heading: "Переименовать чат", button: "Сохранить", pending: "Сохраняем…", field: "Название чата", inputId: "chat-name", max: 200 },
   move: { heading: "Переместить чат", button: "Переместить", pending: "Перемещаем…" },
   delete: { heading: "Удалить чат?", button: "Удалить", pending: "Удаляем…" },
+  "delete-presentation": { heading: "Удалить презентацию?", button: "Удалить", pending: "Удаляем…" },
 };
 const form = computed(() => actions[props.action.kind]);
 const name = ref(props.action.kind.startsWith("rename-") ? props.action.title : "");
@@ -82,11 +83,12 @@ async function confirm() {
           <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
         </select>
       </template>
+      <p v-else-if="action.kind === 'delete-presentation'" id="history-action-detail">«{{ action.title }}» и все её слайды будут удалены из этого браузера.</p>
       <p v-else id="history-action-detail">Переписка «{{ action.title }}» будет удалена без возможности восстановления.</p>
       <p v-if="error" class="action-error" role="alert">{{ error }}</p>
       <div class="dialog-actions">
         <button ref="cancelButton" type="button" :disabled="pending" @click="cancel">Отмена</button>
-        <button type="submit" class="primary" :class="{ destructive: action.kind === 'delete' }"
+        <button type="submit" class="primary" :class="{ destructive: action.kind.startsWith('delete') }"
           :disabled="pending || !ready">{{ pending ? form.pending : form.button }}</button>
       </div>
     </form>
