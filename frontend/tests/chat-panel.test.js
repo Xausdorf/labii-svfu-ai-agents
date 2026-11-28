@@ -31,7 +31,7 @@ test("восстановление оставляет источники, уто
   const source = { document: "Практикум", section: "Практика 4", text: "Сдайте SQL", source_id: "db/p4" };
   const answer = { role: "assistant", text: "Для какой группы?", sources: [source],
     choices: ["ИС-21"], question: "Что сдавать?", day: "2026-12-02" };
-  const request = { question: answer.question, day: answer.day, group: "ИС-21", model: "model-a", history: [] };
+  const request = { question: answer.question, day: answer.day, group: "ИС-21", model: "model-a", history: [], subjectId: null };
   const result = restoreMessages([answer, { role: "user", text: "ИС-21", pending: request }]);
   assert.deepEqual(result[0], answer);
   assert.deepEqual(result[1], { role: "user", text: "ИС-21" });
@@ -41,7 +41,7 @@ test("восстановление оставляет источники, уто
   assert.deepEqual(restoreMessages(null), []);
 });
 
-test("после смены активного чата ответ и повтор принадлежат первоначальному чату и модели", async t => {
+async function chatFixture(t) {
   const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
   t.after(() => vite.close());
   const { default: ChatPanel } = await vite.ssrLoadModule("/src/components/ChatPanel.vue");
@@ -51,25 +51,29 @@ test("после смены активного чата ответ и повто
   });
   const writes = [];
   const requests = [];
-  function mount(chat) {
+  function mount(chat, owner, courses = []) {
     const app = renderer.createApp({ ...ChatPanel, render: () => null }, {
-      chat, day: "2026-12-02",
-      request: (_url, options) => new Promise((resolve, reject) => requests.push({ body: options.body, resolve, reject })),
+      chat, profile: { id: owner }, day: "2026-12-02", courses,
+      request: (_url, options) => new Promise((resolve, reject) => requests.push({ ...options, resolve, reject })),
       persist: target => writes.push([target.id, target.busy, target.messages.at(-1).role]),
     });
     app.provide(ssrContextKey, { modules: new Set() });
     const actions = app.mount({}).$.setupState;
     return { ask: actions.ask, retry: actions.retry, unmount: () => app.unmount() };
   }
+  return { mount, requests, writes };
+}
 
-  const a = reactive({ id: "one", modelId: "model-a", draft: "Первый вопрос", messages: [], busy: false });
+test("после смены чата и предмета повтор сохраняет исходную модель, профиль и область памяти", async t => {
+  const { mount, requests, writes } = await chatFixture(t);
+  const a = reactive({ id: "one", subjectId: "math", modelId: "model-a", draft: "Первый вопрос", messages: [], busy: false });
   const b = reactive({ id: "two", modelId: "demo", draft: "Другой вопрос", messages: [], busy: false });
-  const first = mount(a);
+  const first = mount(a, "teacher-a");
   const pending = first.ask(a.draft);
   assert.equal(a.busy, true);
   first.unmount();
   a.modelId = "model-b";
-  const second = mount(b);
+  const second = mount(b, "teacher-b");
   const other = second.ask(b.draft);
   requests[1].resolve({ answer: "Ответ для второго чата" });
   await other;
@@ -78,17 +82,25 @@ test("после смены активного чата ответ и повто
   assert.deepEqual(writes, [["one", true, "user"], ["two", true, "user"], ["two", false, "assistant"], ["one", false, "service"]]);
   assert.equal(b.messages.at(-1).text, "Ответ для второго чата");
   assert.equal(JSON.parse(requests[0].body).model, "model-a");
+  assert.equal(JSON.parse(requests[0].body).subjectId, "math");
+  assert.equal(requests[0].headers["X-Account-Id"], "teacher-a");
+  assert.equal(JSON.parse(requests[1].body).subjectId, null);
+  assert.equal(requests[1].headers["X-Account-Id"], "teacher-b");
   assert.deepEqual(JSON.parse(requests[0].body).history, []);
   assert.equal(JSON.parse(requests[1].body).model, "demo");
   assert.deepEqual(JSON.parse(requests[1].body).history, []);
 
   second.unmount();
-  const reopened = mount(a);
+  // A retry after reload and a move must not save the same note in a second subject.
+  a.messages = restoreMessages(JSON.parse(JSON.stringify(a.messages)));
+  a.subjectId = "algebra";
+  const reopened = mount(a, "teacher-a");
   const retry = reopened.retry();
-  assert.equal(requests[2].body, requests[0].body);
+  assert.deepEqual(JSON.parse(requests[2].body), JSON.parse(requests[0].body));
+  assert.equal(requests[2].headers["X-Account-Id"], "teacher-a");
   reopened.unmount();
   b.draft = "Неотправленный текст";
-  const returned = mount(b);
+  const returned = mount(b, "teacher-b");
   requests[2].resolve({ answer: "Ответ для первого чата" });
   await retry;
   assert.deepEqual(a.messages.map(m => m.text), ["Первый вопрос", "Ответ для первого чата"]);
@@ -96,4 +108,25 @@ test("после смены активного чата ответ и повто
   assert.equal(b.draft, "Неотправленный текст");
   assert.equal(b.messages.length, 2);
   returned.unmount();
+});
+
+test("отдельная реплика с группой после сохранения заметки не повторяет команду памяти", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const question = "Запомни: использовать SQL";
+  const chat = reactive({ id: "one", subjectId: "db", modelId: "local", draft: "", messages: [
+    { role: "user", text: question }, { role: "service", text: "Нет связи", request: { question } },
+  ] });
+  const panel = mount(chat, "teacher", [{ group: "ИС-21" }]);
+  t.after(panel.unmount);
+  const legacy = panel.retry();
+  assert.equal(JSON.parse(requests[0].body).subjectId, "db");
+  requests[0].resolve({ answer: "Сохранил.", memoryHandled: true });
+  await legacy;
+  chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+  chat.subjectId = "other";
+  const next = panel.ask("ИС-21");
+  assert.equal(JSON.parse(requests[1].body).question, "ИС-21");
+  assert.equal(JSON.parse(requests[1].body).subjectId, "other");
+  requests[1].resolve({ answer: "Ответ." });
+  await next;
 });

@@ -4,6 +4,7 @@ import json
 import re
 
 from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError, ModelDirectory
+from .memory_prompt import memory_context, with_memory
 
 
 MAX_BRIEF = 2000
@@ -138,7 +139,7 @@ def plain_slides(message):
     return checked_slides(slides)
 
 
-def generate_presentation(payload: object, models: ModelDirectory) -> dict:
+def generate_presentation(payload: object, models: ModelDirectory, *, memories=()) -> dict:
     if not isinstance(payload, dict) or set(payload) != {"brief", "model"}:
         raise ValueError("Передайте задание (brief) и выбранную модель (model).")
     if not valid_text(payload["brief"], MAX_BRIEF):
@@ -150,12 +151,13 @@ def generate_presentation(payload: object, models: ModelDirectory) -> dict:
             raise ValueError("Для своей темы выберите языковую модель. В деморежиме доступен готовый пример «SQL JOIN».")
         slides = [{"title": title, "body": body} for title, body in SQL_EXAMPLE]
     else:
+        context = memory_context(memories)
         messages = [{"role": "system", "content": INSTRUCTIONS}, *CALENDAR_TOOL_EXAMPLE,
                     {"role": "user", "content": brief}]
-        message = model.complete(messages, [DRAFT_TOOL], max_tokens=3072, require_tool=True)
+        message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
         try:
             slides = model_slides(message)
         except PresentationFormatError:
             messages = [{"role": "system", "content": PLAIN_SLIDES}, {"role": "user", "content": brief}]
-            slides = plain_slides(model.complete(messages, [], max_tokens=3072))
+            slides = plain_slides(model.complete(with_memory(messages, context), [], max_tokens=3072))
     return {"title": slides[0]["title"], "slides": slides}

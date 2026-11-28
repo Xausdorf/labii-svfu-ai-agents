@@ -5,5 +5,6 @@ GRANT USAGE ON SCHEMA public TO ta_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON profiles, sessions, subjects, chats, deleted_chats TO ta_app;
 GRANT USAGE ON SEQUENCE subjects_position_seq TO ta_app;
 GRANT SELECT, INSERT, UPDATE ON calendar_edits TO ta_app;
+GRANT SELECT, INSERT, DELETE ON teacher_memories TO ta_app;
 GRANT SELECT ON catalog_courses, catalog_groups, catalog_course_groups, catalog_course_access,
     catalog_lessons, catalog_documents, catalog_sections TO ta_app;
