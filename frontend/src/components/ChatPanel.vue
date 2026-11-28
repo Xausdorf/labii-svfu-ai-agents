@@ -53,9 +53,12 @@ async function ask(text, selectedGroup) {
     || (local && last?.question && matchingCourse?.group);
   const question = (group && typeof last?.question === "string" && last.question) || text;
   const day = (group && last?.day) || props.day;
+  const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
   const history = local
     ? chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
-        .slice(-6).map(({ role, text }) => ({ role, content: text.slice(0, 500) }))
+        .slice(-6).map(({ role, text }, i, all) => ({
+          role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
+        }))
     : undefined;
 
   const payload = { question, group: group || undefined, day, model, history };
@@ -82,7 +85,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
-    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day);
+    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation);
   } catch (error) {
     message = { role: "service", text: error?.message || "Не удалось получить ответ.", request: payload };
   }
@@ -114,6 +117,9 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <AssistantReply v-if="message.role === 'assistant'" :text="message.text" />
             <div v-else class="message-body">{{ message.text }}</div>
           </template>
+          <a v-if="message.presentation" :href="message.presentation" class="choice-button presentation-download" download>
+            <Icon name="file" /> Скачать презентацию PPTX
+          </a>
           <div v-if="message.sources?.length" class="message-sources">
             <h2 class="sources-heading">Источники</h2>
             <details v-for="source in message.sources" :key="source.source_id" class="source-detail">
@@ -141,4 +147,6 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
 <style scoped>
 .request-error { color: var(--error); }
 .retry-button { margin-block-start: .45rem; }
+.presentation-download { display: inline-flex; align-items: center; gap: .45rem; margin-block: .65rem; text-decoration: none; }
+.presentation-download svg { width: 1rem; height: 1rem; }
 </style>

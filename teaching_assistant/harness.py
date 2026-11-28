@@ -39,10 +39,11 @@ Model = Callable[[str, tuple[ToolSpec, ...], tuple[Observation, ...]], Call | st
 class ToolFailure(RuntimeError):
     """Allow tools to expose a fixed failure code without exposing exception text."""
 
-    def __init__(self, status: str):
-        if status not in {"timeout", "http_500", "confirmation_required", "invalid_file"}:
+    def __init__(self, status: str, *, hint: str | None = None):
+        if status not in {"timeout", "http_500", "confirmation_required", "invalid_file", "invalid_presentation"}:
             raise ValueError("Unrecognized tool failure")
         self.status = status
+        self.hint = hint
 
 
 def _invoke(tool: Tool | None, call: Call) -> Observation:
@@ -59,7 +60,7 @@ def _invoke(tool: Tool | None, call: Call) -> Observation:
     try:
         return Observation(call, value=tool.handler(**call.arguments))
     except ToolFailure as error:
-        return Observation(call, error=error.status)
+        return Observation(call, {"hint": error.hint} if error.hint else None, error=error.status)
     except ValueError:
         return Observation(call, error="invalid_arguments")
     except Exception:
