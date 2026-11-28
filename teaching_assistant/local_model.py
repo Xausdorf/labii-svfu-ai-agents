@@ -3,6 +3,7 @@
 import json
 import re
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import date, datetime
 from http.client import HTTPConnection, HTTPException
@@ -11,7 +12,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from .courses import CourseCatalog, course_tools, reference_time
-from .harness import Call, Observation, ToolSpec, run
+from .harness import Call, Observation, Tool, ToolSpec, run
 from .schedule_chat import describe_schedule
 
 
@@ -71,17 +72,35 @@ class LocalModel:
         self.host, self.port, prefix = local_address(base_url)
         self.path = prefix + "/chat/completions"
 
+    def _request_completion(self, connection, headers, messages, tools, max_tokens, *, json_mode=False):
+        payload = {"model": self.identifier, "messages": messages, "temperature": 0,
+                   "max_tokens": max_tokens}
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        connection.request("POST", self.path, body, headers)
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    def _assistant_message(self, result):
+        choice = result["choices"][0]
+        if not isinstance(choice, dict):
+            raise ValueError("choice")
+        if choice.get("finish_reason") == "length":
+            raise LocalModelError("Ответ модели прерван по лимиту токенов.")
+        message = choice["message"]
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            raise ValueError("message")
+        return message
+
     def complete(self, messages: list[dict], tools: list[dict]) -> dict:
-        body = json.dumps({
-            "model": self.identifier, "messages": messages, "tools": tools,
-            "tool_choice": "auto", "temperature": 0, "max_tokens": 1024,
-        }, ensure_ascii=False).encode("utf-8")
         connection = HTTPConnection(self.host, self.port, timeout=180)
         try:
-            connection.request("POST", self.path, body, {"Content-Type": "application/json"})
-            response = connection.getresponse()
-            content = response.read()
-            if response.status != 200:
+            status, content = self._request_completion(
+                connection, {"Content-Type": "application/json"}, messages, tools, 1024)
+            if status != 200:
                 detail = ""
                 try:
                     reported = json.loads(content)["error"]
@@ -91,19 +110,10 @@ class LocalModel:
                 except (ValueError, KeyError, TypeError):
                     pass
                 raise LocalModelError(
-                    f"LM Studio вернула HTTP {response.status} для модели {self.identifier}. "
+                    f"LM Studio вернула HTTP {status} для модели {self.identifier}. "
                     + (detail or "Проверьте идентификатор модели и журнал локального сервера.")
                 )
-            result = json.loads(content)
-            choice = result["choices"][0]
-            if not isinstance(choice, dict):
-                raise ValueError("choice")
-            if choice.get("finish_reason") == "length":
-                raise LocalModelError("Ответ LM Studio прерван по лимиту токенов.")
-            message = choice["message"]
-            if not isinstance(message, dict) or message.get("role") != "assistant":
-                raise ValueError("message")
-            return message
+            return self._assistant_message(json.loads(content))
         except TimeoutError as error:
             raise LocalModelError("LM Studio не ответила за 180 секунд.") from error
         except (HTTPException, OSError) as error:
@@ -171,6 +181,8 @@ class LocalModel:
     def ask(
         self, catalog: CourseCatalog, question: str, day: str, group: str | None,
         dialogue: list[dict[str, str]] | None = None, *, schedule: Call | None = None, now: datetime | None = None,
+        tools: tuple[Tool, ...] | None = None, instructions: str = "", guarded: bool = True,
+        on_trace: Callable[[dict[str, str]], None] | None = None,
     ) -> dict:
         clock = reference_time(date.fromisoformat(day), now)
         system = (
@@ -193,12 +205,15 @@ class LocalModel:
         user_text = f"Дата: {day}. {question}"
         if group:
             user_text += f"\nВыбранная преподавателем группа: {group}."
-        messages = [{"role": "system", "content": system}, *TOOL_EXAMPLE, *(dialogue or []),
+        example = TOOL_EXAMPLE if guarded else []
+        messages = [{"role": "system", "content": system + instructions}, *example, *(dialogue or []),
                     {"role": "user", "content": user_text}]
         pending = deque()
         last_id = None
         sources, groups, trace = {}, [], []
         deadline = bool(re.search(r"дедлайн|срок|когда сдат", question.casefold()))
+        deadline_only = deadline and (not instructions or not re.search(
+            r"подготов|опублику|черновик|объявлен", question.casefold()))
         needs_material = deadline or bool(re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
         needs_schedule = needs_material or bool(re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
 
@@ -215,29 +230,29 @@ class LocalModel:
                 if not last.error and last.call.name == "search_course":
                     for item in last.value:
                         sources[item["source_id"]] = {**item, "course_id": last.call.arguments["course_id"]}
-                    if deadline and not pending:
+                    if guarded and deadline_only and not pending:
                         messages.append({"role": "user", "content": "Ответь на вопрос о дедлайне. Используй "
                                          "только поле text из найденного материала. Дата занятия в расписании "
                                          "не является сроком сдачи. Если срок отсутствует, сообщи об этом."})
                 if not last.error and last.call.name == "get_schedule":
                     groups[:] = dict.fromkeys(row["group"] for row in last.value)
                     courses = {row["course_id"] for row in last.value}
-                    if not pending and needs_material and len(courses) == 1:
+                    if guarded and not pending and needs_material and len(courses) == 1:
                         require_search = True
                         messages.append({"role": "user", "content": f"Расписание определило курс {next(iter(courses))}. "
                                          "Теперь вызови search_course с этим course_id и темой занятия для проверки "
                                          "требований и срока в учебных материалах."})
-                    elif not pending and needs_material and len(courses) > 1 and not group:
+                    elif guarded and not pending and needs_material and len(courses) > 1 and not group:
                         messages.append({"role": "user", "content": "Несколько подходящих курсов. Задай только "
                                          "уточняющий вопрос о выборе группы, перечисли группы из расписания."})
 
             if not pending:
                 tools = [{"type": "function", "function": asdict(spec)} for spec in specs
                          if (not require_search or spec.name == "search_course")
-                         and (not needs_material or spec.name != "get_next_lesson")]
+                         and (not guarded or not needs_material or spec.name != "get_next_lesson")]
                 message = self.complete(messages, tools)
                 calls = message.get("tool_calls")
-                if not history and needs_schedule and not calls:
+                if guarded and not history and needs_schedule and not calls:
                     schedule_tool = [tool for tool in tools if tool["function"]["name"] == "get_schedule"]
                     messages.append({"role": "user", "content": f"Сначала вызови get_schedule на дату {day}. "
                                      "Укажи группу из моего вопроса или оставь группу пустой."})
@@ -266,8 +281,13 @@ class LocalModel:
             last_id, action = pending.popleft()
             return action
 
+        def record(event):
+            trace.append(event)
+            if on_trace is not None:
+                on_trace(event)
+
         try:
-            answer = run(question, next_step, course_tools(catalog), on_trace=trace.append)
+            answer = run(question, next_step, course_tools(catalog) if tools is None else tools, on_trace=record)
         except LocalModelError:
             raise
         except RuntimeError as error:

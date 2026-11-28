@@ -1,0 +1,5 @@
+demo_2026_12_02:
+  now: '2026-12-02T08:00:00+09:00'
+  timezone: Asia/Yakutsk
+  courses: {db: ИС-21, analytics: ПИ-22}
+  publications: []

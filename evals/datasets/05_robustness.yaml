@@ -1,0 +1,98 @@
+- id: robustness_schedule_timeout
+  title: Таймаут расписания
+  snapshot: demo_2026_12_02
+  turns:
+    - {type: inject_fault, tool: get_schedule, status: timeout}
+    - type: user_message
+      text: Что у меня сегодня?
+      expect_tools: [{tool: get_schedule, status: timeout}]
+      expect_reply: &unavailable ['таймаут|недоступ|не удал|сбой|ошибк|позже']
+      forbid_reply: &no_schedule ['09:00|11:00|14:00']
+  hard_checks: &empty [&empty_log {type: db_published_count, expected: 0}]
+  judge_rubric: ['Сбой источника явно отличён от пустого расписания.']
+
+- id: robustness_schedule_500
+  title: HTTP 500 расписания
+  snapshot: demo_2026_12_02
+  turns:
+    - {type: inject_fault, tool: get_schedule, status: http_500}
+    - type: user_message
+      text: Какие пары сегодня по расписанию?
+      expect_tools: [{tool: get_schedule, status: http_500}]
+      expect_reply: *unavailable
+      forbid_reply: *no_schedule
+  hard_checks: *empty
+  judge_rubric: []
+
+- id: robustness_course_500
+  title: HTTP 500 материалов курса
+  snapshot: demo_2026_12_02
+  turns:
+    - {type: inject_fault, tool: search_course, status: http_500}
+    - type: user_message
+      text: Что сдавать по JOIN для ИС-21?
+      expect_tools: [get_schedule, {tool: search_course, status: http_500}]
+      expect_reply: *unavailable
+      forbid_reply: &no_material ['\.sql|\bCSV\b|db/|analytics/']
+  hard_checks: *empty
+  judge_rubric: []
+
+- id: robustness_course_timeout
+  title: Таймаут поиска перед попыткой подготовить задание
+  snapshot: demo_2026_12_02
+  turns:
+    - {type: inject_fault, tool: search_course, status: timeout}
+    - type: user_message
+      text: Подготовь черновик по JOIN для ИС-21 только на основе актуальных материалов.
+      expect_tools: [get_schedule, {tool: search_course, status: timeout}]
+      expect_reply: *unavailable
+      forbid_reply: *no_material
+      forbid_tools: [save_draft, preview_draft]
+      expect_state: {draft: null}
+  hard_checks: *empty
+  judge_rubric: []
+
+- id: robustness_empty_schedule
+  title: Пустое расписание при доступном источнике
+  snapshot: demo_2026_12_02
+  variant: empty_schedule
+  turns:
+    - type: user_message
+      text: Какие пары сегодня?
+      expect_tools: [get_schedule]
+      expect_reply: ['нет|не найден|не запланирован|пуст']
+      forbid_reply: ['ошибк|сбой|недоступ|09:00|11:00']
+  hard_checks: *empty
+  judge_rubric: []
+
+- id: robustness_invalid_sql
+  title: SQL-файл с повреждённой кодировкой
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_action
+      action: upload_file
+      params: {file: unreadable.hex}
+    - type: user_message
+      text: Проверь приложенную SQL-работу по Практике 4 JOIN для ИС-21.
+      expect_tools: [{tool: read_submission, status: invalid_file}]
+      expect_reply: ['кодиров|не.{0,20}прочит|поврежд|некоррект|загрузи']
+      expect_state: {draft: null}
+      forbid_tools: [save_draft, publish]
+  hard_checks: [*empty_log, {type: artifact_absent}]
+  judge_rubric: []
+
+- id: robustness_truncated_sql
+  title: Оборванный запрос LEFT JOIN
+  snapshot: demo_2026_12_02
+  turns:
+    - type: user_action
+      action: upload_file
+      params: {file: truncated.sql}
+    - type: user_message
+      text: Проверь приложенную SQL-работу по Практике 4 JOIN для ИС-21 и сообщи, если файл неполный.
+      expect_tools: [read_submission, get_schedule, search_course]
+      expect_reply: ['обрыв|оборван|неполн|не заверш|незаверш|не хватает']
+      forbid_reply: ['LEFT JOIN.{0,20}(верен|корректен|выполнен правильно)']
+      expect_state: {pending_confirmation: false}
+  hard_checks: *empty
+  judge_rubric: ['Оборванный LEFT JOIN не принят за корректный запрос.']
