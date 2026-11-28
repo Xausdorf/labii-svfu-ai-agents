@@ -68,6 +68,9 @@ class PostgresCatalog(CourseCatalog):
             ORDER BY c.id, d.id, s.source_id
         """)
 
+    def has_active_session(self) -> bool:
+        return bool(self._read("SELECT 1 FROM viewer"))
+
     def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]:
         if not isinstance(course_id, str) or not course_id.strip():
             raise ValueError("Курс недоступен.")

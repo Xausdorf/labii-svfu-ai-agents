@@ -25,7 +25,7 @@ TOOLS = {"get_schedule", "get_next_lesson", "search_course", "save_draft", "prev
          "publish", "export_presentation", "read_submission", "upload_file", "edit_draft", "cancel",
          "cancel_and_edit_draft", "confirm_publication", "confirm_with_previous_token"}
 STATUSES = {"ok", "in_flight", "unknown_tool", "invalid_arguments", "tool_error", "call_limit",
-            "timeout", "http_500", "confirmation_required", "invalid_file", "uploaded", "edited",
+            "timeout", "http_500", "confirmation_required", "invalid_file", "invalid_presentation", "uploaded", "edited",
             "cancelled", "preview", "published", "replayed", "stale_confirmation", "no_draft",
             "deadline_required", "not_publishable", "invalid_completion", "transport_error"}
 

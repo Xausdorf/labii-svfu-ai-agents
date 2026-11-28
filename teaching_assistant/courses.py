@@ -154,7 +154,7 @@ class Catalog(CourseCatalog):
             raise OSError(f"Не удалось прочитать источник {filename}.") from error
 
 
-def course_tools(catalog: CourseCatalog) -> tuple[Tool, ...]:
+def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
     filters = {
         "group": {"type": "string", "description": "Шифр группы, например ИС-21."},
         "course_id": {"type": "string", "description": "Идентификатор курса, если пользователь выбрал курс."},
@@ -197,4 +197,10 @@ def course_tools(catalog: CourseCatalog) -> tuple[Tool, ...]:
             "additionalProperties": False,
         },
     )
-    return Tool(schedule, catalog.get_schedule), Tool(search, catalog.search_course), Tool(upcoming, catalog.get_next_lesson)
+    def search_course(course_id, query):
+        found = catalog.search_course(course_id=course_id, query=query)
+        if on_search is not None:
+            on_search([{**item, "course_id": course_id} for item in found])
+        return found
+
+    return Tool(schedule, catalog.get_schedule), Tool(search, search_course), Tool(upcoming, catalog.get_next_lesson)

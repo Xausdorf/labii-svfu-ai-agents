@@ -17,6 +17,17 @@ from .schedule_chat import describe_schedule
 
 
 DEFAULT_URL = "http://127.0.0.1:1234/v1"
+PRESENTATION_NOT_CREATED = "Не удалось собрать презентацию. Уточните тему или сократите материалы и повторите запрос."
+
+
+def is_presentation_request(question: str) -> bool:
+    return bool(re.search(r"\bpptx\b|\bслайд\w*|\bпрезентаци\w*", question.casefold()))
+
+
+def _single_group(text: str) -> str | None:
+    words = text.casefold().replace("–", "-").replace("‑", "-")
+    groups = set(re.findall(r"\b[а-яёa-z]+-\d+\b", words))
+    return next(iter(groups)).upper() if len(groups) == 1 else None
 
 # Пример формата вызовов для локальной GigaChat. Его курс и группа вымышлены.
 TOOL_EXAMPLE = [
@@ -214,22 +225,57 @@ class LocalModel:
         deadline = bool(re.search(r"дедлайн|срок|когда сдат", question.casefold()))
         deadline_only = deadline and (not instructions or not re.search(
             r"подготов|опублику|черновик|объявлен", question.casefold()))
-        needs_material = deadline or bool(re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
-        needs_schedule = needs_material or bool(re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
+        deck_request = is_presentation_request(question) and any(
+            tool.spec.name == "export_presentation" for tool in (tools or ()))
+        slides_followup = deck_request and bool(dialogue) and bool(
+            re.search(r"(?:к|по|для)\s+(?:это\w*|тому|обсуждённо\w*)", question.casefold()))
+        deck_group = group or _single_group(question)
+        if slides_followup and not deck_group:
+            deck_group = next((_single_group(message["content"]) for message in reversed(dialogue)
+                               if message["role"] == "user" and _single_group(message["content"])), None)
+        deck_course = None
+        needs_material = deadline or (deck_request and not slides_followup) or bool(
+            re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
+        needs_schedule = deck_request or needs_material or bool(
+            re.search(r"расписани|что у меня|какие (?:пары|занятия)", question.casefold()))
 
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
-            nonlocal last_id
+            nonlocal last_id, deck_course
             if schedule:
                 return self._schedule_step(specs, history, schedule, groups)
             require_search = False
+            suggest_export = False
             if history:
                 last = history[-1]
-                value = {"error": last.error} if last.error else last.value
+                if last.call.name == "export_presentation" and not last.error and not pending:
+                    return "Презентация готова. В ней есть цели, объяснение, учебный пример, задание и источники."
+                if (last.call.name == "export_presentation" and last.error and not pending
+                        and (len(history) >= 5 or sum(step.call.name == "export_presentation" for step in history) >= 2)):
+                    return PRESENTATION_NOT_CREATED
+                value = {"error": last.error, **(last.value or {})} if last.error else last.value
                 messages.append({"role": "tool", "tool_call_id": last_id,
                                  "content": json.dumps(value, ensure_ascii=False)})
+                if last.call.name == "export_presentation" and last.error and not pending:
+                    needs_source_lookup = not sources and (last.value or {}).get("hint", "").startswith("source_ids:")
+                    suggest_export = not needs_source_lookup
+                    messages.append({"role": "user", "content": (
+                        "Найди источники через search_course, затем повтори export_presentation."
+                        if needs_source_lookup else "Исправь указанное поле и вызови export_presentation повторно."
+                    )})
                 if not last.error and last.call.name == "search_course":
                     for item in last.value:
                         sources[item["source_id"]] = {**item, "course_id": last.call.arguments["course_id"]}
+                    suggest_export = guarded and deck_request and bool(last.value) and not pending
+                    if suggest_export:
+                        plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. " if slides_followup else ""
+                        messages.append({"role": "user", "content": (
+                            "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
+                            "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
+                            f"{plan_hint}"
+                            "Передай код через example_code и объясни результат для конкретных данных в example. "
+                            "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
+                            "спроси, какой источник выбрать."
+                        )})
                     if guarded and deadline_only and not pending:
                         messages.append({"role": "user", "content": "Ответь на вопрос о дедлайне. Используй "
                                          "только поле text из найденного материала. Дата занятия в расписании "
@@ -237,7 +283,15 @@ class LocalModel:
                 if not last.error and last.call.name == "get_schedule":
                     groups[:] = dict.fromkeys(row["group"] for row in last.value)
                     courses = {row["course_id"] for row in last.value}
-                    if guarded and not pending and needs_material and len(courses) == 1:
+                    if deck_request:
+                        targets = {(row["course_id"], row["group"]): row["course"] for row in last.value}
+                        if not targets:
+                            return "Подходящее занятие в расписании не найдено."
+                        if len(targets) > 1:
+                            options = ", ".join(f"{course} ({key[1]})" for key, course in targets.items())
+                            return f"Уточните курс или группу для презентации. В расписании есть {options}."
+                        deck_course = next(iter(targets))[0]
+                    if guarded and not pending and (needs_material or deck_request) and len(courses) == 1:
                         require_search = True
                         messages.append({"role": "user", "content": f"Расписание определило курс {next(iter(courses))}. "
                                          "Теперь вызови search_course с этим course_id и темой занятия для проверки "
@@ -248,10 +302,20 @@ class LocalModel:
 
             if not pending:
                 tools = [{"type": "function", "function": asdict(spec)} for spec in specs
-                         if (not require_search or spec.name == "search_course")
+                         if (not guarded or not deck_request or history or spec.name == "get_schedule")
+                         and (not require_search or spec.name == "search_course")
+                         and (not suggest_export or spec.name == "export_presentation")
                          and (not guarded or not needs_material or spec.name != "get_next_lesson")]
                 message = self.complete(messages, tools)
                 calls = message.get("tool_calls")
+                if suggest_export and not calls and len(sources) == 1 and not history[-1].error:
+                    reply = message.get("content") or ""
+                    if not re.search(r"\?|уточн|противореч|выбери", reply, re.I):
+                        messages.append({"role": "user", "content": (
+                            "Файл ещё не создан. Вызови export_presentation с заполненными полями."
+                        )})
+                        message = self.complete(messages, tools)
+                        calls = message.get("tool_calls")
                 if guarded and not history and needs_schedule and not calls:
                     schedule_tool = [tool for tool in tools if tool["function"]["name"] == "get_schedule"]
                     messages.append({"role": "user", "content": f"Сначала вызови get_schedule на дату {day}. "
@@ -263,8 +327,14 @@ class LocalModel:
                 if not calls:
                     if require_search:
                         raise LocalModelError("Модель завершила поиск до проверки материалов курса.")
+                    if history and history[-1].call.name == "export_presentation" and history[-1].error:
+                        return PRESENTATION_NOT_CREATED
                     answer = message.get("content")
                     if isinstance(answer, str) and answer.strip():
+                        if deck_request and re.search(
+                            r"скача[йть]|прикрепил|(?:презентаци\w*|слайды|файл)\s+(?:готов|создан|собран)", answer, re.I
+                        ):
+                            return PRESENTATION_NOT_CREATED
                         return answer.strip()
                     raise LocalModelError("Модель завершила шаг без текста или вызова инструмента.")
                 try:
@@ -279,6 +349,11 @@ class LocalModel:
                     raise LocalModelError("Модель вернула некорректный tool_call.") from error
                 messages.append(message)
             last_id, action = pending.popleft()
+            if deck_request and isinstance(action.arguments, dict):
+                if action.name == "get_schedule" and deck_group:
+                    action = Call(action.name, {**action.arguments, "group": deck_group})
+                if action.name == "search_course" and deck_course:
+                    action = Call(action.name, {**action.arguments, "course_id": deck_course})
             return action
 
         def record(event):

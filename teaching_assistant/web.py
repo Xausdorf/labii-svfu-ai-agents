@@ -4,11 +4,16 @@ import argparse
 import json
 import mimetypes
 import re
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
+from html import escape
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from .account_http import check_origin, handle_account_request, https_origin, session_token
 from .accounts import AccountError
@@ -17,12 +22,41 @@ from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, sched
 from .db import database_url
 from .demo import DEMO_DAY
 from .harness import Call, Observation, ToolSpec, run
-from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory
+from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
+from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import describe_schedule, schedule_call
 
 
 STATIC = Path(__file__).with_name("static") / "dist"
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+class PresentationDownloads:
+    """Bound in-memory exports to the originating session and one hour."""
+
+    def __init__(self):
+        self._files = OrderedDict()
+        self._lock = Lock()
+
+    def save(self, session, content, source_ids):
+        key = uuid4().hex
+        with self._lock:
+            self._files[key] = monotonic() + 3600, session, content, tuple(source_ids)
+            if len(self._files) > 64:
+                self._files.popitem(last=False)
+        return "/api/presentations/" + key
+
+    def get(self, key, session):
+        with self._lock:
+            item = self._files.get(key)
+            if item is None:
+                return None
+            expires_at, owner, content, source_ids = item
+            if monotonic() >= expires_at:
+                del self._files[key]
+                return None
+            return (content, source_ids) if owner == session else None
 
 
 def selected_day(value: str) -> date:
@@ -93,7 +127,8 @@ def chat_history(value: object) -> list[dict[str, str]]:
     return result
 
 
-def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo") -> dict:
+def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
+        origin: str = "http://127.0.0.1", save_presentation=None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("Введите вопрос длиной до 2000 символов.")
@@ -110,10 +145,25 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         group = mentioned_group.group().upper()
     deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|когда сдат", words))
     material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
-    schedule = None if material or deadline else schedule_call(words, day, group, catalog, now=anchor)
+    slides = is_presentation_request(words)
+    schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor)
     if model:
-        return model.ask(catalog, question, day.isoformat(), group, chat_history(payload.get("history", [])),
-                         schedule=schedule, now=anchor)
+        dialogue = chat_history(payload.get("history", []))
+        if not slides or save_presentation is None:
+            return model.ask(catalog, question, day.isoformat(), group, dialogue, schedule=schedule, now=anchor)
+        found, exports = {}, []
+
+        def capture_sources(sources):
+            found.update((item["source_id"], item) for item in sources)
+
+        tool = presentation_tool(lambda: found.values(), origin,
+                                 lambda content, ids: exports.append(save_presentation(content, ids)))
+        tools = (*course_tools(catalog, on_search=capture_sources), tool)
+        result = model.ask(catalog, question, day.isoformat(), group, dialogue, now=anchor,
+                           tools=tools, instructions=PRESENTATION_INSTRUCTIONS)
+        if exports:
+            result["presentation"] = exports[-1]
+        return result
     if not schedule and "завтра" in words:
         if day == date.max:
             raise ValueError("Следующая дата выходит за пределы расписания.")
@@ -173,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
     models = ModelDirectory()
     clock_mode = "demo"
     public_origin: str | None = None
+    presentations = PresentationDownloads()
 
     def catalog(self) -> PostgresCatalog:
         try:
@@ -187,7 +238,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and self.path == "/healthz":
             return True
         try:
-            check_origin(self, self.public_origin, api=urlsplit(self.path).path.startswith("/api/"))
+            route = urlsplit(self.path).path
+            material_link = self.command == "GET" and route == "/api/materials"
+            check_origin(self, self.public_origin, api=route.startswith("/api/") and not material_link)
         except AccountError as error:
             self.json_reply(error.status, {"error": str(error), "code": error.code})
             return False
@@ -196,17 +249,56 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def reply(self, status: int, content: bytes, content_type: str) -> None:
+    def reply(self, status: int, content: bytes, content_type: str, *, attachment=None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
+        private = attachment or content_type.startswith(("application/json", "text/html"))
+        self.send_header("Cache-Control", "no-store" if private else "no-cache")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.end_headers()
         self.wfile.write(content)
 
     def json_reply(self, status: int, data: dict) -> None:
         self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")
+
+    def serve_presentation(self, key):
+        catalog = self.catalog()
+        artifact = self.presentations.get(key, catalog.token_hash)
+        if artifact is not None and (catalog.token_hash is None or catalog.has_active_session()):
+            content, source_ids = artifact
+            visible = {item["source_id"] for item in catalog.list_materials()}
+            if visible.issuperset(source_ids):
+                self.reply(200, content, PPTX_MIME, attachment="presentation.pptx")
+                return
+        self.json_reply(404, {"error": "Презентация недоступна. Создайте её заново в чате."})
+
+    def serve_material(self, query):
+        source = parse_qs(query).get("source", [])
+        if len(source) == 1:
+            for item in self.catalog().list_materials():
+                if item["source_id"] == source[0]:
+                    title, section, text = (escape(item[key]) for key in ("document", "section", "text"))
+                    page = (f'<!doctype html><html lang="ru"><meta charset="utf-8">'
+                            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                            f'<title>{section} — {title}</title>'
+                            '<style>body{max-width:46rem;margin:3rem auto;padding:0 1rem;'
+                            'font:1.125rem/1.65 system-ui;color:#142e2a}p{white-space:pre-wrap}</style>'
+                            f'<main><header>{title}</header><h1>{section}</h1><p>{text}</p>'
+                            '<a href="/">Открыть ассистента</a></main></html>')
+                    self.reply(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                    return
+        retry_link = ""
+        if len(source) == 1:
+            href = escape(material_url("", source[0]), quote=True)
+            retry_link = f'<p><a href="{href}">Открыть раздел повторно</a></p>'
+        page = ('<!doctype html><html lang="ru"><meta charset="utf-8">'
+                '<title>Материал курса</title><main><h1>Материал курса недоступен</h1>'
+                '<p><a href="/">Откройте ассистента и войдите в свой аккаунт</a>.</p>'
+                f'{retry_link}</main></html>')
+        self.reply(404, page.encode("utf-8"), "text/html; charset=utf-8")
 
     def do_GET(self) -> None:
         if self.path == "/healthz":
@@ -215,6 +307,16 @@ class Handler(BaseHTTPRequestHandler):
         if handle_account_request(self, public_origin=self.public_origin):
             return
         url = urlsplit(self.path)
+        download = re.fullmatch(r"/api/presentations/([a-f0-9]{32})", url.path)
+        if download or url.path == "/api/materials":
+            try:
+                if download:
+                    self.serve_presentation(download[1])
+                else:
+                    self.serve_material(url.query)
+            except OSError:
+                self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
+            return
         if url.path == "/api/models":
             self.json_reply(200, self.models.options())
             return
@@ -268,7 +370,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается объект с полем question.")
             model = self.models.select(payload["model"]) if "model" in payload else self.models.default
-            self.json_reply(200, ask(self.catalog(), payload, model, clock_mode=self.clock_mode))
+            catalog = self.catalog()
+            origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
+            self.json_reply(200, ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
+                                     save_presentation=lambda content, ids: self.presentations.save(
+                                         catalog.token_hash, content, ids)))
         except PresentationFormatError as error:
             self.json_reply(502, {"error": str(error)})
         except LocalModelError as error:

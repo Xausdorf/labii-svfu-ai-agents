@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import re
+from urllib.parse import parse_qs, urlsplit
 
 from pptx import Presentation
 
@@ -38,12 +39,16 @@ def readable_pptx(content, source_ids):
                     continue
                 editable_sections.add(title.text.strip().casefold())
                 for paragraph in shape.text_frame.paragraphs:
-                    links.update(run.hyperlink.address for run in paragraph.runs if run.text.strip())
+                        for run in paragraph.runs:
+                            if run.text.strip() and run.hyperlink.address:
+                                link = urlsplit(run.hyperlink.address)
+                                if link.scheme == "https" and link.netloc and link.path == "/api/materials":
+                                    links.update(parse_qs(link.query).get("source", []))
     except Exception:
         # Malformed ZIP/XML, missing OOXML relationship, or an invalid document.
         return False
     return {"цели", "объяснение", "пример", "задание"} <= editable_sections and all(
-        MATERIALS_URL + source_id in links for source_id in source_ids)
+        source_id in links for source_id in source_ids)
 
 
 def grade(rule, observed):

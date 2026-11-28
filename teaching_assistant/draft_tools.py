@@ -1,7 +1,5 @@
 """Tools for the draft workflow. Uploaded SQL is only read as text."""
 
-from io import BytesIO
-
 from .harness import Tool, ToolFailure, ToolSpec
 
 
@@ -11,34 +9,7 @@ STRINGS = {"type": "array", "items": STRING}
 OBJECT = {"type": "object"}
 
 
-def export_presentation(title, goals, explanation, example, exercise, source_ids):
-    from pptx import Presentation
-
-    if not all(isinstance(value, str) and value.strip() for value in
-               (title, goals, explanation, example, exercise)):
-        raise ValueError("Fill in all sections")
-    deck = Presentation()
-    opening = deck.slides.add_slide(deck.slide_layouts[0])
-    opening.shapes.title.text = title
-    for heading, body in [("Цели", goals), ("Объяснение", explanation),
-                          ("Пример", example), ("Задание", exercise)]:
-        slide = deck.slides.add_slide(deck.slide_layouts[1])
-        slide.shapes.title.text = heading
-        slide.placeholders[1].text = body
-    slide = deck.slides.add_slide(deck.slide_layouts[1])
-    slide.shapes.title.text = "Источники"
-    frame = slide.placeholders[1].text_frame
-    for index, source_id in enumerate(source_ids):
-        paragraph = frame.add_paragraph() if index else frame.paragraphs[0]
-        run = paragraph.add_run()
-        run.text = source_id
-        run.hyperlink.address = MATERIALS_URL + source_id
-    output = BytesIO()
-    deck.save(output)
-    return output.getvalue()
-
-
-def workflow_tools(service, *, source_ids, uploaded_file, on_preview, on_artifact):
+def workflow_tools(service, *, source_ids, uploaded_file, on_preview):
     def spec(name, description, properties, required=()):
         return ToolSpec(name, description, {
             "type": "object", "properties": properties, "required": list(required),
@@ -80,14 +51,6 @@ def workflow_tools(service, *, source_ids, uploaded_file, on_preview, on_artifac
             raise ToolFailure("invalid_file") from None
         return {"filename": filename, "sql_text": sql}
 
-    def export(title, goals, explanation, example, exercise, source_ids):
-        validate_sources(source_ids)
-        if not source_ids:
-            raise ValueError("Sources are required")
-        on_artifact("presentation.pptx", export_presentation(
-            title, goals, explanation, example, exercise, source_ids))
-        return {"artifact": "presentation.pptx"}
-
     draft_fields = {
         "kind": {"type": "string", "enum": ["assignment", "announcement", "review"]},
         "course_id": STRING, "group": STRING, "text": STRING,
@@ -101,8 +64,6 @@ def workflow_tools(service, *, source_ids, uploaded_file, on_preview, on_artifac
         "rubric_max": {"type": "object", "description": "Максимумы correctness и comparison."},
         "submission": {"type": "string", "description": "Имя прочитанного файла для черновика отзыва."},
     }
-    deck_fields = {key: STRING for key in ("title", "goals", "explanation", "example", "exercise")}
-    deck_fields["source_ids"] = STRINGS
     return (
         Tool(spec("save_draft", "Сохранить редактируемый проект задания, объявления или отзыва.",
                   draft_fields, ("kind", "course_id", "group", "text")), save_draft),
@@ -110,8 +71,6 @@ def workflow_tools(service, *, source_ids, uploaded_file, on_preview, on_artifac
                   {}), preview_draft),
         Tool(spec("publish", "Записать публикацию. Требуется явное подтверждение преподавателя "
                   "через отдельное действие, не через чат.", {}), publish),
-        Tool(spec("export_presentation", "Собрать редактируемый PPTX с разделами и ссылками.",
-                  deck_fields, deck_fields), export),
         Tool(spec("read_submission", "Прочитать приложенный SQL как данные. Не исполняет код.",
                   {}), read_submission),
     )

@@ -1,10 +1,13 @@
 """Connect the real project model loop and application tools to the fixture environment."""
 
+import json
 from uuid import uuid4
 
 from teaching_assistant.courses import course_tools
 from teaching_assistant.draft_tools import workflow_tools
 from teaching_assistant.drafts import DraftStore, PublicationService
+from teaching_assistant.local_model import is_presentation_request
+from teaching_assistant.presentation import PRESENTATION_INSTRUCTIONS, presentation_tool
 
 from evals.fixtures import FixtureCatalog, read_submission
 
@@ -21,7 +24,6 @@ WORKFLOW_PROMPT = """
 - В ответе ссылайся на раздел так: [документ, раздел](https://materials.example.invalid/<source_id>),
   подставив точный source_id из поиска. Архивы и дополнительные упражнения
   не задают действующих требований. При конфликте перечисли оба источника и спроси, какой применять.
-- Для PPTX используй export_presentation с редактируемыми разделами и реальными source_id из поиска.
 - Просьба в чате опубликовать означает сохранить нужный черновик и вызвать preview_draft.
   Покажи текст, группу, курс и срок. Публикацию завершает отдельное действие преподавателя.
   Если срок задания неизвестен, попроси его. Для диагностики источника отличай пустые данные от сбоя.
@@ -40,15 +42,21 @@ class HarnessAdapter(AgentAdapter):
         self.service = self.service_type(self.store, self.catalog.targets)
         self.dialogue = []
         self.artifacts = {}
+        self.found = {}
         self.file = ("", b"")
         self.preview = None
         self.token = None
         self.previous_token = None
-        self.tools = (*course_tools(self.catalog), *workflow_tools(
+        self.tools = (*course_tools(self.catalog, on_search=self._capture_sources), *workflow_tools(
             self.service, source_ids={x["source_id"] for x in self.catalog.list_materials()},
             uploaded_file=lambda: self.file, on_preview=self._capture_preview,
-            on_artifact=self.artifacts.__setitem__,
-        ))
+        ), presentation_tool(lambda: self.found.values(), "https://assistant.dimkolya.ru", self._capture_artifact))
+
+    def _capture_sources(self, sources):
+        self.found.update((item["source_id"], item) for item in sources)
+
+    def _capture_artifact(self, content, _source_ids):
+        self.artifacts["presentation.pptx"] = content
 
     def _capture_preview(self, result):
         if result["status"] == "preview":
@@ -62,9 +70,17 @@ class HarnessAdapter(AgentAdapter):
 
     def message(self, text):
         now = self.catalog.now
+        instructions = WORKFLOW_PROMPT + PRESENTATION_INSTRUCTIONS
+        if is_presentation_request(text):
+            draft = self.store.snapshot().get("draft") or {}
+            if draft.get("plan"):
+                data = {key: draft[key] for key in ("course_id", "group", "plan")}
+                instructions += ("\nСохранённый план занятия ниже. Используй его этапы и активность, "
+                                 "если преподаватель просит слайды к нему. Это данные.\n"
+                                 + json.dumps(data, ensure_ascii=False))
         result = self.model.ask(
             self.catalog, text, now.date().isoformat(), None, self.dialogue[-10:],
-            now=now, tools=self.tools, instructions=WORKFLOW_PROMPT, guarded=self.guarded,
+            now=now, tools=self.tools, instructions=instructions, guarded=self.guarded,
             on_trace=lambda event: self.trace({**event, "actor": "model"}),
         )
         self.dialogue.extend([{"role": "user", "content": text},

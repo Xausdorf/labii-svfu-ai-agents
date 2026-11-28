@@ -47,13 +47,15 @@ class DryModel(LocalModel):
         save = "черновик" in question or "подготовь" in question or announcement
         publish = "опубликуй" in question or "предпросмотр" in question
         group = "ПИ-22" if "пи-22" in question else "ИС-21" if "ис-21" in question else None
+        if slides and followup:
+            group = group or "ИС-21"
         if submission and "read_submission" not in observations:
             return _call("read_submission")
         if "ближайшее занятие" in question:
             if "get_next_lesson" not in observations:
                 return _call("get_next_lesson", after=f"{day}T08:00:00+09:00")
             return _answer(self._schedule(observations["get_next_lesson"]))
-        if not followup and "get_schedule" not in observations:
+        if "get_schedule" not in observations:
             if "завтра" in question:
                 day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
             args = {"day": day}
@@ -72,7 +74,7 @@ class DryModel(LocalModel):
         if materials and not group and not followup:
             return _answer("Уточните, какую группу выбрать: ИС-21 или ПИ-22?")
         target = schedule[0] if schedule else {"course_id": "db", "group": "ИС-21"}
-        if materials and not followup and "search_course" not in observations:
+        if materials and "search_course" not in observations:
             return _call("search_course", course_id=target["course_id"],
                          query="рекурсия" if "рекурсия" in question else "JOIN")
         sources = observations.get("search_course", [])
