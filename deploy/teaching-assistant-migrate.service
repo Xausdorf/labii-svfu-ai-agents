@@ -1,0 +1,19 @@
+[Unit]
+Description=Migrate the Teaching Assistant release candidate
+After=docker.service
+
+[Service]
+Type=oneshot
+User=ta-migrate
+Group=ta-migrate
+WorkingDirectory=/srv/teaching-assistant/cd/candidate
+EnvironmentFile=/etc/teaching-assistant/owner.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/teaching-assistant/cd/candidate/.venv/bin/python -m teaching_assistant.db
+ExecStart=/srv/teaching-assistant/cd/candidate/.venv/bin/python -c "from pathlib import Path; from teaching_assistant.db import database_url, connect; db = connect(database_url()); db.execute(Path('deploy/grants.sql').read_text()); db.commit(); db.close()"
+TimeoutStartSec=120
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077

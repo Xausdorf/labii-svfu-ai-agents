@@ -28,35 +28,31 @@ curl -fsS https://assistant.dimkolya.ru/api/workspace
 
 `/healthz` проверяет HTTP-процесс, `/api/workspace` также читает каталог из базы. Полную цепочку до модели проверяет вопрос в чате с выбранным «Локальный GigaChat». На ПК должны работать LM Studio с моделью `gigachat-teacher` и задача Windows `Teaching Assistant Model Tunnel`. Задача стартует при входе пользователя и восстанавливает SSH-соединение после обрыва.
 
-## Обновление приложения
+## Выкладка через pull request
 
-1. Соберите фронтенд в `frontend` командами `pnpm install --frozen-lockfile` и `pnpm build`. Поместите `teaching_assistant/` вместе с собранным `static/dist/`, `demo/`, `requirements.txt` и `deploy/` в новый каталог `/srv/teaching-assistant/releases/<версия>`. Выпуски принадлежат root и доступны сервисному пользователю для чтения.
-2. Создайте копию базы командой `systemctl start teaching-assistant-backup.service`. Для изменений, несовместимых с работающей версией, запланируйте переключение с остановкой только `teaching-assistant.service`.
-3. Из каталога нового выпуска установите зависимости, примените миграции и права. Команды выполняются от root в отдельной оболочке.
+Откройте PR из рабочей ветки в `main`. В проверку `CI gate` входят тесты с настоящей PostgreSQL, тесты Vue, сборка интерфейса и поиск секретов в Git. Дождитесь успешного статуса и слейте PR через GitHub. Новый запуск CI на `main` собирает архив для конкретного коммита. Запуск `Deploy` проверяет связь коммита со слитым PR и актуальной версией `main`, скачивает артефакт этого запуска и проверяет публичный API после выкладки.
 
-```sh
-(
-    set -eu
-    set -a
-    . /etc/teaching-assistant/owner.env
-    set +a
-    /srv/teaching-assistant/venv/bin/pip install -r requirements.txt
-    /srv/teaching-assistant/venv/bin/python -m teaching_assistant.db
-    docker compose -f /srv/teaching-assistant/compose.yaml exec -T -u postgres db \
-        psql -v ON_ERROR_STOP=1 -d teaching_assistant < deploy/grants.sql
-)
-```
+VPS принимает архив по отдельному SSH-ключу. Получатель сверяет подпись GitHub OIDC, идентификатор репозитория, workflow, ветку, событие, SHA коммита и контрольную сумму архива. Выпуски выкладываются последовательно. У каждого выпуска своё Python-окружение.
 
-4. Из каталога подготовленного выпуска переключите ссылку и проверьте API.
+Перед переключением версии сервис делает резервную копию и выполняет миграции от `ta-migrate` с ролью БД `ta_owner`. При сбое проверки рабочего пространства он переключает приложение на предыдущий выпуск. Успешно применённые миграции сохраняются. Изменения схемы должны поддерживать предыдущую версию приложения. Для несовместимого изменения требуется отдельное окно обслуживания.
+
+### Установка получателя на существующий VPS
+
+Один раз скопируйте каталог `deploy/` и публичную часть отдельного ключа Ed25519 в закрытый каталог root на VPS. Проверьте содержимое файлов, из которых будут установлены системные службы, затем выполните:
 
 ```sh
-ln -s "$PWD" /srv/teaching-assistant/current.next
-mv -Tf /srv/teaching-assistant/current.next /srv/teaching-assistant/current
-systemctl restart teaching-assistant.service
-curl --retry 3 --retry-connrefused -fsS https://assistant.dimkolya.ru/api/workspace
+apt-get install python3-jwt python3-cryptography python3-venv sudo
+bash deploy/install-cd.sh /root/teaching-assistant-actions.pub
 ```
 
-Конфигурации Nginx применяются только к этому поддомену. После изменения конфигурации выполните `nginx -t && systemctl reload nginx`. Сертификат обновляет Certbot, хук `certbot-reload.sh` перечитывает Nginx при обновлении сертификата ассистента.
+В Settings → Secrets and variables → Actions задайте:
+
+- Secret `PRODUCTION_DEPLOY_KEY` — закрытую часть этого отдельного ключа.
+- Variable `PRODUCTION_KNOWN_HOSTS` — строку `136.234.124.199 ssh-ed25519 …` с ключом сервера, сверенным через доверенный административный доступ.
+
+У SSH-пользователя `ta-release` разрешена одна команда. Через sudo она может запустить резервное копирование, миграцию и перезапустить только сервис ассистента. Копирование, создание Python-окружения и обработка архива идут без root. Конфигурация Nginx, Docker, служба резервного копирования и OIDC-получатель устанавливаются отдельно администратором. При изменении файлов `deploy/` для этих компонентов проверьте изменения и примените их вручную. Изменения Python, фронтенда и миграций БД выкладываются автоматически.
+
+Чтобы повторить выкладку актуального слитого PR после временного сетевого сбоя, используйте **Re-run failed jobs** у его запуска `Deploy` во вкладке Actions. Если срок хранения артефакта (семь дней) истёк, повторите CI для соответствующего push в `main`.
 
 ## Резервные копии
 
