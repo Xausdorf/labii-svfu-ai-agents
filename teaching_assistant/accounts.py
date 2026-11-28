@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from .account_errors import AccountError
 from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
 from .db import connect
-from .memory import delete_memory, list_memories, save_memory
+from .memory import observe_memories
 
 
 SESSION_LIFETIME = 30 * 24 * 60 * 60
@@ -246,7 +246,7 @@ def _save_chat(db, owner, data):
 
 
 _OWNED_ACTIONS = {
-    "list_memories": list_memories, "save_memory": save_memory, "delete_memory": delete_memory,
+    "observe_memories": observe_memories,
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,
     "create_subject": _create_subject, "rename_subject": _rename_subject,
     "save_lesson": save_lesson, "delete_lesson": delete_lesson, "apply_calendar": apply_calendar_changes,

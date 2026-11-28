@@ -57,9 +57,9 @@ class PostgresCatalog(CourseCatalog):
         subject = memory_subject(subject_id)
         rows = self._read("""
             SELECT v.owner, m.id::text, m.note AS text, m.subject_id::text AS "subjectId"
-            FROM viewer v LEFT JOIN teacher_memories m ON m.owner=v.owner
+            FROM viewer v LEFT JOIN teacher_memories m ON m.owner=v.owner AND m.fact_key IS NOT NULL
                 AND (m.subject_id IS NULL OR m.subject_id=%s::uuid)
-            ORDER BY m.subject_id IS NULL, m.created_at DESC, m.id
+            ORDER BY m.subject_id IS NULL, m.observed_at DESC, m.fact_key
             LIMIT %s
         """, (subject, 2 * MAX_SCOPE_NOTES))
         if expected_owner is not None and (not rows or rows[0]["owner"] != expected_owner):

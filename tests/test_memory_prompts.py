@@ -40,7 +40,7 @@ class MemoryPromptTests(unittest.TestCase):
         messages, _ = complete.call_args.args
         self.assertEqual(messages[-3:-1], dialogue)
         self.assertIn("приоритет", messages[0]["content"])
-        self.assertIn("пока приложение не выполнило", messages[0]["content"])
+        self.assertIn("учитываются автоматически", messages[0]["content"])
         self.assertNotIn("Python", messages[0]["content"])
         self.assertEqual(messages[-1]["role"], "user")
         self.assertIn(json.dumps(NOTE["text"], ensure_ascii=False), messages[-1]["content"])

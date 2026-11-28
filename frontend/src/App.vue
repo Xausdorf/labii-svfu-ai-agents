@@ -357,7 +357,7 @@ onUnmounted(() => {
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
-        :subjects="subjects" :post="post" :action="accountAction" @back="navigate('chat')" />
+        :action="accountAction" @back="navigate('chat')" />
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
         :profile="profile" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"

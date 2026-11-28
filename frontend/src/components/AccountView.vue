@@ -1,10 +1,8 @@
 <script setup>
 import { ref, watch } from "vue";
-import TeacherMemory from "./TeacherMemory.vue";
 
 const props = defineProps({
   profile: { type: Object, required: true }, action: { type: Function, required: true },
-  subjects: { type: Array, required: true }, post: { type: Function, required: true },
   chatBusy: Boolean,
 });
 defineEmits(["back"]);
@@ -98,7 +96,6 @@ async function submit(command) {
         <p v-if="chatBusy" class="field-hint" role="status">Дождитесь ответа ассистента, чтобы изменить аккаунт.</p>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
         <p v-if="status" class="field-hint" role="status">{{ status }}</p>
-        <TeacherMemory :key="profile.id" :owner="profile.id" :subjects="subjects" :post="post" />
       </div>
     </div>
   </section>

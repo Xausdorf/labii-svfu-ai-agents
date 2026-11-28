@@ -1,24 +1,43 @@
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from teaching_assistant.accounts import AccountError, AccountStore, session_key
 from teaching_assistant.catalog_db import PostgresCatalog
 from teaching_assistant.db import migrate
-from teaching_assistant.memory import MAX_NOTE_LENGTH, MAX_OWNER_NOTES, MAX_SCOPE_NOTES, save_memory
+from teaching_assistant.memory import MAX_NOTE_LENGTH, observe_memories
 from tests.pg_fixture import isolated_database
 
 
+ORIGIN = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def fact(key, text, scope="profile"):
+    return {"key": key, "text": text, "scope": scope}
+
+
+def batch(*items, subject=None, minute=0):
+    return {"observations": list(items), "subjectId": subject, "observedAt": ORIGIN + timedelta(minutes=minute)}
+
+
 class MemoryInputTests(unittest.TestCase):
-    def test_invalid_notes_are_rejected_before_querying_storage(self):
+    def test_validate_whole_batch_before_storage(self):
         db = Mock()
-        for invalid in (None, 17, [], " ", "а" * (MAX_NOTE_LENGTH + 1), "а\0б", chr(0xDFFF)):
-            with self.subTest(invalid=repr(invalid)), self.assertRaises(AccountError):
-                save_memory(db, "owner", {"text": invalid})
+        valid = fact("language", "Примеры на Python")
+        bad_inputs = [batch(valid, fact("another", value)) for value in
+                      (None, 1, [], " ", "я" * (MAX_NOTE_LENGTH + 1), "а\0б", chr(0xDFFF))]
+        bad_inputs += [batch(fact("no spaces", "наблюдение")), batch(fact("key", "наблюдение", "other")),
+                       batch(fact("key", "наблюдение", "subject")), batch(*[valid] * 4),
+                       {**batch(valid), "observedAt": ORIGIN.replace(tzinfo=None)}]
+        for payload in bad_inputs:
+            with self.subTest(payload=repr(payload)), self.assertRaises(ValueError):
+                observe_memories(db, "owner", payload)
         with self.assertRaises(AccountError):
-            save_memory(db, "owner", {"text": "Моя заметка", "subjectId": "чужой предмет"})
+            observe_memories(db, "owner", batch(valid, subject="unknown"))
+        observe_memories(db, "owner", batch())
         db.execute.assert_not_called()
 
 
@@ -27,94 +46,94 @@ class MemoryStoreTests(unittest.TestCase):
         self.dsn = isolated_database(self)
         migrate(self.dsn)
         self.store = AccountStore(self.dsn)
-        guest, self.token = self.store.request("account")
-        self.owner = guest["profile"]["id"]
+        profile, self.token = self.store.request("account")
+        self.owner = profile["profile"]["id"]
         self.catalog = PostgresCatalog(self.dsn, self.token)
 
-    def request(self, action, **data):
-        return self.store.request(action, self.token, data, self.owner)[0]
+    def observe(self, *items, subject=None, minute=0):
+        self.store.request("observe_memories", self.token, batch(*items, subject=subject, minute=minute), self.owner)
 
     def subject(self, name):
-        return self.request("create_subject", id=str(uuid4()), name=name)["subject"]["id"]
+        subject = {"id": str(uuid4()), "name": name}
+        self.store.request("create_subject", self.token, subject, self.owner)
+        return subject["id"]
 
-    def test_scopes_recall_order_normalization_and_forgetting(self):
-        math = self.subject("Математика")
-        history = self.subject("История")
-        scoped = self.request("save_memory", text=" Сначала\n пример ", subjectId=math)["memory"]
-        latest = self.request("save_memory", text="Использовать обозначение x", subjectId=math)["memory"]
-        general = self.request("save_memory", text="Сначала пример")["memory"]
-        hidden = self.request("save_memory", text="Другой период", subjectId=history)["memory"]
-        self.assertEqual(scoped["text"], "Сначала пример")
-        self.assertEqual(self.request("save_memory", text="СНАЧАЛА  ПРИМЕР", subjectId=math)["memory"], scoped)
-        self.assertEqual(self.catalog.memory_context(math, self.owner), [latest, scoped, general])
-        self.assertEqual(self.catalog.memory_context(history, self.owner), [hidden, general])
-        self.assertEqual(self.catalog.memory_context(expected_owner=self.owner), [general])
-        self.assertCountEqual(self.request("list_memories")["memories"], [general, latest, scoped, hidden])
-        for _ in range(2):
-            self.assertEqual(self.request("delete_memory", id=scoped["id"]), {"deleted": True})
-        self.assertEqual(self.catalog.memory_context(math, self.owner), [latest, general])
+    def texts(self, subject=None):
+        return [item["text"] for item in self.catalog.memory_context(subject, self.owner)]
 
-    def test_session_ownership_and_cascades(self):
-        math = self.subject("Математика")
-        mine = self.request("save_memory", text="Моя заметка", subjectId=math)["memory"]
-        guest, second_token = self.store.request("account")
-        second_owner = guest["profile"]["id"]
-        second_catalog = PostgresCatalog(self.dsn, second_token)
-        other, _ = self.store.request("save_memory", second_token, {"text": "Чужая заметка"}, second_owner)
-        self.assertEqual(second_catalog.memory_context(math, second_owner), [other["memory"]])
-        self.assertEqual(self.catalog.memory_context(expected_owner=self.owner), [])
-        with self.assertRaises(AccountError) as foreign:
-            self.store.request("save_memory", second_token, {"subjectId": math, "text": "Заметка"}, second_owner)
-        self.assertEqual(foreign.exception.code, "subject_unavailable")
-        self.store.request("delete_memory", second_token, {"id": mine["id"]}, second_owner)
-        self.assertEqual(self.request("list_memories")["memories"], [mine])
-        for expected in (None, second_owner):
-            with self.assertRaises(AccountError) as changed:
-                self.store.request("list_memories", self.token, {}, expected)
-            self.assertEqual(changed.exception.code, "account_changed")
-        with self.assertRaises(AccountError) as changed:
-            self.catalog.memory_context(math, second_owner)
-        self.assertEqual(changed.exception.code, "account_changed")
+    def test_scopes_and_older_completion_cannot_replace_correction(self):
+        math, history = self.subject("Математика"), self.subject("История")
+        self.observe(fact("format", "Таблица"), fact("level", "Второй курс", "subject"), subject=math)
+        self.observe(fact("level", "Первый курс", "subject"), subject=history)
+        self.observe(fact("format", "Список"), fact("style", "Разобрать  пример"), minute=2)
+        self.observe(fact("format", "Таблица"), minute=1)
+        self.observe(fact("format", "Список"), minute=2)
+        self.assertEqual(self.texts(), ["Список", "Разобрать пример"])
+        self.assertEqual(self.texts(math), ["Второй курс", *self.texts()])
+        self.assertEqual(self.texts(history), ["Первый курс", *self.texts()])
         with self.store.connect() as db:
             db.execute("DELETE FROM subjects WHERE id=%s", (math,))
-            db.execute("UPDATE sessions SET expires=now() WHERE token_hash=%s", (session_key(second_token),))
-        self.assertEqual(self.request("list_memories")["memories"], [])
-        self.assertEqual(second_catalog.memory_context(), [])
-        with self.assertRaises(AccountError) as expired:
-            second_catalog.memory_context(expected_owner=second_owner)
-        self.assertEqual(expired.exception.code, "account_changed")
+        self.assertEqual(self.texts(math), self.texts())
 
-    def test_registration_keeps_notes_and_two_sessions_share_one_quota(self):
-        for number in range(MAX_SCOPE_NOTES - 1):
-            self.request("save_memory", text=f"Пункт {number}")
+    def test_expired_session_and_foreign_subject_cannot_write(self):
+        math = self.subject("Математика")
+        guest, other = self.store.request("account")
+        other_id = guest["profile"]["id"]
+        data = batch(fact("level", "Первый курс", "subject"), subject=math)
+        for token, owner, code in ((other, other_id, "subject_unavailable"), (self.token, None, "account_changed"),
+                                   (self.token, other_id, "account_changed")):
+            with self.assertRaises(AccountError) as error:
+                self.store.request("observe_memories", token, data, owner)
+            self.assertEqual(error.exception.code, code)
+        self.observe(fact("level", "Первый курс", "subject"), subject=math)
+        self.assertEqual(PostgresCatalog(self.dsn, other).memory_context(math, other_id), [])
+        with self.store.connect() as db:
+            db.execute("UPDATE sessions SET expires=now() WHERE token_hash=%s", (session_key(self.token),))
+        with self.assertRaises(AccountError):
+            self.store.request("observe_memories", self.token, data, self.owner)
+        with self.assertRaises(AccountError):
+            self.catalog.memory_context(math, self.owner)
+
+    def test_both_quotas_evict_oldest_and_stale_retries_stay_out(self):
+        math = self.subject("Математика")
+        with patch("teaching_assistant.memory.MAX_SCOPE_NOTES", 2), patch("teaching_assistant.memory.MAX_OWNER_NOTES", 3):
+            for n in (0, 2, 3, 0):
+                self.observe(fact(f"g{n}", f"Общее {n}"), minute=n)
+            self.assertEqual(self.texts(), ["Общее 3", "Общее 2"])
+            for n in (1, 4, 5, 1):
+                self.observe(fact(f"s{n}", f"Тема {n}", "subject"), subject=math, minute=n)
+            self.assertEqual(self.texts(math), ["Тема 5", "Тема 4", "Общее 3"])
+            self.observe(fact("g2", "Старая заметка"), minute=2)
+            self.assertEqual(self.texts(), ["Общее 3"])
+
+    def test_concurrent_sessions_converge_on_newest_observation(self):
+        self.observe(fact("format", "Список"))
         credentials = {"login": "teacher", "displayName": "Преподаватель", "password": "демонстрация"}
         _, first = self.store.request("register", self.token, credentials, self.owner)
         _, guest = self.store.request("account")
         _, second = self.store.request("login", guest, credentials)
-        self.assertEqual(self.catalog.memory_context(), [])
         barrier = Barrier(2)
 
-        def save(token):
+        def update(token, minute):
             barrier.wait(timeout=5)
-            return self.store.request("save_memory", token, {"text": "Правило"}, self.owner)[0]
+            self.store.request("observe_memories", token, batch(fact("format", str(minute)), minute=minute), self.owner)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            left, right = pool.map(save, (first, second))
-        self.assertEqual(left, right)
-        self.assertEqual(len(PostgresCatalog(self.dsn, first).memory_context(expected_owner=self.owner)), MAX_SCOPE_NOTES)
-        with self.assertRaises(AccountError) as full:
-            self.store.request("save_memory", second, {"text": "Ещё правило"}, self.owner)
-        self.assertEqual(full.exception.code, "memory_full")
+            list(pool.map(update, (first, second), (5, 2)))
+        context = PostgresCatalog(self.dsn, first).memory_context(expected_owner=self.owner)
+        self.assertEqual([item["text"] for item in context], ["5"])
+        self.assertEqual(self.catalog.memory_context(), [])
 
-    def test_total_quota_applies_across_subjects(self):
-        for scope in range(0, MAX_OWNER_NOTES, MAX_SCOPE_NOTES):
-            subject = self.subject(f"Предмет {scope}")
-            for offset in range(min(MAX_SCOPE_NOTES, MAX_OWNER_NOTES - scope)):
-                self.request("save_memory", text=f"Пункт {offset}", subjectId=subject)
-        with self.assertRaises(AccountError) as full:
-            self.request("save_memory", text="Ещё правило")
-        self.assertEqual(full.exception.code, "memory_full")
-        notes = self.request("list_memories")["memories"]
-        self.assertEqual(len(notes), MAX_OWNER_NOTES)
-        self.request("delete_memory", id=notes[0]["id"])
-        self.assertEqual(self.request("save_memory", text="Ещё правило")["memory"]["text"], "Ещё правило")
+    def test_preexisting_manual_notes_survive_without_consuming_memory_slots(self):
+        legacy_id = uuid4()
+        with self.store.connect() as db:
+            db.execute("""INSERT INTO teacher_memories (id, owner, subject_id, note, match_key)
+                          VALUES (%s, %s, NULL, 'Старая заметка', 'format')""", (legacy_id, self.owner))
+        self.assertEqual(self.texts(), [])
+        with patch("teaching_assistant.memory.MAX_OWNER_NOTES", 1):
+            self.observe(fact("format", "Структура занятия"))
+            self.observe(fact("language", "Python"), minute=1)
+        self.assertEqual(self.texts(), ["Python"])
+        with self.store.connect() as db:
+            original = db.execute("SELECT note, fact_key FROM teacher_memories WHERE id=%s", (legacy_id,)).fetchone()
+        self.assertEqual(original, {"note": "Старая заметка", "fact_key": None})

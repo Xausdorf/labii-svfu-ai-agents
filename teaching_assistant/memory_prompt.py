@@ -1,4 +1,4 @@
-"""Prepare explicitly saved teacher preferences for a model request."""
+"""Prepare relevant teaching preferences and course progress for a model request."""
 
 import json
 

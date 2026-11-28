@@ -107,8 +107,9 @@ class LocalModel:
             raise ValueError("message")
         return message
 
-    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024, require_tool: bool = False) -> dict:
-        connection = HTTPConnection(self.host, self.port, timeout=180)
+    def complete(self, messages: list[dict], tools: list[dict], *, max_tokens: int = 1024,
+                 require_tool: bool = False, timeout: int = 180) -> dict:
+        connection = HTTPConnection(self.host, self.port, timeout=timeout)
         try:
             status, content = self._request_completion(
                 connection, {"Content-Type": "application/json"}, messages, tools, max_tokens, require_tool=require_tool)
@@ -127,7 +128,7 @@ class LocalModel:
                 )
             return self._assistant_message(json.loads(content))
         except TimeoutError as error:
-            raise LocalModelError("LM Studio не ответила за 180 секунд.") from error
+            raise LocalModelError(f"LM Studio не ответила за {timeout} секунд.") from error
         except (HTTPException, OSError) as error:
             raise LocalModelError(
                 f"Не удалось связаться с LM Studio на {self.host}:{self.port}. "
@@ -204,7 +205,7 @@ class LocalModel:
             "Сохранение, перенос и отмена занятия требуют предпросмотра и явного подтверждения в интерфейсе. "
             "Не сообщай об изменении календаря в текстовом ответе. Если пользователь просит изменить его, "
             "предложи указать операцию, одно занятие, дату и время. "
-            "Не сообщай о сохранении, изменении или удалении заметки, пока приложение не выполнило это действие. "
+            "Предпочтения преподавателя учитываются автоматически. Не заявляй о записи или удалении данных. "
             "Для требований к сдаче сначала найди занятие, затем вызови search_course "
             "с course_id из расписания и коротким тематическим словом. "
             "Если подходят разные группы, спроси, какую группу выбрать; дождись ответа. "

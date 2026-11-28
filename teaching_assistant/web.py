@@ -2,10 +2,11 @@
 
 import argparse
 import json
+import logging
 import mimetypes
 import re
 from collections import OrderedDict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +27,7 @@ from .db import database_url
 from .demo import DEMO_DAY
 from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
-from .memory_chat import memory_reply
+from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
@@ -35,6 +36,7 @@ from .schedule_import import import_schedule
 
 STATIC = Path(__file__).with_name("static") / "dist"
 IMPORT_SLOTS = BoundedSemaphore(2)
+logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
@@ -70,6 +72,16 @@ def selected_day(value: str) -> date:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
+
+
+def observation_time(sent_at, received_at):
+    # The browser retains the original timestamp on retry. Older clients omit it.
+    if sent_at is None:
+        return received_at
+    latest = received_at + timedelta(minutes=2)
+    if type(sent_at) is int and 0 < sent_at <= int(latest.timestamp() * 1000):
+        return datetime.fromtimestamp(sent_at / 1000, timezone.utc)
+    return None
 
 
 def server_time(clock_mode: str) -> datetime:
@@ -249,18 +261,29 @@ class Handler(BaseHTTPRequestHandler):
             token = None
         return PostgresCatalog(database_url(), token)
 
-    def memory_owner(self):
-        owner = self.headers.get("X-Account-Id")
-        if not owner:
-            raise AccountError("Обновите страницу, чтобы загрузить память профиля.", 409, "account_changed")
-        return owner
-
     def read_memory(self, subject_id):
-        return self.catalog().memory_context(subject_id, expected_owner=self.memory_owner())
+        try:
+            return self.catalog().memory_context(subject_id, expected_owner=self.headers["X-Account-Id"])
+        except OSError:
+            logger.warning("Automatic memory lookup unavailable")
+            return ()
 
-    def save_memory(self, text, subject_id):
-        AccountStore(database_url()).request("save_memory", session_token(self.headers),
-                                             {"text": text, "subjectId": subject_id}, self.memory_owner())
+    def observe_turn(self, payload, model, received_at):
+        if payload.get("group"):
+            # A group choice resends the previous question to continue a tool lookup.
+            return
+        observed_at = observation_time(payload.get("sentAt"), received_at)
+        if observed_at is None:
+            return
+        subject_id = payload.get("subjectId")
+        observations = extract_memories(payload["question"], in_subject=subject_id is not None, model=model)
+        if observations:
+            data = {"observations": observations, "subjectId": subject_id, "observedAt": observed_at}
+            try:
+                AccountStore(database_url()).request("observe_memories", session_token(self.headers), data,
+                                                     self.headers["X-Account-Id"])
+            except (OSError, psycopg.Error):
+                logger.warning("Automatic memory write unavailable")
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -419,18 +442,16 @@ class Handler(BaseHTTPRequestHandler):
                 memories = load_memories(subject_id) if load_memories and payload.get("model") != "demo" else ()
                 self.json_reply(200, generate_presentation(payload, self.models, memories=memories))
                 return
-            reply = memory_reply(payload.get("question"), payload.get("subjectId"),
-                                 save=self.save_memory, read=self.read_memory)
-            if reply is not None:
-                self.json_reply(200, reply)
-                return
+            received_at = datetime.now(timezone.utc)
             model = self.models.select(payload["model"]) if "model" in payload else self.models.default
             catalog = self.catalog()
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
-            self.json_reply(200, ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
-                                     load_memories=load_memories,
-                                     save_presentation=lambda content, ids: self.presentations.save(
-                                         catalog.token_hash, content, ids)))
+            result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
+                         load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
+                             catalog.token_hash, content, ids))
+            if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):
+                self.observe_turn(payload, model, received_at)
+            self.json_reply(200, result)
         except AccountError as error:
             self.json_reply(error.status, {"error": str(error), "code": error.code})
         except PresentationFormatError as error:

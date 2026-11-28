@@ -20,7 +20,6 @@ ACTIONS = {
     "/api/subjects/create": "create_subject", "/api/subjects/rename": "rename_subject",
     "/api/calendar/save": "save_lesson", "/api/calendar/delete": "delete_lesson",
     "/api/calendar/apply": "apply_calendar",
-    "/api/memory/list": "list_memories", "/api/memory/save": "save_memory", "/api/memory/delete": "delete_memory",
 }
 
 

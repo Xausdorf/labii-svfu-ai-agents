@@ -83,6 +83,7 @@ test("после смены чата и предмета повтор сохра
   assert.equal(b.messages.at(-1).text, "Ответ для второго чата");
   assert.equal(JSON.parse(requests[0].body).model, "model-a");
   assert.equal(JSON.parse(requests[0].body).subjectId, "math");
+  assert.ok(Number.isSafeInteger(JSON.parse(requests[0].body).sentAt));
   assert.equal(requests[0].headers["X-Account-Id"], "teacher-a");
   assert.equal(JSON.parse(requests[1].body).subjectId, null);
   assert.equal(requests[1].headers["X-Account-Id"], "teacher-b");
@@ -91,7 +92,7 @@ test("после смены чата и предмета повтор сохра
   assert.deepEqual(JSON.parse(requests[1].body).history, []);
 
   second.unmount();
-  // A retry after reload and a move must not save the same note in a second subject.
+  // A retry after reload and a move still belongs to the original subject.
   a.messages = restoreMessages(JSON.parse(JSON.stringify(a.messages)));
   a.subjectId = "algebra";
   const reopened = mount(a, "teacher-a");
@@ -110,23 +111,23 @@ test("после смены чата и предмета повтор сохра
   returned.unmount();
 });
 
-test("отдельная реплика с группой после сохранения заметки не повторяет команду памяти", async t => {
+test("повтор старого запроса сохраняет его область при следующем переносе чата", async t => {
   const { mount, requests } = await chatFixture(t);
-  const question = "Запомни: использовать SQL";
+  const question = "Объясни JOIN на примере.";
   const chat = reactive({ id: "one", subjectId: "db", modelId: "local", draft: "", messages: [
     { role: "user", text: question }, { role: "service", text: "Нет связи", request: { question } },
   ] });
-  const panel = mount(chat, "teacher", [{ group: "ИС-21" }]);
+  const panel = mount(chat, "teacher");
   t.after(panel.unmount);
   const legacy = panel.retry();
   assert.equal(JSON.parse(requests[0].body).subjectId, "db");
-  requests[0].resolve({ answer: "Сохранил.", memoryHandled: true });
+  assert.ok(Number.isSafeInteger(JSON.parse(requests[0].body).sentAt));
+  requests[0].reject(new Error("Нет связи"));
   await legacy;
   chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
   chat.subjectId = "other";
-  const next = panel.ask("ИС-21");
-  assert.equal(JSON.parse(requests[1].body).question, "ИС-21");
-  assert.equal(JSON.parse(requests[1].body).subjectId, "other");
+  const next = panel.retry();
+  assert.deepEqual(JSON.parse(requests[1].body), JSON.parse(requests[0].body));
   requests[1].resolve({ answer: "Ответ." });
   await next;
 });

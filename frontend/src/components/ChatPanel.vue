@@ -90,7 +90,7 @@ async function ask(text, selectedGroup) {
       role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
     }));
 
-  const payload = { question, group: group || undefined, day, model, history, subjectId: chat.subjectId ?? null };
+  const payload = { question, group: group || undefined, day, model, history, subjectId: chat.subjectId ?? null, sentAt: Date.now() };
   chat.messages.push({ role: "user", text, pending: payload });
   if (!selectedGroup) chat.draft = "";
   scrollToReply();
@@ -101,8 +101,9 @@ function retry() {
   const chat = props.chat;
   const last = chat.messages.at(-1);
   if (chat.busy || last?.role !== "service" || typeof last.request?.question !== "string") return;
-  // A request saved before subject memory existed has no recorded scope.
+  // Preserve the context of a legacy request on all subsequent attempts.
   if (last.request.subjectId === undefined) last.request.subjectId = chat.subjectId ?? null;
+  if (last.request.sentAt === undefined) last.request.sentAt = Date.now();
   return send(chat, last.request, chat.messages.length - 1);
 }
 
@@ -116,8 +117,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     if (props.profile) headers["X-Account-Id"] = props.profile.id;
     const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(payload) });
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
-    const followUpQuestion = result.memoryHandled ? undefined : payload.question;
-    message = assistantMessage(result.answer, result.sources, result.choices, followUpQuestion, payload.day, result.presentation, result);
+    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result);
   } catch (error) {
     message = { role: "service", text: error?.message || "Не удалось получить ответ.", request: payload };
   }
