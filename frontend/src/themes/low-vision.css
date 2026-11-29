@@ -74,3 +74,7 @@
   .send-button:disabled { border-color: GrayText; }
   .composer:has(textarea:focus-visible)::before { outline-color: Highlight; }
 }
+@media (max-height: 25rem) {
+  :root[data-low-vision] .chat-panel.is-empty { padding-block-start: 0; }
+  :root[data-low-vision] .chat-welcome { padding-bottom: .35rem; }
+}

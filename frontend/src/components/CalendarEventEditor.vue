@@ -13,7 +13,8 @@ const props = defineProps({
 });
 const emit = defineEmits(["close", "saved"]);
 const dialog = ref(null), heading = ref(null), titleInput = ref(null), backButton = ref(null), deleteButton = ref(null);
-const busy = ref(false), stale = ref(false), confirmDelete = ref(false), error = ref("");
+const busy = ref(false), stale = ref(false), confirmDelete = ref(false), confirmDiscard = ref(false), error = ref("");
+const continueButton = ref(null);
 const minute = 60_000;
 const zone = "+09:00";
 
@@ -28,6 +29,8 @@ const draft = reactive({
   course: lesson?.course ?? "", group: lesson?.group ?? "", topic: lesson?.topic ?? "",
   kind: lesson?.kind ?? "", room: lesson?.room ?? "", start: initialStart, end: initialEnd,
 });
+const original = { ...draft };
+const dirty = computed(() => Object.keys(original).some(key => draft[key] !== original[key]));
 const subjects = computed(() => [...new Set(props.courses.map(c => c.name).filter(Boolean))].sort());
 const groupOptions = computed(() => [...new Set([...props.groups, ...props.courses.map(c => c.group)].filter(Boolean))].sort());
 const start = computed(() => lesson && draft.start === initialStart ? lesson.start : draft.start + zone);
@@ -45,6 +48,24 @@ function close() {
   dialog.value.close();
   emit("close");
 }
+async function requestClose() {
+  if (busy.value) return;
+  if (!dirty.value) return close();
+  confirmDelete.value = false;
+  confirmDiscard.value = true;
+  await nextTick();
+  continueButton.value?.focus();
+}
+async function resumeEdit() {
+  confirmDiscard.value = false;
+  await nextTick();
+  titleInput.value?.focus();
+}
+function cancel() {
+  if (confirmDiscard.value) return resumeEdit();
+  if (confirmDelete.value && !stale.value) return showRemoval(false);
+  return requestClose();
+}
 
 function moveStart(value) {
   const duration = asStamp(draft.end) - asStamp(draft.start);
@@ -61,7 +82,7 @@ async function showRemoval(show) {
 }
 
 async function submit() {
-  if (busy.value || stale.value || (!confirmDelete.value && !canSave.value)) return;
+  if (confirmDiscard.value || busy.value || stale.value || (!confirmDelete.value && !canSave.value)) return;
   error.value = "";
   busy.value = true;
   try {
@@ -95,15 +116,16 @@ async function submit() {
 
 <template>
   <dialog ref="dialog" class="event-editor" lang="ru" aria-labelledby="event-editor-heading"
-    @cancel.stop.prevent="confirmDelete && !stale ? showRemoval(false) : close()">
+    @cancel.stop.prevent="cancel">
     <form :aria-busy="busy" @submit.prevent="submit">
       <header>
-        <h2 id="event-editor-heading" ref="heading" tabindex="-1">{{ confirmDelete ? "Удалить занятие?" : lesson ? "Редактировать занятие" : "Новое занятие" }}</h2>
-        <button type="button" class="close" aria-label="Закрыть редактор" :disabled="busy" @click="close"><Icon name="close" /></button>
+        <h2 id="event-editor-heading" ref="heading" tabindex="-1">{{ confirmDiscard ? "Выйти без сохранения?" : confirmDelete ? "Удалить занятие?" : lesson ? "Редактировать занятие" : "Новое занятие" }}</h2>
+        <button v-if="!confirmDiscard" type="button" class="close" aria-label="Закрыть редактор" :disabled="busy" @click="requestClose"><Icon name="close" /></button>
       </header>
 
       <div class="editor-body">
-        <p v-if="confirmDelete" class="delete-question">«{{ lesson.course }}» исчезнет из вашего календаря.</p>
+        <p v-if="confirmDiscard" class="delete-question">Правки занятия будут потеряны.</p>
+        <p v-else-if="confirmDelete" class="delete-question">«{{ lesson.course }}» исчезнет из вашего календаря.</p>
         <fieldset v-else class="fields" :disabled="busy">
           <label class="wide">Предмет или событие
             <input ref="titleInput" v-model="draft.course" type="text" list="event-subjects" required maxlength="200" autocomplete="off">
@@ -134,12 +156,16 @@ async function submit() {
           </details>
         </fieldset>
 
-        <p v-if="!confirmDelete && lesson?.id?.startsWith('catalog:')" class="scope-note">Изменения увидите только вы.</p>
+        <p v-if="!confirmDelete && !confirmDiscard && lesson?.id?.startsWith('catalog:')" class="scope-note">Изменения увидите только вы.</p>
       </div>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <footer>
-        <template v-if="confirmDelete">
-          <button ref="backButton" type="button" :disabled="busy" @click="stale ? close() : showRemoval(false)">{{ stale ? "Закрыть" : "Назад" }}</button>
+        <template v-if="confirmDiscard">
+          <button type="button" @click="close">Сбросить правки</button>
+          <button ref="continueButton" type="button" class="primary" @click="resumeEdit">Продолжить правку</button>
+        </template>
+        <template v-else-if="confirmDelete">
+          <button ref="backButton" type="button" :disabled="busy" @click="stale ? requestClose() : showRemoval(false)">{{ stale ? "Закрыть" : "Назад" }}</button>
           <button type="submit" class="danger" :disabled="busy || stale">{{ busy ? "Удаляем…" : "Удалить занятие" }}</button>
         </template>
         <template v-else>

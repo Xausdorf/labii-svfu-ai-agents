@@ -10,12 +10,13 @@ const props = defineProps({
   now: { type: String, default: "" },
   lessons: { type: Array, default: () => [] },
   collapsed: Boolean,
+  loading: Boolean, error: String,
 });
-const emit = defineEmits(["open"]);
+const emit = defineEmits(["open", "retry"]);
 const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const windowMinutes = 6 * 60;
 const preview = computed(() => {
-  if (props.collapsed || !/^\d{4}-\d{2}-\d{2}$/.test(props.today)) return null;
+  if (props.loading || props.error || props.collapsed || !/^\d{4}-\d{2}-\d{2}$/.test(props.today)) return null;
   const date = new Date(props.today + "T00:00:00Z");
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== props.today) return null;
   const current = currentMinute(props.today, props.now);
@@ -67,11 +68,14 @@ function open(event) {
 </script>
 
 <template>
-  <button type="button" class="calendar-shortcut" :class="{ 'has-preview': preview }" data-open-calendar aria-label="Календарь" aria-haspopup="dialog"
+  <button type="button" class="calendar-shortcut" :class="{ 'has-preview': preview }" data-open-calendar
+    :aria-label="error ? 'Календарь: расписание недоступно' : loading ? 'Календарь: загружаем расписание' : 'Календарь'" aria-haspopup="dialog"
     :aria-description="description" :title="collapsed ? 'Календарь' : undefined" @click="open">
     <span class="calendar-heading" aria-hidden="true">
       <span class="calendar-icon"><Icon name="calendar" /></span>
       <span v-if="preview && preview.current !== null" class="header-clock" data-mini-clock title="По Якутску">Сейчас {{ clock(preview.current) }}</span>
+      <span v-else-if="!collapsed && (loading || error)" class="mini-state">{{ error ? "Расписание недоступно" : "Загружаем расписание…" }}</span>
+      <span v-else-if="collapsed && error" class="error-mark">!</span>
     </span>
     <span v-if="preview" class="calendar-week" data-mini-calendar aria-hidden="true">
       <span class="week-headings">
@@ -96,10 +100,16 @@ function open(event) {
       </span>
     </span>
   </button>
+  <button v-if="error && !collapsed" type="button" class="mini-retry" @click="emit('retry')">Повторить загрузку</button>
 </template>
 
 <style scoped>
-.calendar-shortcut { display: block; width: 100%; min-height: var(--icon-target); padding: 0; text-align: start; }
+.calendar-shortcut { position: relative; display: block; width: 100%; min-height: var(--icon-target); padding: 0; text-align: start; }
+.calendar-shortcut, .mini-retry { border: 0; border-radius: var(--control-radius); color: var(--ink); background: transparent; font: inherit; }
+.calendar-shortcut:hover, .mini-retry:hover { background: var(--control-hover); }
+.mini-state { color: var(--secondary); font-size: .9rem; }
+.mini-retry { display: block; padding: .3rem .5rem; margin-inline-start: var(--icon-target); color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: .16em; }
+.error-mark { position: absolute; inset: .05rem .15rem auto auto; font-weight: 700; color: var(--error); }
 .calendar-heading { display: flex; align-items: center; min-height: var(--icon-target); }
 .has-preview .calendar-heading { min-height: 1.8rem; }
 .calendar-icon { display: grid; place-items: center; width: var(--icon-target); }

@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import mimetypes
+import os
 import re
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -25,6 +26,7 @@ from .catalog_db import PostgresCatalog
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import database_url
 from .demo import DEMO_DAY
+from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
 from .memory_extraction import extract_memories
@@ -36,6 +38,7 @@ from .schedule_import import import_schedule
 
 STATIC = Path(__file__).with_name("static") / "dist"
 IMPORT_SLOTS = BoundedSemaphore(2)
+EXPORT_SLOTS = BoundedSemaphore(2)
 logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -102,6 +105,7 @@ def workspace(catalog: CourseCatalog, day: str | None = None, model: LocalModel 
         "clockMode": clock_mode,
         "mode": "local" if model else "demo",
         "model": model.identifier if model else None,
+        "supportEmail": os.environ.get("TEACHING_ASSISTANT_SUPPORT_EMAIL", "").strip(),
         "lessons": catalog.get_schedule(day=day),
         "courses": catalog.list_courses(),
         "materials": catalog.list_materials(),
@@ -407,7 +411,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         importing = path == "/api/calendar/import"
-        if not importing and path not in ("/api/ask", "/api/presentations/generate"):
+        exporting = path == "/api/presentations/export"
+        if not importing and not exporting and path not in ("/api/ask", "/api/presentations/generate"):
             self.json_reply(404, {"error": "Страница не найдена."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -415,7 +420,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= (1450000 if importing else 16384):
+            limit = {"/api/calendar/import": 1450000, "/api/presentations/export": 512 * 1024}.get(path, 16384)
+            if not 0 < size <= limit:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
             if importing:
@@ -436,6 +442,18 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается объект JSON.")
+            if exporting:
+                if not self.catalog().has_active_session():
+                    raise AccountError("Откройте презентацию в текущем профиле.", 401, "session_expired")
+                if not EXPORT_SLOTS.acquire(blocking=False):
+                    self.json_reply(429, {"error": "Сейчас скачивают другие презентации. Повторите чуть позже."})
+                    return
+                try:
+                    content = build_edited_presentation(payload)
+                finally:
+                    EXPORT_SLOTS.release()
+                self.reply(200, content, PPTX_MIME, attachment="presentation.pptx")
+                return
             load_memories = self.read_memory if self.headers.get("X-Account-Id") else None
             if path == "/api/presentations/generate":
                 subject_id = payload.pop("subjectId", None)

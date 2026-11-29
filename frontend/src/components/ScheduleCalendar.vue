@@ -4,6 +4,7 @@ import { clock, currentMinute, daysFrom, formatDay, shiftDay, weekStart } from "
 import { calendarLayout } from "../calendar-layout.js";
 import { groupColors, subjectHue } from "../calendar-colors.js";
 import CalendarEventEditor from "./CalendarEventEditor.vue";
+import CalendarProposalDialog from "./CalendarProposalDialog.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -12,11 +13,15 @@ const props = defineProps({
   courses: { type: Array, default: () => [] },
   hiddenGroups: { type: Array, default: () => [] }, loading: Boolean, error: String,
   saveLesson: Function, deleteLesson: Function,
+  profile: Object, model: String, request: Function, applyCalendar: Function,
 });
 const emit = defineEmits(["update:day", "update:hiddenGroups", "retry", "close"]);
 const viewport = ref(null), nowLine = ref(null), selected = shallowRef(null), editor = shallowRef(null);
 const createButton = ref(null);
 const groupsOpen = ref(false);
+const controls = ref(null), filterButton = ref(null);
+const importing = ref(false), importResult = ref("");
+const available = computed(() => !props.error && !props.loading);
 const days = computed(() => daysFrom(weekStart(props.day), 7));
 const visibleLessons = computed(() => props.lessons.filter(lesson => !props.hiddenGroups.includes(lesson.group || "")));
 const layout = computed(() => calendarLayout(days.value, props.loading || props.error ? [] : visibleLessons.value));
@@ -34,6 +39,8 @@ const empty = computed(() => layout.value.columns.every(column => !column.events
 const groups = computed(() => [...new Set([...props.courses.map(course => course.group).filter(group => typeof group === "string"),
   ...props.lessons.map(lesson => lesson.group || "")])].sort((a, b) => a.localeCompare(b, "ru", { numeric: true })));
 const groupHues = computed(() => groupColors(groups.value));
+const visibleGroupCount = computed(() => groups.value.filter(group => !props.hiddenGroups.includes(group)).length);
+const filtered = computed(() => visibleGroupCount.value < groups.value.length);
 const fullDate = { day: "numeric", month: "long", year: "numeric" };
 const period = computed(() => {
   const first = days.value[0], last = days.value.at(-1);
@@ -57,7 +64,22 @@ function slotStyle(event) {
   };
 }
 function move(direction) {
+  groupsOpen.value = false;
   emit("update:day", shiftDay(props.day, direction * 7));
+}
+function outsideControls(event) {
+  if (groupsOpen.value && !controls.value?.contains(event.target)) groupsOpen.value = false;
+}
+function closeGroups(event) {
+  if (!groupsOpen.value || !filterButton.value?.offsetWidth) return;
+  event.preventDefault();
+  event.stopPropagation();
+  groupsOpen.value = false;
+  filterButton.value.focus();
+}
+function imported(result) {
+  importing.value = false;
+  importResult.value = `Сохранено изменений: ${result.applied}.` + (result.skipped ? ` Уже учтено: ${result.skipped}.` : "");
 }
 function toggleGroup(group, visible) {
   const hidden = new Set(props.hiddenGroups);
@@ -66,7 +88,7 @@ function toggleGroup(group, visible) {
   emit("update:hiddenGroups", [...hidden]);
 }
 function createLesson(day, startMinute = 540) {
-  if (props.saveLesson) editor.value = { day, startMinute, id: "personal:" + crypto.randomUUID(), revision: 0 };
+  if (available.value && props.saveLesson) editor.value = { day, startMinute, id: "personal:" + crypto.randomUUID(), revision: 0 };
 }
 function createInColumn(event, day) {
   const rect = event.currentTarget.getBoundingClientRect();
@@ -124,7 +146,7 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
 </script>
 
 <template>
-  <div class="schedule-calendar">
+  <div class="schedule-calendar" @keydown.esc="closeGroups" @pointerdown="outsideControls" @focusin="outsideControls">
     <header class="calendar-heading">
       <h2 id="schedule-calendar-heading" aria-live="polite"><span class="sr-only">Расписание на неделю </span>{{ period }}</h2>
       <div class="date-nav" role="group" aria-label="Перейти к неделе">
@@ -134,12 +156,14 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
       </div>
       <button type="button" class="icon-button calendar-close" data-close-calendar aria-label="Закрыть календарь" @click="emit('close')"><Icon name="close" /></button>
     </header>
-    <aside class="calendar-sidebar" aria-label="Управление расписанием">
-      <button v-if="saveLesson" ref="createButton" type="button" class="create-lesson" data-create-lesson @click="createLesson(day)">
+    <aside ref="controls" class="calendar-sidebar" aria-label="Управление расписанием">
+      <button v-if="saveLesson" ref="createButton" type="button" class="create-lesson" data-create-lesson :disabled="!available" @click="createLesson(day)">
         <Icon name="plus" /> Создать занятие
       </button>
-      <button v-if="groups.length" type="button" class="group-toggle" aria-controls="schedule-groups" :aria-expanded="groupsOpen" @click="groupsOpen = !groupsOpen">
-        Группы <span class="chevron" aria-hidden="true" />
+      <button v-if="profile && request && applyCalendar" type="button" class="import-lesson" aria-haspopup="dialog" aria-label="Импорт расписания" title="Импорт расписания"
+        @click="groupsOpen = false; importResult = ''; importing = true"><Icon name="file" /><span>Импорт расписания</span></button>
+      <button v-if="groups.length" ref="filterButton" type="button" class="group-toggle" aria-controls="schedule-groups" :aria-expanded="groupsOpen" @click="groupsOpen = !groupsOpen">
+        Группы<span v-if="filtered" class="group-count">{{ visibleGroupCount }}/{{ groups.length }}</span><span class="chevron" aria-hidden="true" />
       </button>
       <fieldset v-if="groups.length" id="schedule-groups" class="group-list" :class="{ 'is-open': groupsOpen }">
         <legend>Группы</legend>
@@ -149,13 +173,20 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
             <span :title="item || 'Без группы'">{{ item || 'Без группы' }}</span>
           </label>
         </div>
+        <button v-if="filtered" class="reset-groups" type="button" @click="emit('update:hiddenGroups', [])">Показать все группы</button>
+        <button type="button" class="finish-groups" @click="groupsOpen = false; filterButton.focus()">Готово</button>
       </fieldset>
     </aside>
     <div v-if="error" class="calendar-note" role="alert">{{ error }} <button type="button" @click="emit('retry')">Повторить</button></div>
     <p v-else-if="loading" class="calendar-note" role="status">Загружаем расписание…</p>
-    <p v-else-if="empty && groups.length && groups.every(item => hiddenGroups.includes(item))" class="calendar-note" role="status">Выберите группу, чтобы увидеть занятия.</p>
+    <p v-else-if="empty && filtered" class="calendar-note" role="status">
+      {{ visibleGroupCount ? "Нет занятий для выбранных групп." : "Выберите группу, чтобы увидеть занятия." }}
+      <button type="button" @click="emit('update:hiddenGroups', [])">Показать все</button>
+    </p>
     <p v-else-if="empty" class="calendar-note" role="status">Занятий нет.</p>
     <p v-else-if="selected" id="calendar-lesson" class="calendar-note lesson-detail" role="status">{{ description(selected) }}</p>
+    <p v-else-if="importResult" class="calendar-note" role="status">{{ importResult }}</p>
+    <div class="week-frame">
     <div ref="viewport" class="calendar-viewport" tabindex="0" role="region" :aria-label="'Расписание, ' + period" :aria-busy="loading">
       <div class="calendar-grid" :style="{ '--hours': hourCount, '--now-position': marker === null ? undefined : position(marker) }">
         <div class="zone" aria-label="Время Якутска">Якутск</div>
@@ -170,15 +201,16 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
           <span v-if="marker !== null" class="now-time">{{ clock(marker) }}</span>
         </div>
         <div v-for="(column, index) in layout.columns" :key="column.day" class="day-track" :style="{ gridColumn: index + 2 }"
-          :class="{ 'today-track': column.day === today, weekend: index >= 5, editable: saveLesson }" role="group" :aria-label="formatDay(column.day, fullDate)"
+          :class="{ 'today-track': column.day === today, weekend: index >= 5, editable: available && saveLesson }" role="group" :aria-label="formatDay(column.day, fullDate)"
           @click.self="createInColumn($event, column.day)">
           <button v-for="event in column.events" :key="event.key" type="button" class="lesson" :style="slotStyle(event)"
             :aria-label="description(event.lesson)" :title="description(event.lesson)" :aria-haspopup="saveLesson && event.lesson.id ? 'dialog' : undefined"
             @click="openLesson(event.lesson, column.day)">
             <span class="lesson-text calendar-subject-color" :style="{ '--subject-hue': subjectHue(event.lesson) }">
+              <span class="compact-lesson calendar-group-color" :style="{ '--group-hue': groupHues.get(event.lesson.group || '') }" aria-hidden="true"><i></i><Icon name="more" /></span>
               <strong>{{ event.lesson.course }}</strong>
               <span class="lesson-time">{{ clock(event.from) }}–{{ clock(event.to) }}</span>
-              <span class="lesson-group">{{ event.lesson.group || 'Без группы' }}<template v-if="event.lesson.room"> · ауд. {{ event.lesson.room }}</template></span>
+              <span class="lesson-group calendar-group-color" :style="{ '--group-hue': groupHues.get(event.lesson.group || '') }"><i></i>{{ event.lesson.group || 'Без группы' }}<template v-if="event.lesson.room"> · ауд. {{ event.lesson.room }}</template></span>
             </span>
           </button>
         </div>
@@ -189,6 +221,9 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
         </div>
       </div>
     </div>
+    </div>
+    <CalendarProposalDialog v-if="importing" :profile="profile" :model="model" :request="request" :apply="applyCalendar"
+      @close="importing = false" @applied="imported" />
     <CalendarEventEditor v-if="editor" :lesson="editor.lesson" :day="editor.day" :start-minute="editor.startMinute"
       :courses="courses" :groups="groups" :save="save" :remove="editor.lesson && deleteLesson ? remove : undefined"
       @close="editor = null" @saved="finishEdit" />
@@ -237,8 +272,14 @@ button:hover { background: var(--control-hover); }
   font-size: 1rem; font-weight: 610; line-height: 1.15;
 }
 .create-lesson:hover { background: var(--control-hover); }
+.create-lesson:disabled { color: var(--disabled-ink); cursor: default; background: var(--disabled-fill); }
+.import-lesson { display: flex; align-items: center; justify-content: center; gap: .45rem; width: 100%; min-height: 2.75rem; margin-block-start: .25rem; font-size: .92rem; }
+.import-lesson .icon { width: 1rem; height: 1rem; }
 .create-lesson svg { flex: none; width: 1.1rem; height: 1.1rem; }
 .group-toggle { display: none; }
+.group-count { font-variant-numeric: tabular-nums; }
+.reset-groups, .finish-groups { min-height: 2.7rem; padding: .3rem .4rem; font-size: .9rem; text-decoration: underline; text-underline-offset: .16em; }
+.finish-groups { display: none; }
 .group-list { min-width: 0; margin: 0; padding: 0; border: 0; }
 .create-lesson ~ .group-list { margin-block-start: 1.65rem; }
 .group-list legend { padding: 0 .4rem; margin-bottom: .5rem; color: var(--secondary); font-size: .875rem; font-weight: 610; }
@@ -256,10 +297,9 @@ button:hover { background: var(--control-hover); }
   background: var(--calendar-paper); color: var(--secondary); overflow-wrap: anywhere; }
 .calendar-note button { min-height: 2.45rem; text-decoration: underline; }
 .lesson-detail { color: var(--ink); }
-.calendar-viewport {
-  grid-area: week; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
-  background: var(--calendar-paper);
-}
+.week-frame { grid-area: week; min-width: 0; min-height: 0; display: grid; padding: 0 .5rem .75rem 0; background: var(--calendar-paper); }
+.calendar-viewport { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--secondary) 72%, var(--calendar-paper)) var(--calendar-paper); }
 .calendar-viewport:focus-visible { outline-offset: -2px; }
 .calendar-grid {
   --axis: 4.25rem; --day-head: 3.55rem; --plot-inset: .7rem;
@@ -298,49 +338,73 @@ button:hover { background: var(--control-hover); }
 .weekend { background-color: var(--weekend); }
 .today-track { background-color: color-mix(in srgb, var(--accent) 3%, var(--calendar-paper)); }
 .day-track.editable { cursor: cell; }
-.now-track { grid-column: 2 / -1; position: relative; pointer-events: none; z-index: 2; }
+.now-track { grid-column: 2 / -1; position: relative; pointer-events: none; z-index: 1; }
 .now-track .calendar-now-line { top: var(--now-position); }
 
 .lesson, .lesson:hover { background: transparent; }
 .lesson {
-  position: absolute; min-width: 0; min-height: 2px; padding: 0; overflow: hidden;
+  position: absolute; z-index: 2; min-width: 0; min-height: 2px; padding: 0; overflow: hidden;
   container-type: size; border: 0; border-radius: .4rem; text-align: start;
 }
 .lesson-text {
   position: absolute; inset: 1px 3px; display: flex; flex-direction: column; align-items: flex-start;
-  gap: .14rem; padding: .35rem .42rem; overflow: hidden; border-radius: inherit; border-inline-start: 2px solid var(--subject-stroke);
+  gap: .14rem; padding: .3rem .38rem; overflow: hidden; border-radius: inherit; border: 1px solid var(--subject-stroke);
   background: var(--subject-fill); color: var(--subject-ink); line-height: 1.16;
 }
 .lesson:hover .lesson-text { box-shadow: inset 0 0 0 1px var(--subject-stroke); }
-.lesson:focus-visible { z-index: 1; outline-offset: -2px; }
+.lesson:focus-visible { z-index: 3; outline-offset: -2px; }
 .lesson-time, .lesson strong, .lesson-group { display: block; max-width: 100%; flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lesson strong { font-size: 1rem; font-weight: 630; }
 .lesson-time, .lesson-group { font-size: .86rem; }
 .lesson-time { font-variant-numeric: tabular-nums; }
 .lesson-group { color: color-mix(in srgb, var(--subject-ink) 83%, var(--subject-fill)); }
+.lesson-group i, .compact-lesson i {
+  display: inline-block; vertical-align: .03em; inline-size: .58em; block-size: .58em; margin-inline-end: .3em;
+  border: 1px solid currentColor; border-radius: 50%; background: var(--group-check);
+}
+.compact-lesson { display: none; }
 @container (min-height: 4.6rem) {
   .lesson strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 }
 @container (max-height: 3.75rem) { .lesson-group { display: none; } }
 @container (max-height: 2.6rem) { .lesson-time { display: none; } }
+@container (max-height: 1.75rem) or (max-width: 4rem) {
+  .lesson-text { padding: 0; align-items: center; justify-content: center; }
+  .lesson-text > :is(strong, .lesson-time, .lesson-group) { display: none; }
+  .compact-lesson { display: flex; align-items: center; justify-content: center; max-height: 100%; }
+  .compact-lesson .icon { width: .92rem; height: .92rem; max-height: 100%; }
+  .compact-lesson i { width: .4rem; height: .4rem; margin-inline-end: .12rem; }
+}
 
 @media (max-width: 54rem) {
   .schedule-calendar { grid-template: "heading" auto "sidebar" auto "note" auto "week" minmax(0, 1fr) / minmax(0, 1fr); }
   .calendar-sidebar {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .4rem .65rem;
-    max-height: 45dvh; padding: .55rem .9rem; border: 0; border-bottom: 1px solid var(--glass-divider); background: transparent;
+    position: relative; z-index: 6; display: flex; align-items: center; flex-wrap: wrap; gap: .3rem;
+    padding: .4rem .75rem; overflow: visible; border: 0; border-bottom: 1px solid var(--glass-divider); background: transparent;
   }
-  .create-lesson { width: auto; justify-self: start; padding-inline: .85rem; }
-  .group-toggle { grid-column: 2; display: inline-flex; align-items: center; justify-content: center; gap: .6rem; }
+  .create-lesson { width: auto; padding-inline: .65rem; }
+  .import-lesson { margin: 0; width: 2.75rem; }
+  .import-lesson span { display: none; }
+  .group-toggle { margin-inline-start: auto; display: inline-flex; align-items: center; justify-content: center; gap: .35rem; padding-inline: .6rem; }
   .group-toggle .chevron { width: .45rem; height: .45rem; transform: translateY(-.1rem) rotate(135deg); }
   .group-toggle[aria-expanded="true"] .chevron { transform: translateY(.1rem) rotate(-45deg); }
-  .group-list { grid-column: 1 / -1; display: none; }
-  .group-list.is-open { display: block; }
-  .create-lesson ~ .group-list { margin-block-start: .1rem; }
+  .group-list { position: absolute; inset: 100% .75rem auto auto; z-index: 1; display: none; width: min(18rem, calc(100% - 1.5rem));
+    max-height: min(18rem, 58dvh); padding: .4rem; overflow: auto; overscroll-behavior: contain;
+    background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--control-radius); box-shadow: var(--glass-shadow); }
+  .group-list.is-open, .finish-groups { display: block; }
+  .finish-groups { margin-inline-start: auto; }
+  .create-lesson ~ .group-list { margin-block-start: 0; }
   .group-list legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .group-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); max-height: min(13rem, 26dvh); overflow-y: auto; padding: .18rem; }
+  .group-options { padding: .12rem; }
   .group-option { min-height: 2.7rem; }
   .calendar-grid { --axis: 3.9rem; }
+}
+@media (max-width: 42rem) { .week-frame { padding: 0; } }
+@media (max-height: 26rem) and (max-width: 54rem) {
+  .calendar-heading { padding-block: .2rem; }
+  .calendar-sidebar { padding-block: .16rem; }
+  .calendar-grid { --day-head: 2.35rem; --plot-inset: .4rem; }
+  .group-list { max-height: calc(100dvh - 9rem); }
 }
 @media (max-width: 36rem) {
   .calendar-heading { grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .55rem; padding: .55rem .9rem .4rem; }
@@ -356,6 +420,7 @@ button:hover { background: var(--control-hover); }
 :global(:root[data-low-vision] .schedule-calendar .lesson-text) { border: 1px solid var(--ink); }
 :global(:root[data-low-vision] .schedule-calendar .lesson-group) { color: var(--ink); }
 @media (forced-colors: active) {
+  .calendar-viewport { scrollbar-width: auto; scrollbar-color: auto; }
   .day-track { border-color: GrayText; background-image: linear-gradient(to bottom, GrayText 1px, transparent 1px); }
   .lesson-text, .create-lesson, .today-button, .group-toggle { border: 1px solid ButtonText; }
   .day-heading[aria-current="date"] .day-number { outline: 2px solid Highlight; }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import ChatSidebar from "./components/ChatSidebar.vue";
 import AppearanceControls from "./components/AppearanceControls.vue";
@@ -33,12 +33,18 @@ const sidebarPreference = "teaching-assistant.sidebar.v1";
 const sessionEvent = "teaching-assistant.session-event";
 let sessionVersion = 0;
 let modelsRequest;
+let routeReady = false;
+let routePosition = window.history.state?.assistantPosition ?? 0;
+let returningToDialog = false;
 try { desktopOpen.value = localStorage.getItem(sidebarPreference) !== "closed"; } catch { /* Use the default. */ }
 
 async function request(url, options) {
   let response;
   try { response = await fetch(url, options); }
-  catch { throw new Error("Нет связи с сервером. Проверьте соединение и повторите запрос."); }
+  catch (error) {
+    if (options?.signal?.aborted) throw error;
+    throw new Error("Нет связи с сервером. Проверьте соединение и повторите запрос.");
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     const error = new Error(data?.error || "Сервер не смог выполнить запрос.");
@@ -70,8 +76,10 @@ const { active, recent, subjects, profile, error: saveError } = history;
 const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
 const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
-const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, result: calendarResult } = calendar;
+const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
+const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
+const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
 const answering = computed(() => history.chats.value.some(chat => chat.busy));
 const availableModels = computed(() => {
   const choices = directory.value.models;
@@ -89,8 +97,9 @@ function refreshModels() {
   return modelsRequest;
 }
 
-async function start(snapshot) {
+async function start(snapshot, useAddress = true) {
   const version = ++sessionVersion;
+  routeReady = false;
   loadError.value = "";
   workspace.value = null;
   calendarOpen.value = false;
@@ -104,13 +113,18 @@ async function start(snapshot) {
       if (version === sessionVersion) workspace.value = settings;
     });
     await Promise.all([settingsReady, history.open(account)]);
+    if (version === sessionVersion) {
+      routeReady = true;
+      if (useAddress) restoreRoute();
+      else writeRoute("replaceState");
+    }
   } catch (error) {
     if (version === sessionVersion) loadError.value = error.message;
   }
 }
 
 function chooseModel(id) {
-  if (!active.value || !directory.value.models.some(model => model.id === id)) return;
+  if (!active.value || active.value.busy || !directory.value.models.some(model => model.id === id)) return;
   active.value.modelId = id;
   history.changed(active.value);
 }
@@ -128,7 +142,7 @@ async function accountAction(command, data) {
       try { localStorage.setItem(sessionEvent, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
       dropError.value = "";
       history.clear();
-      await start(result);
+      await start(result, false);
     }
   } finally { changingAccount.value = false; }
 }
@@ -141,7 +155,7 @@ function onStorage(event) {
   dropError.value = "";
   history.clear();
   screen.value = "chat";
-  start();
+  start(undefined, false);
 }
 
 function setDesktopOpen(open) {
@@ -202,16 +216,69 @@ async function closeCalendar() {
   else document.querySelector("#chat-sidebar")?.querySelector("[data-open-calendar]")?.focus({ preventScroll: true });
 }
 
-async function navigate(target, id) {
-  if (changingAccount.value || !profile.value) return;
-  if (target === "new") history.newChat(id || null);
-  else if (target === "chat" && id) history.select(id);
-  screen.value = target === "account" ? "account" : "chat";
+function writeRoute(method) {
+  if (!routeReady || !active.value) return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("chat", active.value.id);
+  if (screen.value === "account") url.searchParams.set("view", "account");
+  else url.searchParams.delete("view");
+  if (url.href === window.location.href && window.history.state?.assistantPosition === routePosition) return;
+  if (method === "pushState") routePosition++;
+  window.history[method]({ ...window.history.state, assistantPosition: routePosition }, "", url);
+}
+
+function restoreRoute() {
+  if (!routeReady || !profile.value) return;
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get("chat");
+  if (id && history.chats.value.some(chat => chat.id === id)) history.select(id);
+  screen.value = params.get("view") === "account" ? "account" : "chat";
+  writeRoute("replaceState");
+}
+
+async function focusView() {
   if (drawer.value?.open) closeDrawer();
   await nextTick();
   const heading = document.querySelector(screen.value === "account" ? "#account-heading" : ".chat-panel h1");
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
+
+function onPopState(event) {
+  if (returningToDialog) { returningToDialog = false; return; }
+  const position = event.state?.assistantPosition;
+  const dialog = document.activeElement?.closest?.("dialog[open]");
+  if (dialog?.open) {
+    // Give the top dialog its usual Escape/unsaved-changes behavior before changing chats.
+    if (Number.isInteger(position) && position !== routePosition) {
+      returningToDialog = true;
+      window.history.go(routePosition - position);
+    } else writeRoute("pushState");
+    if (typeof dialog.requestClose === "function") dialog.requestClose();
+    else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+    return;
+  }
+  if (Number.isInteger(position)) routePosition = position;
+  restoreRoute();
+  focusView();
+}
+
+function navigate(target, id) {
+  if (changingAccount.value || !profile.value) return;
+  if (target === "new") history.newChat(id || null);
+  else if (target === "chat" && id) history.select(id);
+  screen.value = target === "account" ? "account" : "chat";
+  writeRoute("pushState");
+  return focusView();
+}
+
+// Deletion or a server-side revision conflict can select another chat without a navigation click.
+watch(() => active.value?.id, () => writeRoute("replaceState"));
+watch([screen, chatTitle], () => {
+  const name = screen.value === "account" ? "Личный кабинет" : chatTitle.value || "Новый чат";
+  document.title = name + " · Ассистент преподавателя";
+}, { immediate: true });
+
+function focusComposer() { document.getElementById("chat-question")?.focus(); }
 
 function openHistoryAction(kind, id) {
   if (!profile.value || changingAccount.value || historyAction.value) return;
@@ -252,6 +319,7 @@ async function dropChat(id, subjectId) {
 
 const sidebarActions = {
   "open-calendar": openCalendar,
+  "retry-calendar": () => calendar.retryPreview(),
   "create-subject": () => openHistoryAction("create"),
   "rename-subject": id => openHistoryAction("rename-subject", id),
   "rename-chat": id => openHistoryAction("rename-chat", id),
@@ -313,21 +381,25 @@ onMounted(() => {
   compact.addEventListener("change", onResize);
   window.addEventListener("storage", onStorage);
   window.addEventListener("focus", onWindowFocus);
+  window.addEventListener("popstate", onPopState);
   start();
 });
 onUnmounted(() => {
   compact.removeEventListener("change", onResize);
   window.removeEventListener("storage", onStorage);
   window.removeEventListener("focus", onWindowFocus);
+  window.removeEventListener("popstate", onPopState);
 });
 </script>
 
 <template>
   <div class="app-shell" :class="{ 'has-sidebar': !narrow && profile, 'has-rail': !desktopOpen }">
+    <a v-if="screen === 'chat' && workspace && active" class="skip-composer" href="#chat-question" @click.prevent="focusComposer">К сообщению</a>
     <div v-if="!narrow && profile" id="chat-sidebar" class="sidebar-column">
       <ChatSidebar :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
+        :calendar-loading="previewState.loading" :calendar-error="previewState.error"
         :is-account="screen === 'account'" :collapsed="!desktopOpen"
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
@@ -338,6 +410,7 @@ onUnmounted(() => {
       <ChatSidebar mobile :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
+        :calendar-loading="previewState.loading" :calendar-error="previewState.error"
         :is-account="screen === 'account'"
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
@@ -349,7 +422,10 @@ onUnmounted(() => {
           aria-haspopup="dialog" :aria-expanded="drawerOpen" aria-label="Открыть историю чатов и личный кабинет" title="История чатов и личный кабинет" @click="openSidebar">
           <Icon name="panel" />
         </button>
-        <div v-if="screen === 'chat' && activeSubject" class="current-subject" :title="activeSubject.name">
+        <div v-if="headerChat" class="current-subject current-chat" :title="chatTitle">
+          <span>{{ chatTitle }}</span>
+        </div>
+        <div v-else-if="screen === 'chat' && activeSubject" class="current-subject" :title="activeSubject.name">
           <Icon name="folder" /><span><span class="sr-only">Предмет — </span>{{ activeSubject.name }}</span>
         </div>
         <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"><AppearanceControls /></div>
@@ -357,13 +433,13 @@ onUnmounted(() => {
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
-        :action="accountAction" @back="navigate('chat')" />
+        :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
         :profile="profile" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
         :courses="workspace.courses" :request="request" @select-model="chooseModel">
-        <template #presentations>
-          <PresentationLibrary v-if="profile" :key="profile.id" :owner="profile.id" :models="availableModels"
+        <template #presentations="{ compact: compactLibrary }">
+          <PresentationLibrary v-if="profile" :key="profile.id" :owner="profile.id" :models="availableModels" :compact="compactLibrary"
             :model-id="active.modelId || directory.defaultId" :generate="generatePresentation" />
         </template>
       </ChatPanel>
@@ -376,6 +452,7 @@ onUnmounted(() => {
         :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
         :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"
         :save-lesson="saveCalendarLesson" :delete-lesson="deleteCalendarLesson"
+        :profile="profile" :model="active?.modelId" :request="request" :apply-calendar="applyCalendarChanges"
         @retry="calendar.retry" @close="closeCalendar" />
     </dialog>
     <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="subjects" :submit="submitHistoryAction"
@@ -388,6 +465,11 @@ onUnmounted(() => {
 .app-shell.has-sidebar { grid-template-columns: 17rem minmax(0, 1fr); }
 .app-shell.has-sidebar.has-rail { grid-template-columns: 4.75rem minmax(0, 1fr); }
 .app-shell > .workspace { min-width: 0; }
+.skip-composer {
+  position: fixed; inset: .75rem auto auto .75rem; z-index: 5; transform: translateY(calc(-100% - 1rem));
+  border-radius: var(--control-radius); padding: .55rem 1rem; background: var(--surface); color: var(--ink);
+}
+.skip-composer:focus { transform: none; }
 .workspace-bar {
   display: flex; align-items: center; gap: .65rem; flex: none;
   padding: var(--frame-gap) max(var(--frame-gap), env(safe-area-inset-right)) .25rem max(var(--frame-gap), env(safe-area-inset-left));
@@ -398,6 +480,7 @@ onUnmounted(() => {
 }
 .current-subject { display: flex; align-items: center; gap: .5rem; min-width: 0; color: var(--secondary); }
 .current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.current-chat { color: var(--ink); font-weight: 600; }
 .current-subject .icon { width: 1rem; height: 1rem; }
 .workspace-loading { margin: auto; color: var(--secondary); }
 .calendar-dialog {

@@ -56,6 +56,27 @@ class AccountTests(unittest.TestCase):
             row = db.execute("SELECT password_hash FROM profiles WHERE id=%s", (self.owner,)).fetchone()
             self.assertTrue(row["password_hash"].startswith("$argon2id$"))
 
+    def test_operator_reset_revokes_all_member_sessions_and_preserves_chats(self):
+        self.store.request("save", self.token, self.chat, self.owner)
+        _, first = self.store.request("register", self.token, self.credentials, self.owner)
+        _, guest = self.store.request("account")
+        _, second = self.store.request("login", guest, self.credentials)
+        _, unrelated = self.store.request("account")
+        with self.assertRaises(AccountError):
+            self.store.reset_password("teacher", "short")
+        with self.store.connect() as other, patch("teaching_assistant.accounts.sleep", side_effect=lambda _: other.commit()) as wait:
+            other.execute("SELECT token_hash FROM sessions WHERE token_hash=%s FOR UPDATE", (session_key(second),))
+            self.store.reset_password(" Teacher ", "новая фраза доступа")
+            wait.assert_called_once()
+        for token in [first, second]:
+            with self.assertRaises(AccountError):
+                self.store.request("profile", token, {"displayName": "Тест"}, self.owner)
+        with self.assertRaises(AccountError):
+            self.store.request("login", unrelated, self.credentials)
+        result, _ = self.store.request("login", unrelated, {**self.credentials, "password": "новая фраза доступа"})
+        self.assertEqual(result["profile"]["id"], self.owner)
+        self.assertEqual(result["chats"][0]["id"], self.chat["id"])
+
     def test_login_preserves_separate_guest_history_on_this_browser(self):
         account, _ = self.store.request("register", self.token, self.credentials)
         guest, token = self.store.request("account")

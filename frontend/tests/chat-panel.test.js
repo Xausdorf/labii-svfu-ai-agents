@@ -19,12 +19,13 @@ test("восстановленный ответ показывает форму�
   const html = await renderToString(h(ChatPanel, {
     chat: { id: "sample", modelId: "demo", messages, draft: "" }, request() {}, persist() {}, models: [],
   }));
-  assert.match(html, /<h3>Среднее значение<\/h3>/);
+  assert.match(html, /<h2>Среднее значение<\/h2>/);
   assert.equal((html.match(/<math\b/g) || []).length, 3);
   assert.match(html, /<mfrac>/);
   assert.match(html, /<th scope="col"[^>]*>Среднее<\/th>/);
   assert.match(html, /<pre data-language="python"><code>label = &#39;\$n\$&#39;<\/code>/);
   assert.ok(html.includes("Практикум") && html.includes("Скопировать ответ"));
+  assert.ok(html.includes('href="/api/materials?source=sample"'));
 });
 
 test("восстановление оставляет источники, уточнения и параметры прерванной отправки", () => {
@@ -39,6 +40,20 @@ test("восстановление оставляет источники, уто
   assert.deepEqual(result[2].request, request);
   assert.deepEqual(restoreMessages(result), result);
   assert.deepEqual(restoreMessages(null), []);
+});
+
+test("композер сохраняет длинную вставку и считает символы так же, как сервер", async t => {
+  const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
+  t.after(() => vite.close());
+  const { default: Composer } = await vite.ssrLoadModule("/src/components/Composer.vue");
+  const draft = "📐".repeat(2000);
+  const exact = await renderToString(h(Composer, { draft }));
+  assert.doesNotMatch(exact, /maxlength|aria-invalid="true"|aria-label="Отправить сообщение" disabled/);
+  assert.match(exact, /2000 из 2000 символов/);
+  const exceeded = await renderToString(h(Composer, { draft: draft + "я" }));
+  assert.ok(exceeded.includes(draft + "я") && exceeded.includes('aria-invalid="true"'));
+  assert.match(exceeded, /aria-label="Отправить сообщение" disabled/);
+  assert.match(exceeded, /2001 из 2000 символов/);
 });
 
 async function chatFixture(t) {
@@ -59,7 +74,7 @@ async function chatFixture(t) {
     });
     app.provide(ssrContextKey, { modules: new Set() });
     const actions = app.mount({}).$.setupState;
-    return { ask: actions.ask, retry: actions.retry, unmount: () => app.unmount() };
+    return { ask: actions.ask, retry: actions.retry, stop: actions.stop, unmount: () => app.unmount() };
   }
   return { mount, requests, writes };
 }
@@ -130,4 +145,31 @@ test("повтор старого запроса сохраняет его об�
   assert.deepEqual(JSON.parse(requests[1].body), JSON.parse(requests[0].body));
   requests[1].resolve({ answer: "Ответ." });
   await next;
+});
+
+test("остановка после возврата в чат восстанавливает вопрос и отбрасывает запоздалый ответ", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const chat = reactive({ id: "one", draft: "Задание", modelId: "local", messages: [], busy: false });
+  const first = mount(chat, "teacher");
+  const pending = first.ask(chat.draft);
+  first.unmount();
+  const reopened = mount(chat, "teacher");
+  t.after(reopened.unmount);
+  reopened.stop();
+  assert.ok(requests[0].signal.aborted);
+  assert.equal(chat.busy, false);
+  assert.equal(chat.draft, "Задание");
+  chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+  assert.equal(chat.messages.at(-1).stopped, true);
+  const retry = reopened.ask(chat.draft);
+  assert.equal(chat.draft, "");
+  requests[0].resolve({ answer: "Запоздалый ответ" });
+  await pending;
+  assert.ok(chat.busy);
+  chat.draft = "Следующий вопрос";
+  reopened.stop();
+  requests[1].reject(new Error("AbortError"));
+  await retry;
+  assert.equal(chat.draft, "Следующий вопрос");
+  assert.deepEqual(chat.messages.map(m => m.text), ["Задание", "Ответ остановлен."]);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deletePresentation, generatedPresentation, presentationPrefix, PresentationConflict, readPresentations, writePresentation } from "../src/presentation-drafts.js";
+import { deletePresentation, editedPresentation, generatedPresentation, presentationPrefix, PresentationConflict, readPresentations, writePresentation } from "../src/presentation-drafts.js";
 
 const lesson = {
   title: "Графы",
@@ -22,6 +22,20 @@ function memoryStorage() {
   return { get length() { return values.size; }, key: i => [...values.keys()][i],
     getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
+
+test("снимок учитывает текущий текст и отбрасывает только полностью пустые слайды", () => {
+  const deck = generatedPresentation(lesson, 0);
+  const changed = { ...deck.slides[0], title: "Маршруты", body: "Правка\nВторая строка" };
+  const bodyOnly = { ...deck.slides[1], title: "" };
+  const blank = { id: "draft", title: " ", body: "\n" };
+  const result = editedPresentation(deck, [blank, changed, bodyOnly, blank]);
+  assert.equal(result.title, changed.title);
+  assert.deepEqual(result.slides, [changed, bodyOnly]);
+  assert.notEqual(result.slides[0], changed);
+  assert.equal(deck.title, lesson.title);
+  assert.equal(editedPresentation(deck, [bodyOnly]).title, "Презентация");
+  assert.throws(() => editedPresentation(deck, [blank]), /хотя бы на один слайд/);
+});
 
 test("локальные черновики открываются только в своём профиле и сохраняются независимо", async () => {
   const storage = memoryStorage();

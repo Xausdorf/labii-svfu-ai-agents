@@ -86,6 +86,9 @@ function choose(index, checked) {
   if (checked) selected.value.add(index);
   else selected.value.delete(index);
 }
+function toggleAll() {
+  selected.value = selected.value.size === changes.value.length ? new Set() : new Set(changes.value.map((_, i) => i));
+}
 async function commit() {
   if (pending.value || !chosen.value.length || stale.value) return;
   pending.value = "apply";
@@ -135,6 +138,10 @@ function details(lesson) {
         </template>
         <template v-else>
           <p class="subheading">{{ file ? teacher + " · " : "" }}Время по Якутску</p>
+          <div v-if="changes.length > 1" class="batch-selection">
+            <span role="status">Выбрано {{ selected.size }} из {{ changes.length }}</span>
+            <button type="button" :disabled="!!pending || stale" @click="toggleAll">{{ selected.size === changes.length ? "Снять все" : "Выбрать все" }}</button>
+          </div>
           <ul class="change-list" aria-label="Предлагаемые изменения">
             <li v-for="(change, index) in changes" :key="index">
               <label class="change">
@@ -168,7 +175,7 @@ function details(lesson) {
         <button v-if="review && file" type="button" :disabled="!!pending" @click="back">Назад</button>
         <button v-else type="button" :disabled="pending === 'apply'" @click="close">Отмена</button>
         <button v-if="review" type="submit" class="primary" :disabled="!!pending || !chosen.length || stale">
-          {{ pending === "apply" ? "Сохраняем…" : verbs[commonAction] || "Применить" }}<span v-if="changes.length > 1 && !pending"> ({{ chosen.length }})</span>
+          {{ pending === "apply" ? "Сохраняем…" : verbs[commonAction] || "Применить" }}
         </button>
         <button v-else type="submit" class="primary" :disabled="!!pending || !file || !teacher.trim()">
           {{ pending === "preview" ? "Читаем расписание…" : "Показать занятия" }}
@@ -204,6 +211,8 @@ small, .muted, .subheading, details { color: var(--secondary); font-size: .94rem
 .teacher-label { display: grid; gap: .35rem; font-weight: 580; }
 .teacher-label input { width: 100%; min-width: 0; border: 1px solid var(--control-border); color: var(--ink); background: var(--control-surface); font-weight: 400; }
 .change-list { list-style: none; padding: 0; }
+.batch-selection { display: flex; align-items: center; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
+.batch-selection button { text-decoration: underline; text-underline-offset: .16em; }
 .change-list li { padding: .8rem 0; border-top: 1px solid var(--glass-divider); }
 .change-list li:last-child { padding-bottom: 0; }
 .change { display: flex; gap: .7rem; align-items: start; }

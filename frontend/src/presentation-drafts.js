@@ -13,6 +13,32 @@ export function generatedPresentation({ title, slides }, count) {
   };
 }
 
+export function editedPresentation(deck, slides) {
+  const retained = slides.filter(slide => slide.title.trim() || slide.body.trim()).map(slide => ({ ...slide }));
+  if (!retained.length) throw new Error("Добавьте заголовок или текст хотя бы на один слайд.");
+  return { ...deck, title: retained[0].title.trim() || "Презентация", slides: retained };
+}
+
+export async function downloadPresentation(deck, signal) {
+  const response = await fetch("/api/presentations/export", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ theme: themes.includes(deck.theme) ? deck.theme : themes[0],
+      slides: deck.slides.map(({ title, body }) => ({ title, body })) }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Не удалось скачать файл. Попробуйте ещё раз.");
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = (deck.title.replace(/[<>:"/\\|?*\u0000-\u001F]+/g, " ").trim().slice(0, 96) || "Презентация") + ".pptx";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function readPresentations(storage, owner) {
   const prefix = presentationPrefix(owner), decks = [];
   for (let i = 0; i < storage.length; i++) {

@@ -86,9 +86,24 @@ test("недельный календарь показывает диапазо�
   const hidden = await view({ hiddenGroups: ["ИС-21", "ПИ-22"] });
   assert.match(hidden, /Выберите группу/);
   assert.doesNotMatch(hidden, /class="lesson"/);
+  const emptyGroup = await view({ courses: [...props.courses, { group: "ИС-30" }], hiddenGroups: ["ИС-21", "ПИ-22"] });
+  assert.match(emptyGroup, /Нет занятий для выбранных групп/);
+  assert.match(emptyGroup, /Показать все/);
+  assert.match(emptyGroup, /class="group-count"[^>]*>1\/3</);
   const nextWeek = await view({ day: "2026-12-10" });
   assert.match(nextWeek, /Занятий нет\./);
   assert.doesNotMatch(nextWeek, /data-calendar-(?:now|today-line)/);
-  assert.doesNotMatch(await view({ loading: true }), /class="lesson"|Занятий нет\./);
-  assert.match(await view({ error: "Нет связи" }), /Нет связи.*Повторить/s);
+  const loading = await view({ loading: true });
+  const unavailable = await view({ error: "Нет связи" });
+  assert.doesNotMatch(loading, /class="lesson"|Занятий нет\./);
+  assert.match(unavailable, /Нет связи.*Повторить/s);
+  for (const html of [loading, unavailable]) {
+    assert.match(html, /<button\b[^>]*data-create-lesson[^>]*disabled/);
+    assert.doesNotMatch(html, /class="day-track[^"]*editable/);
+  }
+  const { default: Mini } = await vite.ssrLoadModule("/src/components/CalendarShortcut.vue");
+  const preview = updates => renderToString(h(Mini, { today: day, now: props.now, lessons, ...updates }));
+  assert.doesNotMatch(await preview({ error: "Нет связи" }), /data-mini-calendar/);
+  assert.match(await preview({ error: "Нет связи" }), /Повторить загрузку/);
+  assert.doesNotMatch(await preview({ loading: true }), /data-mini-calendar|Повторить загрузку/);
 });

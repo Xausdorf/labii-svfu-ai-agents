@@ -13,12 +13,14 @@ const props = defineProps({
   calendarToday: { type: String, default: "" },
   calendarNow: { type: String, default: "" },
   calendarLessons: { type: Array, default: () => [] },
+  calendarLoading: Boolean,
+  calendarError: { type: String, default: "" },
   moveError: { type: String, default: "" },
   isAccount: Boolean,
   collapsed: Boolean,
   mobile: Boolean,
 });
-const emit = defineEmits(["new-chat", "open-chat", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "account", "toggle"]);
+const emit = defineEmits(["new-chat", "open-chat", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle"]);
 const actionsId = ref(null);
 const dragType = "application/x-teaching-assistant-chat";
 const dragId = ref(null);
@@ -130,25 +132,24 @@ const groups = computed(() => {
 
 <template>
   <aside class="chat-sidebar glass-surface" :class="{ 'is-collapsed': collapsed }" aria-label="Чаты" @keydown.esc="resetDrag">
-    <header class="sidebar-head">
-      <button class="sidebar-icon sidebar-toggle" type="button" data-sidebar-toggle data-close-sidebar
-        :aria-expanded="!collapsed" aria-controls="sidebar-history" :aria-label="toggleLabel" :title="toggleLabel"
-        @click="$emit('toggle')">
-        <Icon :name="mobile ? 'close' : 'panel'" />
-      </button>
-      <h2 class="rail-label" :aria-hidden="collapsed">Чаты</h2>
-    </header>
-
-    <div class="sidebar-compose">
-      <button class="sidebar-row new-chat" type="button" aria-label="Новый чат"
-        :title="collapsed ? 'Новый чат' : undefined" @click="$emit('new-chat')">
-        <span class="sidebar-icon"><Icon name="compose" /></span>
-        <span class="rail-label">Новый чат</span>
-      </button>
-      <button v-if="collapsed" class="sidebar-row subjects-jump" type="button" data-subjects-shortcut
-        aria-label="Предметы" title="Предметы" aria-controls="sidebar-subjects" @click="revealSubjects">
-        <span class="sidebar-icon"><Icon name="folder" /></span>
-      </button>
+    <div class="sidebar-tools">
+      <header class="sidebar-head">
+        <button class="sidebar-icon sidebar-toggle" type="button" data-sidebar-toggle data-close-sidebar
+          :aria-expanded="!collapsed" aria-controls="sidebar-history" :aria-label="toggleLabel" :title="toggleLabel"
+          @click="$emit('toggle')"><Icon :name="mobile ? 'close' : 'panel'" /></button>
+        <h2 class="rail-label" :aria-hidden="collapsed">Чаты</h2>
+      </header>
+      <div class="sidebar-compose">
+        <button class="sidebar-row new-chat" type="button" aria-label="Новый чат"
+          :title="collapsed ? 'Новый чат' : undefined" @click="$emit('new-chat')">
+          <span class="sidebar-icon"><Icon name="compose" /></span>
+          <span class="rail-label">Новый чат</span>
+        </button>
+        <button v-if="collapsed" class="sidebar-row subjects-jump" type="button" data-subjects-shortcut
+          aria-label="Предметы" title="Предметы" aria-controls="sidebar-subjects" @click="revealSubjects">
+          <span class="sidebar-icon"><Icon name="folder" /></span>
+        </button>
+      </div>
     </div>
 
     <div v-if="moveError && !collapsed" class="move-error" role="alert">
@@ -210,10 +211,11 @@ const groups = computed(() => {
     </nav>
 
     <footer class="sidebar-footer">
-      <CalendarShortcut :today="calendarToday" :now="calendarNow" :lessons="calendarLessons" :collapsed="collapsed" @open="$emit('open-calendar')" />
+      <CalendarShortcut :today="calendarToday" :now="calendarNow" :lessons="calendarLessons" :collapsed="collapsed"
+        :loading="calendarLoading" :error="calendarError" @retry="$emit('retry-calendar')" @open="$emit('open-calendar')" />
       <button class="sidebar-row account-link" type="button" :aria-current="isAccount ? 'page' : undefined"
         :aria-label="displayName ? 'Личный кабинет, ' + displayName : 'Личный кабинет'"
-        :title="collapsed ? 'Личный кабинет' : undefined" @click="$emit('account')">
+        :title="displayName ? 'Личный кабинет, ' + displayName : 'Личный кабинет'" @click="$emit('account')">
         <span class="sidebar-icon">
           <span class="account-avatar" aria-hidden="true">
             <template v-if="displayName?.trim()">{{ displayName.trim().charAt(0).toLocaleUpperCase("ru") }}</template>
@@ -223,6 +225,7 @@ const groups = computed(() => {
         <span class="rail-label account-label">
           <strong v-if="displayName">{{ displayName }}</strong><span>Личный кабинет</span>
         </span>
+        <span class="rail-label short-account-label">Кабинет</span>
       </button>
     </footer>
   </aside>
@@ -236,6 +239,7 @@ const groups = computed(() => {
   padding: .5rem var(--nav-gutter); border-radius: var(--panel-radius); color: var(--ink);
 }
 .chat-sidebar.is-collapsed { --nav-gutter: .3125rem; }
+.sidebar-tools { flex: none; }
 .chat-sidebar button { font: inherit; color: inherit; border: 0; border-radius: var(--control-radius); background: transparent; }
 .chat-sidebar button:hover { background: var(--control-hover); }
 .chat-sidebar button:focus-visible { outline-offset: -2px; }
@@ -271,10 +275,6 @@ const groups = computed(() => {
 /* A folder keeps its title, new-chat action and at least one chat reachable. */
 .subject-list > li:has(.subject-chats) { flex: 0 1 auto; min-height: calc(3 * var(--icon-target)); }
 .general-chat-list { flex: 1; }
-@media (max-height: 25rem) {
-  .sidebar-history { flex-direction: row; gap: .4rem; }
-  #sidebar-subjects, .general-history { flex: 1; min-width: 0; max-height: none; }
-}
 .section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; padding-inline-start: .8rem; }
 .section-heading h3 { margin: 0; font-size: .9rem; font-weight: 610; }
 .section-heading .create-subject { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; color: var(--secondary); }
@@ -312,7 +312,27 @@ const groups = computed(() => {
 .empty-history { margin: .3rem .8rem; color: var(--secondary); font-size: .9rem; }
 .sidebar-footer { display: grid; gap: .875rem; padding-top: .5rem; margin-top: .5rem; border-top: 1px solid color-mix(in srgb, var(--stroke) 27%, transparent); }
 .is-collapsed .sidebar-footer { gap: .25rem; }
-@media (max-height: 36rem) { .sidebar-footer { gap: .25rem; } }
+.short-account-label { display: none; }
+@media (max-height: 46rem) {
+  .chat-sidebar:not(.is-collapsed) .sidebar-tools { display: flex; align-items: center; gap: .25rem; margin-bottom: .25rem; }
+  .chat-sidebar:not(.is-collapsed) .sidebar-head { width: auto; }
+  .chat-sidebar:not(.is-collapsed) .sidebar-head h2 { display: none; }
+  .chat-sidebar:not(.is-collapsed) .sidebar-compose { flex: 1; margin: 0; }
+  .sidebar-history { overflow: hidden auto; gap: .25rem; overscroll-behavior: contain; }
+  #sidebar-subjects { flex: none; max-height: max(calc(var(--icon-target) + 2.4rem), 40%); }
+  .general-history { flex: 1 0 calc(var(--icon-target) + 3.3rem); }
+  .sidebar-footer { flex: none; gap: .25rem; margin-top: .25rem; padding-top: .25rem; }
+}
+@media (max-height: 27rem) {
+  .chat-sidebar:not(.is-collapsed) .sidebar-footer { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+  .chat-sidebar:not(.is-collapsed) .account-link { grid-area: 1 / 2; }
+  .sidebar-footer :deep(.mini-retry) { grid-column: 1 / -1; margin: 0; }
+  #sidebar-subjects { max-height: max(calc(var(--icon-target) + 2.4rem), 38%); }
+  .general-history { flex-basis: calc(var(--icon-target) + 2.4rem); }
+  .history-group h4 { position: absolute; width: 1px; height: 1px; margin: 0; clip-path: inset(50%); overflow: hidden; }
+  .chat-sidebar:not(.is-collapsed) .account-label { display: none; }
+  .chat-sidebar:not(.is-collapsed) .short-account-label { display: inline; }
+}
 .account-avatar {
   display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 50%;
   background: var(--user-fill); color: var(--ink); font-size: .98rem; font-weight: 600;
