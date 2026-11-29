@@ -1,3 +1,8 @@
+<script>
+// A chat can keep generating while its panel is unmounted.
+const inFlight = new WeakMap();
+</script>
+
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { assistantMessage, emptyAnswer } from "../chat-messages.js";
@@ -23,6 +28,7 @@ const emit = defineEmits(["select-model"]);
 const messages = computed(() => props.chat.messages);
 const busy = computed(() => props.chat.busy);
 const scroll = ref();
+const composer = ref(null);
 const proposal = ref(null);
 let opener;
 
@@ -75,9 +81,13 @@ watch(busy, async (pending, previous) => {
 async function ask(text, selectedGroup) {
   const chat = props.chat;
   if (chat.busy || !text.trim()) return;
+  if (selectedGroup) composer.value?.focus?.();
   const model = chat.modelId;
   const local = model ? model !== "demo" : props.mode === "local";
   const last = chat.messages.at(-1);
+  if (!selectedGroup && last?.stopped && last.request?.model === model
+    && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
+    && chat.messages.at(-2)?.text === text) return retry();
   const reply = normalized(text);
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const group = !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
@@ -101,37 +111,53 @@ function retry() {
   const chat = props.chat;
   const last = chat.messages.at(-1);
   if (chat.busy || last?.role !== "service" || typeof last.request?.question !== "string") return;
+  composer.value?.focus?.();
+  if (last.stopped && chat.draft === chat.messages.at(-2)?.text) chat.draft = "";
   // Preserve the context of a legacy request on all subsequent attempts.
   if (last.request.subjectId === undefined) last.request.subjectId = chat.subjectId ?? null;
   if (last.request.sentAt === undefined) last.request.sentAt = Date.now();
   return send(chat, last.request, chat.messages.length - 1);
 }
 
+function stop() {
+  composer.value?.focus?.();
+  inFlight.get(props.chat)?.abort();
+}
+
 async function send(chat, payload, replaceAt = chat.messages.length) {
   const { persist, request } = props;
+  const controller = new AbortController();
+  inFlight.set(chat, controller);
   chat.busy = true;
   persist(chat);
-  let message;
+  const userMessage = chat.messages[replaceAt - 1];
+  function finish(message) {
+    if (inFlight.get(chat) !== controller) return;
+    inFlight.delete(chat);
+    if (userMessage?.role === "user") delete userMessage.pending;
+    chat.messages.splice(replaceAt, 1, message);
+    chat.busy = false;
+    persist(chat);
+  }
+  controller.signal.addEventListener("abort", () => {
+    if (!chat.draft && userMessage?.role === "user") chat.draft = userMessage.text;
+    finish({ role: "service", text: "Ответ остановлен.", request: payload, stopped: true });
+  }, { once: true });
   try {
     const headers = { "Content-Type": "application/json" };
     if (props.profile) headers["X-Account-Id"] = props.profile.id;
-    const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(payload) });
+    const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(payload), signal: controller.signal });
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
-    message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result);
+    finish(assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result));
   } catch (error) {
-    message = { role: "service", text: error?.message || "Не удалось получить ответ.", request: payload };
+    finish({ role: "service", text: error?.message || "Не удалось получить ответ.", request: payload });
   }
-  const userMessage = chat.messages[replaceAt - 1];
-  if (userMessage?.role === "user") delete userMessage.pending;
-  chat.messages.splice(replaceAt, 1, message);
-  chat.busy = false;
-  persist(chat);
 }
 </script>
 
 <template>
   <section id="view-assistant" class="chat-panel" :class="{ 'is-empty': !messages.length }" aria-label="Чат с ассистентом">
-    <slot v-if="!messages.length" name="presentations" />
+    <slot name="presentations" :compact="Boolean(messages.length)" />
     <div id="chat-log" ref="scroll" class="chat-scroll">
       <div v-if="!messages.length" id="chat-welcome" class="chat-welcome">
         <h1>Чем помочь с занятием?</h1>
@@ -141,7 +167,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
         <article v-for="(message, index) in messages" :key="index" class="chat-message" :class="message.role"
           v-show="!(busy && message.role === 'service' && index === messages.length - 1)">
           <template v-if="message.role === 'service'">
-            <p class="request-error">{{ message.text }}</p>
+            <p :class="message.stopped ? 'request-status' : 'request-error'">{{ message.text }}</p>
             <button v-if="index === messages.length - 1 && message.request?.question" type="button"
               class="choice-button retry-button" :disabled="busy" @click="retry">Повторить вопрос</button>
           </template>
@@ -158,6 +184,9 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <details v-for="source in message.sources" :key="source.source_id" class="source-detail">
               <summary><Icon name="file" /><span>{{ source.document }}<span v-if="source.section" class="source-section"> · {{ source.section }}</span></span></summary>
               <p>{{ source.text }}</p>
+              <a v-if="typeof source.source_id === 'string' && source.source_id" class="source-link"
+                :href="'/api/materials?source=' + encodeURIComponent(source.source_id)"
+                target="_blank" rel="noopener">Открыть раздел<span class="sr-only"> «{{ source.section || source.document }}» в новой вкладке</span></a>
             </details>
           </div>
           <div v-if="message.choices?.length && index === messages.length - 1" class="message-choices">
@@ -172,9 +201,9 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
       </div>
     </div>
     <div class="composer-dock">
-      <Composer :disabled="busy" :model-label="modelLabel" :show-example="!messages.length"
+      <Composer ref="composer" :disabled="busy" :model-label="modelLabel" :show-example="!messages.length"
         :models="models" :model-id="chat.modelId" :draft="chat.draft" @update:draft="chat.draft = $event"
-        @select-model="emit('select-model', $event)" @send="ask" @import-schedule="showProposal()" />
+        @select-model="emit('select-model', $event)" @send="ask" @stop="stop" @import-schedule="showProposal()" />
     </div>
     <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
       :model="chat.modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
@@ -183,6 +212,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
 
 <style scoped>
 .request-error { color: var(--error); }
+.request-status { color: var(--secondary); }
+.source-link { display: inline-block; padding-block: .35rem; color: var(--accent); text-underline-offset: .15em; }
 .retry-button { margin-block-start: .45rem; }
 .presentation-download { display: inline-flex; align-items: center; gap: .45rem; margin-block: .65rem; text-decoration: none; }
 .presentation-download svg { width: 1rem; height: 1rem; }

@@ -5,6 +5,7 @@ import { readReplyTable, startsReplyTable } from "./reply-table.js";
 const fence = /^\s*(`{3,}|~{3,})(?:\s*([^\s`~]+))?\s*$/;
 const divider = /^\s{0,3}-{3,}\s*$/;
 const heading = /^\s{0,3}(#{1,6})\s+(.+)$/;
+const quote = /^ {0,3}> ?(.*)$/;
 const item = /^( *)([-+*•]|\d{1,6}[.)])[ \t]+(.+)$/;
 const sql = /^\s*(?:SELECT(?:\s+[\w*("'@`\[]|\s*$)|WITH\s+\w+\s+AS\s*\(|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:TABLE|VIEW)\b)/i;
 const ordered = marker => /^\d/.test(marker);
@@ -34,7 +35,6 @@ function emitToken(token, math) {
 }
 
 function inline(text, math, tokens = inlineTokens(text)) {
-  if (!tokens.length) return emphasis(text, value => [value]);
   // Keep emphasis around code/math working without interpreting their contents.
   // The marker is absent from the actual reply, including pasted Unicode text.
   let marker = "\uFFFC";
@@ -46,7 +46,17 @@ function inline(text, math, tokens = inlineTokens(text)) {
   }
   masked += text.slice(end);
   const holes = new RegExp(marker + "(\\d+);", "g");
-  return emphasis(masked, value => value.split(holes).map((part, i) => i % 2 ? emitToken(tokens[Number(part)], math) : part));
+  const nodes = tokens.map(token => emitToken(token, math));
+  const literal = value => value.split(holes).map((part, i) => i % 2 ? nodes[Number(part)] : part);
+  const links = /(?<!!)\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/gu;
+  masked = masked.replace(links, (raw, label, href) => {
+    if (href.includes(marker) || /[\\\u0000-\u001f\u007f]/u.test(href)
+      || !/^(?:https?:\/\/|\/(?!\/))/iu.test(href)) return raw;
+    try { new URL(href, "https://localhost"); } catch { return raw; }
+    nodes.push(h("a", { href, target: "_blank", rel: "noopener noreferrer" }, emphasis(label, literal)));
+    return marker + (nodes.length - 1) + ";";
+  });
+  return emphasis(masked, literal);
 }
 
 function paragraphs(text, math) {
@@ -68,7 +78,7 @@ function paragraphs(text, math) {
   return nodes;
 }
 
-function readList(lines, start, depth, math) {
+function readList(lines, start, depth, math, headings) {
   const first = lines[start].match(item);
   const indent = first[1].length;
   const numbered = ordered(first[2]);
@@ -87,7 +97,7 @@ function readList(lines, start, depth, math) {
       content.push(line.slice(Math.min(leading, entry[0].length - entry[3].length)));
       next++;
     }
-    items.push(h("li", blocks(content, depth + 1, math)));
+    items.push(h("li", blocks(content, depth + 1, math, headings)));
   }
   const startNumber = numbered ? parseInt(first[2], 10) : 1;
   return { node: h(numbered ? "ol" : "ul", startNumber !== 1 ? { start: startNumber } : {}, items), next };
@@ -95,7 +105,7 @@ function readList(lines, start, depth, math) {
 
 const isCodeStart = line => fence.test(line) || sql.test(line);
 
-function blocks(lines, depth, math) {
+function blocks(lines, depth, math, headings) {
   // Overly deep model output remains readable as literal text.
   if (depth > 8) return [h("p", lines.join("\n"))];
   const nodes = [];
@@ -115,14 +125,24 @@ function blocks(lines, depth, math) {
     }
     const title = line.match(heading);
     if (title) {
-      nodes.push(h("h" + Math.min(6, title[1].length + 1), inline(title[2], math)));
+      const rank = title[1].length;
+      while (headings.length && headings.at(-1) >= rank) headings.pop();
+      headings.push(rank);
+      nodes.push(h("h" + Math.min(6, headings.length + 1), inline(title[2], math)));
+      continue;
+    }
+    const quoted = line.match(quote);
+    if (quoted) {
+      const content = [quoted[1]];
+      while (pos < lines.length && quote.test(lines[pos])) content.push(lines[pos++].replace(quote, "$1"));
+      nodes.push(h("blockquote", blocks(content, depth + 1, math, headings)));
       continue;
     }
     const table = readReplyTable(lines, pos - 1, value => inline(value, math));
     if (table) { nodes.push(table.node); pos = table.next; continue; }
     if (divider.test(line)) { nodes.push(h("hr")); continue; }
     if (item.test(line)) {
-      const list = readList(lines, pos - 1, depth, math);
+      const list = readList(lines, pos - 1, depth, math, headings);
       nodes.push(list.node);
       pos = list.next;
       continue;
@@ -131,14 +151,15 @@ function blocks(lines, depth, math) {
       const start = pos - 1;
       while (pos < lines.length && lines[pos].trim() && !/;\s*$/.test(lines[pos - 1])
         && !fence.test(lines[pos]) && !heading.test(lines[pos]) && !item.test(lines[pos])
-        && !divider.test(lines[pos]) && !startsReplyTable(lines, pos)) pos++;
+        && !divider.test(lines[pos]) && !quote.test(lines[pos]) && !startsReplyTable(lines, pos)) pos++;
       nodes.push(h("pre", [h("code", lines.slice(start, pos).join("\n"))]));
       continue;
     }
     const start = pos - 1;
     pos = throughDisplay(lines, start, isCodeStart) + 1;
     while (pos < lines.length && lines[pos].trim() && !isCodeStart(lines[pos])
-      && !heading.test(lines[pos]) && !item.test(lines[pos]) && !divider.test(lines[pos]) && !startsReplyTable(lines, pos)) {
+      && !heading.test(lines[pos]) && !item.test(lines[pos]) && !quote.test(lines[pos])
+      && !divider.test(lines[pos]) && !startsReplyTable(lines, pos)) {
       pos = throughDisplay(lines, pos, isCodeStart) + 1;
     }
     nodes.push(...paragraphs(lines.slice(start, pos).join("\n"), math));
@@ -147,5 +168,5 @@ function blocks(lines, depth, math) {
 }
 
 export function renderReply(text, { math } = {}) {
-  return blocks(text.replace(/\r\n?/g, "\n").split("\n"), 0, math);
+  return blocks(text.replace(/\r\n?/g, "\n").split("\n"), 0, math, []);
 }

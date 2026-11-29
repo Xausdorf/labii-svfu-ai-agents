@@ -6,7 +6,8 @@ import "../deck-themes.css";
 const props = defineProps({
   items: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["create", "open", "remove"]);
+const emit = defineEmits(["create", "open", "remove", "browse"]);
+const browseButton = ref(null);
 const track = ref(null), createButton = ref(null), previous = ref(false), next = ref(false);
 const slideForms = new Intl.PluralRules("ru");
 let observer;
@@ -41,7 +42,7 @@ function focusCard(index) {
   const target = cards?.[Math.min(index, cards.length - 1)] || createButton.value;
   target?.focus();
 }
-defineExpose({ focusCard });
+defineExpose({ focusCard, browseButton });
 function observe() {
   observer?.disconnect();
   if (track.value) observer?.observe(track.value);
@@ -59,9 +60,11 @@ onBeforeUnmount(() => observer?.disconnect());
   <section class="presentation-shelf" data-presentation-shelf aria-label="Презентации">
     <header class="shelf-heading">
       <h2>Презентации</h2>
+      <button v-if="items.length" ref="browseButton" type="button" class="browse-decks" aria-label="Все презентации"
+        aria-haspopup="dialog" @click="emit('browse')">Все</button>
       <div v-if="previous || next" class="shelf-arrows" role="group" aria-label="Прокрутка презентаций">
-        <button type="button" aria-label="Предыдущие презентации" :disabled="!previous" @click="scroll(-1)"><i class="previous" /></button>
-        <button type="button" aria-label="Следующие презентации" :disabled="!next" @click="scroll(1)"><i /></button>
+        <button type="button" aria-label="Предыдущие презентации" :aria-disabled="!previous" @click="previous && scroll(-1)"><i class="previous" /></button>
+        <button type="button" aria-label="Следующие презентации" :aria-disabled="!next" @click="next && scroll(1)"><i /></button>
       </div>
     </header>
     <div class="shelf-body" @keydown="focusAdjacent">
@@ -99,12 +102,14 @@ onBeforeUnmount(() => observer?.disconnect());
   display: inline-grid; place-items: center; width: 2.35rem; height: 2.05rem;
   padding: 0; border: 0; border-radius: inherit; color: var(--ink); background: transparent;
 }
+.shelf-heading .browse-decks { width: auto; height: 2.75rem; padding-inline: .4rem;
+  border-radius: var(--control-radius); color: var(--secondary); font: inherit; }
 .shelf-arrows { display: flex; margin-inline-start: auto; padding: 1px; border: 1px solid var(--glass-edge);
   border-radius: 2rem; background: var(--control-surface); }
 .shelf-arrows i { width: .5rem; height: .5rem; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .shelf-arrows .previous { transform: rotate(-135deg); }
-.shelf-heading button:hover:enabled { background: var(--control-hover); color: var(--ink); }
-.shelf-heading button:disabled { opacity: .38; cursor: default; }
+.shelf-heading button:hover:not([aria-disabled="true"]) { background: var(--control-hover); color: var(--ink); }
+.shelf-heading button[aria-disabled="true"] { opacity: .38; cursor: default; }
 .shelf-body {
   container-type: inline-size; display: grid; grid-template-columns: clamp(2.875rem, 4vw, 3.5rem) minmax(0, 1fr);
   align-items: start; gap: var(--shelf-gap); --shelf-gap: .7rem;
@@ -141,9 +146,9 @@ onBeforeUnmount(() => observer?.disconnect());
 }
 .deck-card:focus-visible .deck-cover { outline: 2px solid var(--deck-ink); outline-offset: -4px; }
 .cover-title {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
-  position: relative; z-index: 1; max-width: 80%; font-size: clamp(.96rem, 1.45vw, 1.27rem);
-  font-weight: 610; line-height: 1.1; letter-spacing: -.023em; text-wrap: balance;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  position: relative; width: 100%; font-size: clamp(.95rem, 1.25vw, 1.08rem);
+  font-weight: 610; line-height: 1.17; letter-spacing: -.014em; hyphens: auto;
 }
 .deck-caption { min-width: 0; font-size: .86rem; color: var(--secondary); }
 .deck-footer { display: flex; align-items: center; justify-content: space-between; }

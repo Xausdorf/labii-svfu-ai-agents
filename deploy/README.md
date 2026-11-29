@@ -16,6 +16,21 @@
 
 Новые пароли хешируются Argon2id с индивидуальной солью. Импортированный верификатор PBKDF2 обновляется при следующем успешном входе. В браузере сессия хранится в cookie с Secure, HttpOnly и SameSite=Strict, в PostgreSQL — её SHA-256 и срок действия.
 
+### Восстановление доступа
+
+В форме входа ссылка «Забыли пароль?» подсказывает, как обратиться к администратору. Чтобы показать там рабочий адрес поддержки, задайте `TEACHING_ASSISTANT_SUPPORT_EMAIL` в `/etc/teaching-assistant/app.env` и перезапустите службу.
+
+Подтвердите личность преподавателя через ранее известный личный канал. На VPS замените `LOGIN` его логином и запустите команду из интерактивного терминала. Новый пароль вводится дважды со скрытым вводом.
+
+```sh
+sudo systemd-run --quiet --wait --collect --pty \
+  -p User=teaching-assistant -p WorkingDirectory=/srv/teaching-assistant/current \
+  -p EnvironmentFile=/etc/teaching-assistant/app.env \
+  /srv/teaching-assistant/current/.venv/bin/python -m teaching_assistant.reset_password LOGIN
+```
+
+Передайте новый пароль подтверждённому владельцу в личном канале. Смена пароля завершает его сессии на всех устройствах и сохраняет историю преподавателя.
+
 ## Проверка и обслуживание
 
 ```sh

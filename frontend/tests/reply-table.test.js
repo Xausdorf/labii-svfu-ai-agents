@@ -24,7 +24,7 @@ test("заголовки, направление колонок и исходн�
   assert.deepEqual(cells, ["Показатель", "Формула", "Баллы", "`a|b`", "\\(\\lvert x\\rvert + |y|\\)", "6",
     "Вывод | проверка", "``код `a|b` ``", "4", "Норма", "$\\|x\\| + |y|$", "8"]);
   const result = await renderToString(node);
-  assert.match(result, /<div class="reply-table"><table><thead><tr>/);
+  assert.match(result, /<div class="reply-table" role="region" aria-label="Таблица ответа" tabindex="0"><table><thead><tr>/);
   assert.match(result, /<th scope="col" style="text-align:left;"><span>Показатель/);
   assert.match(result, /<th scope="col" style="text-align:center;"><span>Формула/);
   assert.match(result, /<td style="text-align:right;"><span>6<\/span><\/td>/);

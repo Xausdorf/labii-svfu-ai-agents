@@ -70,5 +70,5 @@ export function readReplyTable(lines, start, renderInline) {
     rows.push(row("td", cells));
   }
   const table = h("table", [thead, h("tbody", rows)]);
-  return { node: h("div", { class: "reply-table" }, [table]), next };
+  return { node: h("div", { class: "reply-table", role: "region", "aria-label": "Таблица ответа", tabindex: 0 }, [table]), next };
 }

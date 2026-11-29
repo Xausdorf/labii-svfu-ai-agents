@@ -4,6 +4,7 @@ import { ref, watch } from "vue";
 const props = defineProps({
   profile: { type: Object, required: true }, action: { type: Function, required: true },
   chatBusy: Boolean,
+  supportEmail: { type: String, default: "" },
 });
 defineEmits(["back"]);
 const form = ref("login");
@@ -24,6 +25,7 @@ watch(() => props.profile, profile => {
 }, { immediate: true });
 
 function chooseForm(next) {
+  if (form.value === next) return;
   form.value = next;
   password.value = "";
   error.value = "";
@@ -71,8 +73,9 @@ async function submit(command) {
             </label>
             <label>Логин
               <input v-model="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="48"
-                :minlength="form === 'register' ? 3 : 1" required />
+                :minlength="form === 'register' ? 3 : 1" :aria-describedby="form === 'register' ? 'login-hint' : undefined" required />
             </label>
+            <p v-if="form === 'register'" id="login-hint" class="field-hint">От 3 до 48 символов. Подойдут буквы, цифры, точка, дефис и подчёркивание.</p>
             <label>Пароль
               <input v-model="password" type="password" :autocomplete="form === 'register' ? 'new-password' : 'current-password'"
                 :minlength="form === 'register' ? 8 : 1" maxlength="128" :aria-describedby="form === 'register' ? 'password-hint' : undefined" required />
@@ -82,6 +85,11 @@ async function submit(command) {
               {{ form === "register" ? (submitting ? "Создаём аккаунт…" : "Создать аккаунт") : (submitting ? "Входим…" : "Войти") }}
             </button>
           </form>
+          <details v-if="form === 'login'" class="recovery-help">
+            <summary>Забыли пароль?</summary>
+            <p>Сообщите администратору сервиса свой логин в личном сообщении. После подтверждения, что аккаунт ваш, администратор поможет сменить пароль.</p>
+            <a v-if="supportEmail" :href="'mailto:' + supportEmail">{{ supportEmail }}</a>
+          </details>
         </template>
         <template v-else>
           <p class="account-description">Вы вошли как <strong>{{ profile.login }}</strong>.</p>
@@ -130,13 +138,13 @@ async function submit(command) {
 .back-link:hover, .account-secondary:hover:enabled { color: var(--ink); background: var(--control-hover); }
 
 .account-tabs {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .1875rem;
+  display: flex; flex-wrap: wrap; gap: .1875rem;
   margin-bottom: 1.25rem; padding: .1875rem;
   border: 1px solid var(--control-border); border-radius: calc(var(--control-radius) + .1875rem);
   background: var(--control-surface);
 }
 .account-tabs button {
-  min-width: 0; padding: .45rem .25rem; overflow-wrap: anywhere;
+  flex: 1 1 auto; padding: .45rem .45rem; white-space: nowrap;
   background: transparent; border: 1px solid transparent; border-radius: var(--control-radius); color: var(--secondary);
 }
 .account-tabs [aria-pressed="false"]:hover:enabled { background: var(--control-hover); color: var(--ink); }
@@ -156,6 +164,11 @@ input {
 input:focus-visible { border-color: var(--focus); }
 .field-hint, .form-error { margin-top: .9rem; color: var(--secondary); line-height: 1.45; overflow-wrap: anywhere; }
 form .field-hint { margin: -.75rem 0 0; font-size: .9375rem; }
+.recovery-help { margin-top: .65rem; }
+.recovery-help summary, .recovery-help a { color: var(--accent); text-underline-offset: .16em; }
+.recovery-help summary { padding-block: .6rem; cursor: pointer; }
+.recovery-help p { margin: 0 0 .5rem; color: var(--secondary); line-height: 1.5; }
+.recovery-help a { overflow-wrap: anywhere; }
 .form-error { color: var(--error); }
 .account-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
 .account-actions, form > .account-primary { margin-top: .3rem; }

@@ -14,7 +14,7 @@ test("расписание сохраняет абзацы и переносы �
 test("план занятия сохраняет нумерацию, вложенный список и выделение", async () => {
   const text = "## Практика\n3. **Сдайте `JOIN.sql`**\n   - Вывод по *двум* запросам\n4. Назначьте срок";
   const result = await html(text);
-  assert.match(result, /<h3>Практика<\/h3><ol start="3">/);
+  assert.match(result, /<h2>Практика<\/h2><ol start="3">/);
   assert.match(result, /<strong>Сдайте <code>JOIN.sql<\/code><\/strong>/);
   assert.match(result, /<ul><li><p>Вывод по <em>двум<\/em> запросам<\/p><\/li><\/ul>/);
 });
@@ -26,10 +26,24 @@ test("SQL копируется с исходными отступами и си�
   assert.match(await html("~~~~sql\n" + query + "\n~~~\n"), /&lt; 4;\n~~~\n<\/code><\/pre>/);
 });
 
-test("разметка HTML и ссылки в ответе остаются текстом", async () => {
+test("ссылки на материалы открываются, HTML остаётся текстом", async () => {
   const result = await html("<b>метка</b> [материал](https://example.invalid/) и student_id");
-  assert.ok(result.includes("&lt;b&gt;метка&lt;/b&gt; [материал](https://example.invalid/) и student_id"));
+  assert.ok(result.includes('&lt;b&gt;метка&lt;/b&gt; <a href="https://example.invalid/" target="_blank" rel="noopener noreferrer">материал</a> и student_id'));
   assert.equal(await html(""), "<div></div>");
+});
+
+test("цитата сохраняет вложенные абзацы, уровни заголовков не пропускаются", async () => {
+  const result = await html("### Тема\nВведение\n> Первый\n>\n> **Второй**\n##### Пример\n## Далее");
+  assert.equal(result, "<div><h2>Тема</h2><p>Введение</p><blockquote><p>Первый</p><p><strong>Второй</strong></p></blockquote><h3>Пример</h3><h2>Далее</h2></div>");
+});
+
+test("ссылки сохраняют форматирование подписи, опасные адреса и примеры кода остаются текстом", async () => {
+  const result = await html("**[курс `SQL`](https://example.org/one_(two))** [раздел](/api/materials?source=id) [a](javascript:alert(1)) [b](//outside.invalid) [c](/\\outside.invalid) `[d](/demo)`");
+  assert.match(result, /<strong><a [^>]*>курс <code>SQL<\/code><\/a><\/strong>/);
+  assert.match(result, /href="https:\/\/example.org\/one_\(two\)"/);
+  assert.match(result, /href="\/api\/materials\?source=id"/);
+  assert.equal(result.match(/<a /g).length, 2);
+  assert.match(result, /<code>\[d\]\(\/demo\)<\/code>/);
 });
 
 async function withMath(text) {

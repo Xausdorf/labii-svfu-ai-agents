@@ -20,7 +20,9 @@ export function restoreMessages(saved) {
   const messages = saved.flatMap(m => {
     if (m?.role === "user" && typeof m.text === "string" && m.text.trim()) return [{ role: "user", text: m.text }];
     if (m?.role === "assistant") return [assistantMessage(m.text, m.sources, m.choices, m.question, m.day, m.presentation, m)];
-    if (m?.role === "service" && typeof m.text === "string") return [{ role: "service", text: m.text, request: m.request }];
+    if (m?.role === "service" && typeof m.text === "string") return [{
+      role: "service", text: m.text, request: m.request, ...(m.stopped === true ? { stopped: true } : {}),
+    }];
     return [];
   });
   const last = saved.at(-1);

@@ -69,6 +69,25 @@ function storage() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key) };
 }
 
+function browserWindow(matches = () => false) {
+  const tab = new EventTarget();
+  const entries = [{ url: new URL("https://teacher.example/"), state: null }];
+  let index = 0;
+  Object.defineProperty(tab, "location", { get: () => entries[index].url });
+  tab.matchMedia = query => Object.assign(new EventTarget(), { matches: matches(query) });
+  tab.history = {
+    get state() { return entries[index].state; },
+    replaceState(state, _, url) { entries[index] = { state, url: new URL(url) }; },
+    pushState(state, _, url) { entries.splice(index + 1, entries.length, { state, url: new URL(url) }); index++; },
+    go(offset) {
+      if (!entries[index + offset]) return;
+      index += offset;
+      tab.dispatchEvent(Object.assign(new Event("popstate"), { state: entries[index].state }));
+    },
+  };
+  return tab;
+}
+
 const chatDragType = "application/x-teaching-assistant-chat";
 
 function dragData(entries = []) {
@@ -102,7 +121,7 @@ test("смена профиля сбрасывает каталог и не по
   });
   const tree = element("root");
   const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
-  globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => Object.assign(new EventTarget(), { matches: false }) });
+  globalThis.window = browserWindow();
   globalThis.document = { querySelector: () => null };
   globalThis.localStorage = storage();
   globalThis.sessionStorage = storage();
@@ -170,9 +189,7 @@ test("после полуночи календарь и новый вопрос 
   let clientTime = Date.UTC(2032, 5, 20);
   t.mock.method(Date, "now", () => clientTime);
   const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
-  globalThis.window = Object.assign(new EventTarget(), {
-    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
-  });
+  globalThis.window = browserWindow();
   globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible", activeElement: null });
   globalThis.localStorage = storage();
   globalThis.sessionStorage = storage();
@@ -233,8 +250,7 @@ test("предметы и удаление работают из боковой 
   const App = await sidebarApp();
   for (const mobile of [false, true]) {
     const host = element("root");
-    globalThis.window = { matchMedia: () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }),
-      addEventListener() {}, removeEventListener() {} };
+    globalThis.window = browserWindow(() => mobile);
     globalThis.sessionStorage = storage();
     globalThis.localStorage = storage();
     const attr = (key, value) => find(host, n => value === undefined ? key in n.attrs : n.attrs[key] === value);
@@ -360,8 +376,7 @@ test("перетаскивание в закрытые предметы и об�
       else delete globalThis[key];
     }
   });
-  globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    addEventListener() {}, removeEventListener() {} };
+  globalThis.window = browserWindow();
   globalThis.sessionStorage = storage();
   globalThis.localStorage = storage();
   globalThis.document = { activeElement: null, querySelector: () => null };
@@ -805,8 +820,7 @@ test("мини-календарь показывает время и длите�
 test("панель помнит свёрнутое состояние и выбранный чат, на телефоне открывается как диалог", async () => {
   const App = await sidebarApp();
   let mobile = false;
-  globalThis.window = { matchMedia: query => ({ matches: mobile && query.includes("max-width"), addEventListener() {}, removeEventListener() {} }),
-    addEventListener() {}, removeEventListener() {} };
+  globalThis.window = browserWindow(query => mobile && query.includes("max-width"));
   globalThis.localStorage = storage();
   globalThis.sessionStorage = storage();
   const chats = ["first", "second"].map(id => ({ id, title: id, revision: 1, updatedAt: "2026-12-02T08:00:00Z",
@@ -837,6 +851,26 @@ test("панель помнит свёрнутое состояние и выб�
   await mount();
   checkWorkspaceClock();
   await click(attr("title", "second"));
+  assert.ok(attr("data-active-chat", "second"));
+  assert.equal(window.location.searchParams.get("chat"), "second");
+  const editor = { open: true, requestClose() { this.confirmed = true; } };
+  document.activeElement = { closest: () => editor };
+  window.history.go(-1);
+  await settle();
+  assert.ok(editor.confirmed);
+  assert.ok(attr("data-active-chat", "second"));
+  assert.equal(window.location.searchParams.get("chat"), "second");
+  await click(byClass(tree, "account-link"));
+  assert.equal(window.location.searchParams.get("view"), "account");
+  window.history.go(-1);
+  await settle();
+  assert.ok(attr("data-active-chat", "second"));
+  assert.equal(document.activeElement, attr("data-active-chat", "second"));
+  window.history.go(-1);
+  await settle();
+  assert.ok(attr("data-active-chat", "first"));
+  window.history.go(1);
+  await settle();
   assert.ok(attr("data-active-chat", "second"));
   const historyNav = attr("id", "sidebar-history");
   const historyList = byClass(historyNav, "general-chat-list");
@@ -875,7 +909,7 @@ test("панель помнит свёрнутое состояние и выб�
   assert.match(heading(), /7\s*[–—-]\s*13\s+дек.*2026/iu);
   assert.equal(marker(), undefined);
   assert.equal(attr("id", "calendar-lesson"), undefined);
-  assert.ok(find(calendar(), n => n.attrs.role === "status" && n.text === "Занятий нет."));
+  assert.ok(find(calendar(), n => n.attrs.role === "status" && renderedText(n).includes("Нет занятий для выбранных групп.")));
   assert.equal(groupCheck("ИС-21").attrs.checked, true);
   assert.equal(groupCheck("ПИ-22").attrs.checked, false);
   await click(attr("aria-label", "Предыдущая неделя"));
@@ -951,7 +985,7 @@ test("создание, перенос на другую неделю и уда�
       <button v-if="lesson" data-editor-delete @click="remove">Удалить</button></div></template>`,
   });
   const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
-  globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => Object.assign(new EventTarget(), { matches: false }) });
+  globalThis.window = browserWindow();
   globalThis.document = { querySelector: () => null };
   globalThis.localStorage = storage();
   globalThis.sessionStorage = storage();

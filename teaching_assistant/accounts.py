@@ -7,11 +7,12 @@ import re
 import secrets
 from datetime import timezone
 from threading import BoundedSemaphore
+from time import sleep
 from uuid import UUID, uuid4
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from psycopg.errors import UniqueViolation
+from psycopg.errors import LockNotAvailable, UniqueViolation
 from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
@@ -45,6 +46,19 @@ def _verify_password(stored: str | None, password: str) -> bool:
         return _PASSWORDS.verify(stored, password)
     except VerificationError:
         return False
+
+
+def _login_name(value):
+    login = _text(value, "Логин", 48).casefold()
+    if not re.fullmatch(r"[\w.-]{3,48}", login):
+        raise AccountError("Логин должен содержать 3–48 букв, цифр, точек, дефисов или подчёркиваний.")
+    return login
+
+
+def _check_password(value):
+    if not isinstance(value, str) or not 8 <= len(value) <= 128:
+        raise AccountError("Введите пароль длиной от 8 до 128 символов.")
+    return value
 
 
 def session_key(token):
@@ -306,13 +320,31 @@ class AccountStore:
                     raise AccountError("Действие не найдено.", 404)
             return _snapshot(db, owner), replacement
 
+    def reset_password(self, login, password):
+        """Operator-only recovery. There is deliberately no HTTP action for this method."""
+        login, password = _login_name(login), _check_password(password)
+        with _HASH_SLOTS:
+            encoded = _PASSWORDS.hash(password)
+        for attempt in range(4):
+            try:
+                with self.connect() as db:
+                    row = db.execute("SELECT id FROM profiles WHERE login=%s FOR UPDATE", (login,)).fetchone()
+                    if not row:
+                        raise AccountError("Профиль с этим логином не найден.")
+                    # A browser may already hold a session while waiting for this profile.
+                    # Release the profile and retry instead of waiting in the reverse lock order.
+                    db.execute("SELECT token_hash FROM sessions WHERE owner=%s FOR UPDATE NOWAIT", (row["id"],))
+                    db.execute("UPDATE profiles SET password_hash=%s WHERE id=%s", (encoded, row["id"]))
+                    db.execute("DELETE FROM sessions WHERE owner=%s", (row["id"],))
+                return
+            except LockNotAvailable:
+                if attempt == 3:
+                    raise AccountError("Профиль занят. Повторите смену пароля через несколько секунд.") from None
+                sleep(.1 * (attempt + 1))
+
     def _authenticate(self, db, owner, action, data):
-        login = _text(data.get("login"), "Логин", 48).casefold()
-        if not re.fullmatch(r"[\w.-]{3,48}", login):
-            raise AccountError("Логин должен содержать 3–48 букв, цифр, точек, дефисов или подчёркиваний.")
-        password = data.get("password")
-        if not isinstance(password, str) or not 8 <= len(password) <= 128:
-            raise AccountError("Введите пароль длиной от 8 до 128 символов.")
+        login = _login_name(data.get("login"))
+        password = _check_password(data.get("password"))
         if action == "login":
             row = db.execute("SELECT id, password_hash FROM profiles WHERE login=%s FOR UPDATE", (login,)).fetchone()
             stored = row["password_hash"] if row else None

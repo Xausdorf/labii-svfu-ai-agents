@@ -23,7 +23,7 @@ export default {
   min-width: 0; white-space: normal; line-height: 1.62;
   --reply-rule: color-mix(in srgb, var(--stroke) 40%, transparent);
 }
-.formatted-reply :where(p, h2, h3, h4, h5, h6, ul, ol, pre, hr) { margin: 0; }
+.formatted-reply :where(p, h2, h3, h4, h5, h6, ul, ol, pre, hr, blockquote) { margin: 0; }
 .formatted-reply > * + * { margin-block-start: .85em; }
 .formatted-reply :is(h2, h3, h4, h5, h6) {
   color: var(--ink); font-weight: 620; line-height: 1.24; letter-spacing: -.018em; text-wrap: balance;
@@ -35,6 +35,10 @@ export default {
 .formatted-reply > :is(h2, h3, h4, h5, h6) + * { margin-block-start: .4em; }
 .formatted-reply p { white-space: pre-line; text-wrap: pretty; }
 .formatted-reply strong { font-weight: 650; }
+.formatted-reply a { color: var(--ink); text-decoration: underline; text-underline-offset: .18em; }
+.formatted-reply a:hover { text-decoration-thickness: 2px; }
+.formatted-reply blockquote { border-inline-start: 3px solid var(--stroke); padding-inline-start: 1em; }
+.formatted-reply blockquote > * + * { margin-block-start: .6em; }
 .formatted-reply :is(ol, ul) { padding-inline-start: 1.55em; }
 .formatted-reply li { padding-inline-start: .18em; }
 .formatted-reply li::marker { color: var(--secondary); font-weight: 580; font-variant-numeric: tabular-nums; }
@@ -51,7 +55,7 @@ export default {
   content: attr(data-language); display: block; margin-bottom: .5rem;
   font: 600 .78rem/1.4 "Source Sans 3 Variable", "Segoe UI", sans-serif; color: var(--secondary);
 }
-.reply-table { max-width: 100%; overflow-x: auto; }
+.reply-table { max-width: 100%; overflow-x: auto; overflow-wrap: normal; word-break: normal; overscroll-behavior-x: contain; }
 .reply-table table { width: 100%; border-collapse: collapse; font-size: .96em; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .reply-table :is(th, td) { padding: .55em .8em; border-bottom: 1px solid var(--reply-rule); text-align: start; vertical-align: top; }
 .reply-table th { background: var(--user-fill); font-weight: 620; }

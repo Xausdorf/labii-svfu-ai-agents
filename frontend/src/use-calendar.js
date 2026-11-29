@@ -46,7 +46,7 @@ export function useCalendar(request, today) {
     if (preview.state.value.error) preview.retry();
   }
 
-  return { opened, day, hiddenGroups, open, result, previewLessons,
+  return { opened, day, hiddenGroups, open, result, previewLessons, previewState: preview.state, retryPreview: preview.retry,
     refresh() {
       preview.retry();
       if (otherWeek.value) away.retry();

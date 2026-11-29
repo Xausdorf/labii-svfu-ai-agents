@@ -115,3 +115,26 @@ test("правка обновляет миниатюру и открытую н�
     "/api/calendar?start=2026-11-30&days=7", "/api/calendar?start=2026-12-07&days=7",
   ]);
 });
+
+test("миниатюра повторяет загрузку текущей недели во время просмотра другой недели", async t => {
+  const scope = effectScope(), calls = [];
+  t.after(() => scope.stop());
+  const calendar = scope.run(() => useCalendar(async url => {
+    calls.push(url);
+    if (calls.length === 2) throw new Error("Нет связи");
+    return { lessons: [url.includes("2026-11-30") ? lab : evening] };
+  }, ref(today)));
+  await settle();
+  calendar.open();
+  calendar.retryPreview();
+  await settle();
+  calendar.day.value = "2026-12-09";
+  await settle();
+  assert.equal(calendar.previewState.value.error, "Нет связи");
+  assert.deepEqual(calendar.result.value.lessons, [evening]);
+  calendar.retryPreview();
+  await settle();
+  assert.equal(calls.at(-1), "/api/calendar?start=2026-11-30&days=7");
+  assert.deepEqual(calendar.previewState.value, { lessons: [lab], error: "", loading: false });
+  assert.deepEqual(calendar.result.value.lessons, [evening]);
+});

@@ -2,8 +2,11 @@ import json
 import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from io import BytesIO
 from threading import Thread
 from unittest.mock import patch
+
+from pptx import Presentation
 
 from teaching_assistant.account_http import https_origin
 from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
@@ -37,7 +40,10 @@ class HostedWebTests(unittest.TestCase):
             else:
                 connection.request("POST", path, json.dumps(data), {**headers, "Content-Type": "application/json"})
             response = connection.getresponse()
-            return response.status, response.headers, json.loads(response.read())
+            content = response.read()
+            if response.headers.get_content_type() == "application/json":
+                content = json.loads(content)
+            return response.status, response.headers, content
         finally:
             connection.close()
 
@@ -71,6 +77,23 @@ class HostedWebTests(unittest.TestCase):
             status, _, error = self.request(path, headers, {"brief": "SQL JOIN", "model": "gigachat-teacher"})
             self.assertEqual(status, 502)
             self.assertIn("некорректные слайды", error["error"])
+
+    def test_editor_downloads_its_current_revision_with_an_active_session(self):
+        path = "/api/presentations/export"
+        headers = {"Host": "teacher.example", "Origin": "https://teacher.example"}
+        edited = {"theme": "cobalt", "slides": [{"title": "Заголовок после правки", "body": "Сравните оба результата."}]}
+        with patch.object(self.handler, "catalog") as catalog:
+            catalog.return_value.has_active_session.return_value = False
+            self.assertEqual(self.request(path, headers, edited)[0], 401)
+            catalog.return_value.has_active_session.return_value = True
+            self.assertEqual(self.request(path, {**headers, "Origin": "https://other.example"}, edited)[0], 403)
+            self.assertEqual(self.request(path, headers, {**edited, "slides": []})[0], 400)
+            status, response_headers, file = self.request(path, headers, edited)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers["Content-Disposition"], 'attachment; filename="presentation.pptx"')
+        slide = Presentation(BytesIO(file)).slides[0]
+        self.assertEqual(slide.shapes.title.text, edited["slides"][0]["title"])
+        self.assertIn(edited["slides"][0]["body"], [shape.text for shape in slide.shapes if shape.has_text_frame])
 
     def test_cookie_uses_configured_https_and_host_even_behind_proxy(self):
         with (patch("teaching_assistant.account_http.database_url", return_value="test"),

@@ -35,12 +35,12 @@ onUnmounted(() => system.removeEventListener("change", sync));
 </script>
 
 <template>
-  <button type="button" class="low-vision-toggle" :aria-pressed="lowVision" @click="toggleLowVision">
+  <button type="button" class="low-vision-toggle" title="Версия для слабовидящих" :aria-pressed="lowVision" @click="toggleLowVision">
     <svg class="vision-check" viewBox="0 0 20 20" aria-hidden="true">
       <rect x="2.5" y="2.5" width="15" height="15" rx="3" />
       <path v-if="lowVision" d="m6 10 2.6 2.7 5.5-5.6" />
     </svg>
-    <span>Для слабовидящих</span>
+    <span class="vision-label">Для слабовидящих</span><span class="vision-short">Крупный текст</span>
   </button>
   <button type="button" class="theme-toggle" aria-label="Тёмная тема" :aria-pressed="dark"
     :title="dark ? 'Включить светлую тему' : 'Включить тёмную тему'" @click="toggle">
@@ -64,7 +64,8 @@ onUnmounted(() => system.removeEventListener("change", sync));
   font-weight: 550;
   line-height: 1.25;
 }
-.low-vision-toggle span { min-width: 0; overflow-wrap: anywhere; }
+.low-vision-toggle span { white-space: nowrap; }
+.vision-short { display: none; }
 .vision-check {
   width: 1.05rem; height: 1.05rem; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.65;
@@ -76,5 +77,7 @@ onUnmounted(() => system.removeEventListener("change", sync));
 .low-vision-toggle:focus-visible, .theme-toggle:focus-visible { outline-offset: -3px; }
 @media (max-width: 25rem) {
   .low-vision-toggle { gap: .25rem; padding-inline: .4rem; }
+  .vision-label { display: none; }
+  .vision-short { display: inline; }
 }
 </style>
