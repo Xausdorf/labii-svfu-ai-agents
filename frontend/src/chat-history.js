@@ -69,15 +69,23 @@ export function useChatHistory(request, defaultModel) {
   const removing = new Map();
   const renaming = new Map();
   const active = computed(() => chats.value.find(chat => chat.id === activeId.value));
-  const recent = computed(() => chats.value.filter(chat => chat.title || chat.messages.length || chat.draft.trim())
-    .map(chat => ({ id: chat.id, title: chat.title || chatTitle(chat.draft), updatedAt: chat.updatedAt, subjectId: chat.subjectId }))
+  const recent = computed(() => chats.value.filter(chat => chat.title || chat.messages.length || chat.draft.trim() || chat.draftFile)
+    .map(chat => ({ id: chat.id, title: chat.title || chatTitle(chat.draft || chat.draftFile?.name || ""), updatedAt: chat.updatedAt, subjectId: chat.subjectId, type: chat.type }))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
 
   function makeChat(record = {}) {
     return { id: record.id || crypto.randomUUID(), title: record.title || "", revision: record.revision || 0,
+      type: record.type || "chat", brief: record.brief || "",
       modelId: record.modelId || defaultModel(), subjectId: record.subjectId ?? null, messages: restoreMessages(record.messages),
       storedMessages: record.messages || [], storedUpdatedAt: record.updatedAt || "",
       updatedAt: record.updatedAt || new Date().toISOString(), draft: "", busy: false, dirty: false, moveOnly: false };
+  }
+
+  function receivePresentation(record) {
+    const chat = chats.value.find(item => item.id === record.id);
+    if (!chat) chats.value.unshift(makeChat(record));
+    else if (record.revision >= chat.revision) Object.assign(chat, makeChat(record), { draft: chat.draft, busy: chat.busy });
+    if (activeId.value === record.id) select(record.id);
   }
 
   function select(id) {
@@ -88,7 +96,7 @@ export function useChatHistory(request, defaultModel) {
   }
 
   function newChat(subjectId = null) {
-    let chat = chats.value.find(item => item.subjectId === subjectId && !item.title && !item.messages.length && !item.draft.trim());
+    let chat = chats.value.find(item => item.type !== "presentation" && item.subjectId === subjectId && !item.title && !item.messages.length && !item.draft.trim() && !item.draftFile);
     if (!chat) {
       chats.value.unshift(makeChat({ subjectId }));
       chat = chats.value[0];
@@ -316,6 +324,7 @@ export function useChatHistory(request, defaultModel) {
     title = checkedName(title, 200);
     const chat = chats.value.find(item => item.id === id);
     if (!chat) throw new Error("Чат недоступен.");
+    if (chat.type === "presentation" && chat.busy) throw new Error("Дождитесь ответа перед переименованием презентации.");
     if (removing.has(chat)) throw new Error("Дождитесь завершения удаления чата.");
     if (renaming.has(chat)) throw new Error("Дождитесь завершения переименования чата.");
     const job = renameRecord(chat, id, title, expectedTitle, owner).finally(() => {
@@ -462,5 +471,5 @@ export function useChatHistory(request, defaultModel) {
   }
 
   return { profile, active, recent, subjects, error, chats, open, clear, select, newChat, changed, flush,
-    createSubject, renameSubject, renameChat, moveChat, remove };
+    createSubject, renameSubject, renameChat, moveChat, remove, receivePresentation };
 }

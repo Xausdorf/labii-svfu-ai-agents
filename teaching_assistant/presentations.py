@@ -42,13 +42,15 @@ INSTRUCTIONS = (
     "подзаголовок. На следующих слайдах раскрой тему конкретными объяснениями, разбери пример "
     "и закончи выводом или заданием. В примере укажи исходные данные, ход решения и результат. "
     "Проверь вычисления и шаги примера перед ответом. Пиши текст, который увидят студенты на экране. "
-    "Обычно достаточно 4–6 слайдов. На каждом одна мысль и несколько коротких строк обычного текста. "
+    "Если пользователь указал число слайдов, соблюдай его; иначе обычно достаточно 4–6. "
+    "На каждом одна мысль и несколько коротких строк обычного текста. "
     "Не придумывай источники, цитаты и статистику. Вызови submit_presentation ровно один раз. "
     "Используй ясный обычный текст; формулы можно писать символами Unicode."
 )
 PLAIN_SLIDES = (
     "Ты преподаватель. Подготовь учебные слайды по заданию пользователя на его языке. "
-    "Обычно достаточно четырёх слайдов. Объясни тему и приведи конкретный решённый пример "
+    "Соблюдай число слайдов из задания; если число не указано, обычно достаточно четырёх. "
+    "Объясни тему и приведи конкретный решённый пример "
     "с исходными данными и проверенным результатом. Начинай каждый слайд со строки "
     "«СЛАЙД: заголовок», затем пиши «ТЕКСТ: содержание». Используй эти две метки буквально "
     "на русском языке. Формулы пиши обычным текстом, например x². Начни сразу с первого слайда."
@@ -139,7 +141,11 @@ def plain_slides(message):
     return checked_slides(slides)
 
 
-def generate_presentation(payload: object, models: ModelDirectory, *, memories=()) -> dict:
+def subject_brief(question, subject):
+    return (f"Предмет преподавателя (JSON): {json.dumps(subject, ensure_ascii=False)}\n\n" if subject else "") + question
+
+
+def generate_presentation(payload: object, models: ModelDirectory, *, memories=(), subject_name=None, original_brief=None) -> dict:
     if not isinstance(payload, dict) or set(payload) != {"brief", "model"}:
         raise ValueError("Передайте задание (brief) и выбранную модель (model).")
     if not valid_text(payload["brief"], MAX_BRIEF):
@@ -152,6 +158,9 @@ def generate_presentation(payload: object, models: ModelDirectory, *, memories=(
         slides = [{"title": title, "body": body} for title, body in SQL_EXAMPLE]
     else:
         context = memory_context(memories)
+        if original_brief and brief != original_brief:
+            brief = f"Исходное задание: {original_brief}\n\nТекущая просьба преподавателя: {brief}"
+        brief = subject_brief(brief, subject_name)
         messages = [{"role": "system", "content": INSTRUCTIONS}, *CALENDAR_TOOL_EXAMPLE,
                     {"role": "user", "content": brief}]
         message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)

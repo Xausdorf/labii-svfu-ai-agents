@@ -1,0 +1,53 @@
+"""Short-lived, conversation-scoped sources for questions about uploaded documents."""
+
+import json
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
+
+from .account_errors import AccountError
+
+
+@dataclass
+class ChatAttachment:
+    filename: str
+    data: bytes  # Compact parsed rows; the original upload is discarded.
+    dialogue: deque = field(default_factory=lambda: deque(maxlen=16))
+    busy: Lock = field(default_factory=Lock)
+
+    def remember(self, question, answer):
+        if question:
+            self.dialogue.append({"role": "user", "content": question})
+        self.dialogue.append({"role": "assistant", "content": answer[:600]})
+
+
+class ChatAttachments:
+    def __init__(self, *, capacity=24, ttl=3600, clock=monotonic):
+        self.capacity, self.ttl, self.clock = capacity, ttl, clock
+        self._items = OrderedDict()
+        self._lock = Lock()
+
+    def put(self, scope, filename, rows):
+        doc = ChatAttachment(filename, json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
+        key = uuid4().hex
+        with self._lock:
+            self._items[key] = (self.clock() + self.ttl, scope, doc)
+            while len(self._items) > self.capacity:
+                self._items.popitem(last=False)
+        return key, doc
+
+    def get(self, scope, key):
+        if not isinstance(key, str) or len(key) != 32:
+            raise ValueError("Проверьте ссылку на вложение.")
+        with self._lock:
+            now = self.clock()
+            while self._items and next(iter(self._items.values()))[0] <= now:
+                self._items.popitem(last=False)
+            item = self._items.get(key)
+            if item is None or item[1] != scope:
+                raise AccountError("Это вложение уже недоступно. Прикрепите файл повторно.", 410, "attachment_expired")
+            self._items[key] = (now + self.ttl, scope, item[2])
+            self._items.move_to_end(key)
+            return key, item[2]

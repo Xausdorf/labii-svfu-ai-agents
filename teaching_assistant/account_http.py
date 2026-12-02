@@ -20,6 +20,9 @@ ACTIONS = {
     "/api/subjects/create": "create_subject", "/api/subjects/rename": "rename_subject",
     "/api/calendar/save": "save_lesson", "/api/calendar/delete": "delete_lesson",
     "/api/calendar/apply": "apply_calendar",
+    "/api/presentation-chats/create": "create_presentation_chat",
+    "/api/presentation-chats/save": "save_presentation_slides",
+    "/api/presentation-chats/move": "move_presentation_chat",
 }
 
 
@@ -72,7 +75,8 @@ def _payload(handler, action):
     if handler.headers.get_content_type() != "application/json":
         raise AccountError("Ожидается запрос в формате JSON.", 415)
     size = int(handler.headers.get("Content-Length", "0"))
-    limits = {"save": MAX_CHAT_BYTES + 16 * 1024, "apply_calendar": 1024 * 1024}
+    limits = {"save": MAX_CHAT_BYTES + 16 * 1024, "apply_calendar": 1024 * 1024,
+              "save_presentation_slides": MAX_CHAT_BYTES, "create_presentation_chat": 16384}
     limit = limits.get(action, 8192)
     if not 0 < size <= limit:
         raise AccountError("Проверьте размер запроса.", 413)

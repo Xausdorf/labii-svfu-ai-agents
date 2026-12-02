@@ -147,6 +147,39 @@ test("повтор старого запроса сохраняет его об�
   await next;
 });
 
+test("обычный чат отправляет файл один раз и сохраняет контекст уточнения после перезагрузки", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const file = new File(["private source rows"], "Расписание.txt");
+  const chat = reactive({ id: "one", modelId: "local", messages: [], draft: "", draftFile: file });
+  const first = mount(chat, "teacher-a");
+  const pending = first.ask("");
+  await new Promise(resolve => setImmediate(resolve));
+  const body = JSON.parse(requests[0].body);
+  assert.equal(body.question, "");
+  assert.equal(body.chatId, "one");
+  assert.equal(body.attachment.filename, file.name);
+  assert.equal(Buffer.from(body.attachment.content, "base64").toString(), "private source rows");
+  assert.ok(!JSON.stringify(chat.messages).includes(body.attachment.content));
+  assert.equal(chat.messages[0].attachmentName, file.name);
+  requests[0].resolve({ answer: "Какое имя указано в документе?", attachmentId: "doc-token" });
+  await pending;
+  assert.equal(chat.retryFile, null);
+  first.unmount();
+  chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+  const reopened = mount(chat, "teacher-a");
+  t.after(reopened.unmount);
+  const answer = reopened.ask("Иванов Иван");
+  const followup = JSON.parse(requests[1].body);
+  assert.equal(followup.attachmentId, "doc-token");
+  assert.equal(followup.attachment, undefined);
+  requests[1].reject(Object.assign(new Error("Прикрепите файл повторно."), { code: "attachment_expired" }));
+  await answer;
+  const otherQuestion = reopened.ask("Что сдавать?");
+  assert.equal(JSON.parse(requests[2].body).attachmentId, undefined);
+  requests[2].resolve({ answer: "Задание." });
+  await otherQuestion;
+});
+
 test("остановка после возврата в чат восстанавливает вопрос и отбрасывает запоздалый ответ", async t => {
   const { mount, requests } = await chatFixture(t);
   const chat = reactive({ id: "one", draft: "Задание", modelId: "local", messages: [], busy: false });

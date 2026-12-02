@@ -35,12 +35,13 @@ onUnmounted(() => system.removeEventListener("change", sync));
 </script>
 
 <template>
-  <button type="button" class="low-vision-toggle" title="Версия для слабовидящих" :aria-pressed="lowVision" @click="toggleLowVision">
+  <button type="button" class="low-vision-toggle" aria-label="Версия для слабовидящих" title="Версия для слабовидящих" :aria-pressed="lowVision" @click="toggleLowVision">
     <svg class="vision-check" viewBox="0 0 20 20" aria-hidden="true">
       <rect x="2.5" y="2.5" width="15" height="15" rx="3" />
       <path v-if="lowVision" d="m6 10 2.6 2.7 5.5-5.6" />
     </svg>
     <span class="vision-label">Для слабовидящих</span><span class="vision-short">Крупный текст</span>
+    <span class="vision-symbol" aria-hidden="true">Аа</span>
   </button>
   <button type="button" class="theme-toggle" aria-label="Тёмная тема" :aria-pressed="dark"
     :title="dark ? 'Включить светлую тему' : 'Включить тёмную тему'" @click="toggle">
@@ -66,6 +67,7 @@ onUnmounted(() => system.removeEventListener("change", sync));
 }
 .low-vision-toggle span { white-space: nowrap; }
 .vision-short { display: none; }
+.vision-symbol { display: none; font-size: 1.1rem; letter-spacing: -.04em; }
 .vision-check {
   width: 1.05rem; height: 1.05rem; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.65;

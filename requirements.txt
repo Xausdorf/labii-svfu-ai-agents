@@ -5,3 +5,6 @@ Pillow==12.2.0
 openpyxl==3.1.5
 defusedxml==0.7.1
 pypdf==7.2.0
+pypdfium2==5.15.2
+tesserocr==2.13.0
+xlrd==2.0.2

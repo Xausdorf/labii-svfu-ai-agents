@@ -83,6 +83,7 @@ async function confirm() {
           <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
         </select>
       </template>
+      <p v-else-if="action.linkedChat" id="history-action-detail">Презентация «{{ action.title }}» и её переписка будут удалены.</p>
       <p v-else-if="action.kind === 'delete-presentation'" id="history-action-detail">«{{ action.title }}» и все её слайды будут удалены из этого браузера.</p>
       <p v-else id="history-action-detail">Переписка «{{ action.title }}» будет удалена без возможности восстановления.</p>
       <p v-if="error" class="action-error" role="alert">{{ error }}</p>

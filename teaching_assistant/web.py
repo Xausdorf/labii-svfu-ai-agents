@@ -20,20 +20,23 @@ from uuid import uuid4
 import psycopg
 
 from .account_http import check_origin, handle_account_request, https_origin, session_token
-from .accounts import AccountError, AccountStore
+from .accounts import AccountError, AccountStore, _chat_id
 from .calendar_agent import calendar_mutation
+from .chat_attachments import ChatAttachments
 from .catalog_db import PostgresCatalog
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import database_url
 from .demo import DEMO_DAY
+from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
+from .presentation_agent import presentation_turn
 from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
-from .schedule_import import import_schedule
+from .schedule_import import import_schedule, read_attachment
 
 
 STATIC = Path(__file__).with_name("static") / "dist"
@@ -257,6 +260,31 @@ class Handler(BaseHTTPRequestHandler):
     clock_mode = "demo"
     public_origin: str | None = None
     presentations = PresentationDownloads()
+    generating_decks = set()
+    deck_lock = Lock()
+
+    def run_presentation_turn(self, payload):
+        store = AccountStore(database_url())
+        token, owner = session_token(self.headers), self.headers.get("X-Account-Id")
+        state, _ = store.request("begin_presentation_turn", token, payload, owner)
+        if state["done"]:
+            return {key: state[key] for key in ("chat", "presentation")}
+        key = owner, state["chat"]["id"]
+        with self.deck_lock:
+            if key in self.generating_decks:
+                raise AccountError("Презентация ещё готовится. Повторите запрос чуть позже.", 409, "presentation_busy")
+            if len(self.generating_decks) >= 2:
+                raise AccountError("Сейчас готовятся другие презентации. Повторите чуть позже.", 429)
+            self.generating_decks.add(key)
+        try:
+            notes = self.read_memory(state["chat"]["subjectId"]) if payload["model"] != "demo" else ()
+            slides, answer = presentation_turn(state, payload["question"].strip(), payload["model"], self.models, notes)
+            result, _ = store.request("finish_presentation_turn", token, {**payload, "slides": slides, "answer": answer}, owner)
+            return result
+        finally:
+            with self.deck_lock:
+                self.generating_decks.discard(key)
+    attachments = ChatAttachments()
 
     def catalog(self) -> PostgresCatalog:
         try:
@@ -288,6 +316,51 @@ class Handler(BaseHTTPRequestHandler):
                                                      self.headers["X-Account-Id"])
             except (OSError, psycopg.Error):
                 logger.warning("Automatic memory write unavailable")
+
+    def ask_about_attachment(self, catalog, payload, model, pasted=None):
+        question = payload.get("question", "")
+        if pasted is not None:
+            question = pasted[0]
+        if not isinstance(question, str) or len(question) > 2000:
+            raise ValueError("Введите вопрос длиной до 2000 символов.")
+        history = chat_history(payload.get("history", []))
+        question = question.strip()
+        owner = self.headers.get("X-Account-Id")
+        if not owner or catalog.token_hash is None:
+            raise AccountError("Войдите в профиль, чтобы прикрепить файл.", 401, "session_expired")
+        display_name = catalog.calendar_display_name(owner)
+        chat_id = _chat_id(payload.get("chatId"))
+        scope = catalog.token_hash, owner, chat_id
+        if "attachment" in payload and "attachmentId" in payload:
+            raise ValueError("Передайте новое вложение или ссылку на предыдущее.")
+        if not IMPORT_SLOTS.acquire(blocking=False):
+            raise AccountError("Сейчас разбираются другие файлы. Повторите чуть позже.", 429, "attachment_busy")
+        try:
+            if pasted is not None:
+                key, doc = self.attachments.put(scope, "Таблица из сообщения", pasted[1])
+            elif "attachment" in payload:
+                upload = payload["attachment"]
+                if not isinstance(upload, dict):
+                    raise ValueError("Приложите файл.")
+                rows = read_attachment(upload)
+                key, doc = self.attachments.put(scope, upload["filename"], rows)
+            else:
+                key, doc = self.attachments.get(scope, payload["attachmentId"])
+            if not doc.busy.acquire(blocking=False):
+                raise AccountError("Дождитесь предыдущего ответа по этому файлу.", 409, "attachment_busy")
+            try:
+                if not doc.dialogue:
+                    doc.dialogue.extend(history)
+                day = server_time(self.clock_mode).date().isoformat()
+                response = discuss_attachment(doc, question, display_name, model, day)
+                if response is not None:
+                    doc.remember(question, response["answer"])
+                    response["attachmentId"] = key
+                return response
+            finally:
+                doc.busy.release()
+        finally:
+            IMPORT_SLOTS.release()
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -413,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         importing = path == "/api/calendar/import"
         exporting = path == "/api/presentations/export"
-        if not importing and not exporting and path not in ("/api/ask", "/api/presentations/generate"):
+        if not importing and not exporting and path not in ("/api/ask", "/api/presentations/generate", "/api/presentation-chats/turn"):
             self.json_reply(404, {"error": "Страница не найдена."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -421,7 +494,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            limit = {"/api/calendar/import": 1450000, "/api/presentations/export": 512 * 1024}.get(path, 16384)
+            limit = {"/api/calendar/import": 1450000, "/api/ask": 1450000,
+                     "/api/presentations/export": 512 * 1024}.get(path, 16384)
             if not 0 < size <= limit:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
@@ -443,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается объект JSON.")
+            if path == "/api/presentation-chats/turn":
+                self.json_reply(200, self.run_presentation_turn(payload))
+                return
             if exporting:
                 if not self.catalog().has_active_session():
                     raise AccountError("Откройте презентацию в текущем профиле.", 401, "session_expired")
@@ -464,6 +541,18 @@ class Handler(BaseHTTPRequestHandler):
             received_at = datetime.now(timezone.utc)
             model = self.models.select(payload["model"]) if "model" in payload else self.models.default
             catalog = self.catalog()
+            has_attachment = "attachment" in payload or "attachmentId" in payload
+            pasted = None
+            if not has_attachment and model and payload.get("chatId") and self.headers.get("X-Account-Id"):
+                pasted = pasted_table(payload.get("question"))
+            if has_attachment or pasted is not None:
+                result = self.ask_about_attachment(catalog, payload, model, pasted)
+                if result is not None:
+                    self.json_reply(200, result)
+                    return
+            elif size > 16384:
+                self.json_reply(413, {"error": "Проверьте размер запроса."})
+                return
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
             result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
                          load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
@@ -472,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.observe_turn(payload, model, received_at)
             self.json_reply(200, result)
         except AccountError as error:
-            self.json_reply(error.status, {"error": str(error), "code": error.code})
+            self.json_reply(error.status, {"error": str(error), "code": error.code, **error.details})
         except PresentationFormatError as error:
             self.json_reply(502, {"error": str(error)})
         except LocalModelError as error:
