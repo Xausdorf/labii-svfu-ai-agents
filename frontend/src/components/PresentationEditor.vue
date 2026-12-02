@@ -81,8 +81,8 @@ function requestClose() {
   <dialog ref="dialog" class="presentation-editor glass-surface" :aria-labelledby="headingId" @cancel.prevent="requestClose">
     <div class="editor-layout">
       <header class="editor-header">
-        <h2 :id="headingId" tabindex="-1" autofocus>{{ documentTitle }}</h2>
-        <button type="button" class="cancel" :disabled="saving" aria-label="Закрыть редактор" @click="requestClose"><Icon name="close" /></button>
+        <h2 :id="headingId" class="deck-dialog-title" tabindex="-1" autofocus>{{ documentTitle }}</h2>
+        <button type="button" class="cancel deck-action deck-action--icon" :disabled="saving" aria-label="Закрыть редактор" @click="requestClose"><Icon name="close" /></button>
       </header>
       <div ref="workspace" class="editor-workspace">
         <div class="slide-counter" aria-live="polite">Слайд {{ active + 1 }} из {{ slides.length }}</div>
@@ -104,23 +104,23 @@ function requestClose() {
               :aria-current="active === i ? 'step' : undefined" :aria-label="'Слайд ' + (i + 1) + (slide.title ? '. ' + slide.title : '')"
               :title="slide.title || 'Слайд ' + (i + 1)" @click="active = i">{{ i + 1 }}</button>
           </nav>
-          <button type="button" class="add-slide" aria-label="Добавить слайд" @click="addSlide"><Icon name="plus" />Слайд</button>
+          <button type="button" class="add-slide deck-action" aria-label="Добавить слайд" @click="addSlide"><Icon name="plus" />Слайд</button>
         </div>
       </div>
       <footer class="editor-footer">
         <p v-if="localError || error" role="alert" class="save-error">{{ localError || error }}</p>
-        <button type="button" class="download" :disabled="downloadBusy" @click="download">{{ downloadBusy ? "Скачиваем…" : "Скачать PPTX" }}</button>
-        <button type="button" class="done" :disabled="saving" @click="save">{{ saving ? "Сохраняем…" : "Сохранить" }}</button>
+        <button type="button" class="download deck-action" :disabled="downloadBusy" @click="download">{{ downloadBusy ? "Скачиваем…" : "Скачать PPTX" }}</button>
+        <button type="button" class="done deck-action deck-action--primary" :disabled="saving" @click="save">{{ saving ? "Сохраняем…" : "Сохранить" }}</button>
       </footer>
     </div>
   </dialog>
   <dialog ref="confirmation" class="editor-confirm glass-surface" :aria-labelledby="confirmId">
-    <h2 :id="confirmId">{{ isNew ? "Сохранить презентацию?" : "Сохранить изменения?" }}</h2>
+    <h2 :id="confirmId" class="deck-dialog-title">{{ isNew ? "Сохранить презентацию?" : "Сохранить изменения?" }}</h2>
     <p>Черновик будет доступен в этом браузере.</p>
     <div>
-      <button type="button" autofocus @click="confirmation.close()">Вернуться к слайдам</button>
-      <button type="button" @click="close">Не сохранять</button>
-      <button type="button" class="done" @click="save">Сохранить</button>
+      <button type="button" class="deck-action deck-action--quiet" autofocus @click="confirmation.close()">Вернуться к слайдам</button>
+      <button type="button" class="deck-action" @click="close">Не сохранять</button>
+      <button type="button" class="deck-action deck-action--primary" @click="save">Сохранить</button>
     </div>
   </dialog>
 </template>
@@ -130,22 +130,16 @@ function requestClose() {
   padding: 0; overflow: hidden; color: var(--ink); border-radius: var(--panel-radius); }
 .presentation-editor::backdrop, .editor-confirm::backdrop { background: var(--scrim); }
 .editor-layout { display: flex; flex-direction: column; max-height: calc(100dvh - 1.5rem - 2px); }
-.editor-header, .editor-footer { flex: none; display: flex; align-items: center; gap: .5rem; padding: .55rem clamp(.75rem, 2vw, 1.2rem); }
+.editor-header, .editor-footer { flex: none; display: flex; align-items: center; gap: .55rem; padding: .7rem clamp(1rem, 3vw, 1.5rem); }
 .editor-header { justify-content: space-between; border-bottom: 1px solid var(--glass-divider); }
-.editor-header h2 { min-width: 0; max-height: 4lh; overflow: auto; scrollbar-width: thin; margin: 0; overflow-wrap: anywhere;
-  text-wrap: pretty; font-size: 1.08rem; font-weight: 620; line-height: 1.25; }
+.editor-header h2 { min-width: 0; max-height: 4lh; overflow: auto; scrollbar-width: thin;
+  text-wrap: pretty; font-size: clamp(1.2rem, 3vw, 1.55rem); }
 .editor-header h2:focus { outline: none; }
-button { min-height: 2.75rem; padding: .45rem .75rem; border: 1px solid transparent; border-radius: var(--control-radius); font: inherit;
-  font-weight: 570; line-height: 1.15; color: var(--ink); background: transparent; }
-button:hover { background: var(--control-hover); }
-button.done { background: var(--accent); color: var(--on-accent); }
-button.done:hover { background: var(--button-hover); }
-.cancel { flex: none; width: 2.75rem; display: grid; place-items: center; padding: 0; }
 .icon { width: 1rem; height: 1rem; }
 .editor-workspace { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: .8rem clamp(.65rem, 3vw, 1.5rem) .45rem; }
-.slide-counter { margin-bottom: .5rem; color: var(--secondary); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.slide-counter { margin-bottom: .55rem; color: var(--secondary); font-size: .85rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 .slide-page { container-type: inline-size; display: grid; align-items: center; aspect-ratio: 16 / 9; padding-block: .5rem;
-  background: var(--surface); color: var(--ink); border: 1px solid var(--glass-divider); }
+  background: var(--surface); color: var(--ink); border: 1px solid var(--glass-divider); border-radius: .7rem; }
 .slide-page.title-page { background: var(--deck-paper, var(--surface)); color: var(--deck-ink, var(--ink)); }
 .slide-content { display: grid; align-content: center; min-width: 0; gap: clamp(.65rem, 2cqw, 1.1rem); padding: 5cqw 6cqw; }
 .field-wrap { position: relative; min-width: 0; font-family: inherit; }
@@ -158,17 +152,18 @@ button.done:hover { background: var(--button-hover); }
 .field-wrap textarea::placeholder { color: inherit; opacity: .78; }
 .title-wrap { font-size: clamp(1.3rem, 5.5cqw, 2.65rem); font-weight: 620; letter-spacing: -.02em; line-height: 1.13; }
 .body-wrap { font-size: clamp(1rem, 3cqw, 1.35rem); font-weight: 450; line-height: 1.38; }
-.slide-tools, .slide-tools nav, .add-slide { display: flex; align-items: center; }
-.slide-tools { justify-content: space-between; gap: .35rem; margin-top: .35rem; }
-.slide-tools nav { gap: .15rem; min-width: 0; overflow-x: auto; padding: .2rem; scrollbar-width: thin; }
-.slide-link { flex: none; min-width: 2.45rem; padding-inline: .4rem; font-variant-numeric: tabular-nums; }
-.slide-link[aria-current] { color: var(--on-accent); background: var(--accent); }
-.add-slide { flex: none; gap: .3rem; }
+.slide-tools, .slide-tools nav { display: flex; align-items: center; }
+.slide-tools { justify-content: space-between; gap: .45rem; margin-block: .55rem .15rem; }
+.slide-tools nav { gap: .15rem; min-width: 0; overflow-x: auto; padding: .25rem; scrollbar-width: thin; }
+.slide-link { flex: none; min-width: 2.75rem; min-height: 2.75rem; padding-inline: .4rem;
+  border: 1px solid transparent; border-radius: 100vmax; background: transparent; color: var(--secondary);
+  font: inherit; font-weight: 530; font-variant-numeric: tabular-nums; }
+.slide-link:hover { background: var(--control-hover); }
+.slide-link[aria-current] { color: var(--accent); background: var(--control-surface); border-color: var(--control-border); box-shadow: var(--control-light); }
+.add-slide { flex: none; min-height: 2.75rem; padding-inline: .85rem; }
 .editor-footer { flex-wrap: wrap; justify-content: flex-end; border-top: 1px solid var(--glass-divider); }
-.editor-footer .download { border-color: var(--control-border); }
 .save-error { flex-basis: 100%; color: var(--error); margin: 0; overflow-wrap: anywhere; }
-.editor-confirm { max-width: none; width: min(26rem, calc(100% - 1.5rem)); color: var(--ink); border-radius: var(--panel-radius); padding: 1.1rem; }
-.editor-confirm h2 { margin: 0; font-size: 1.25rem; }
+.editor-confirm { max-width: none; width: min(30rem, calc(100% - 1.5rem)); color: var(--ink); border-radius: var(--panel-radius); padding: clamp(1.15rem, 3.5vw, 1.75rem); }
 .editor-confirm p { color: var(--secondary); }
 .editor-confirm div { display: flex; justify-content: flex-end; gap: .35rem; flex-wrap: wrap; }
 @media (max-width: 33rem) {
@@ -181,5 +176,5 @@ button.done:hover { background: var(--button-hover); }
   .editor-footer button { padding-inline: .4rem; }
 }
 :global(:root[data-low-vision] .slide-page) { color: var(--ink); background: var(--surface); border-color: var(--stroke); }
-@media (forced-colors: active) { .slide-link[aria-current], button.done, .slide-page { border-color: ButtonText; } }
+@media (forced-colors: active) { .slide-link[aria-current], .slide-page { border-color: ButtonText; } }
 </style>

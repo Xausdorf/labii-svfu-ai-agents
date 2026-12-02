@@ -115,7 +115,7 @@ async function submit() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="event-editor" lang="ru" aria-labelledby="event-editor-heading"
+  <dialog ref="dialog" class="event-editor glass-surface" lang="ru" aria-labelledby="event-editor-heading"
     @cancel.stop.prevent="cancel">
     <form :aria-busy="busy" @submit.prevent="submit">
       <header>
@@ -183,9 +183,7 @@ async function submit() {
 .event-editor {
   --editor-gutter: clamp(1rem, 4vw, 1.5rem);
   width: min(32rem, calc(100% - 1.5rem)); max-width: none; max-height: none; padding: 0;
-  overflow: hidden; color: var(--ink); background: var(--glass-panel, var(--surface));
-  border: 1px solid var(--glass-edge); border-radius: var(--panel-radius); box-shadow: var(--glass-shadow);
-  -webkit-backdrop-filter: var(--glass-blur, none); backdrop-filter: var(--glass-blur, none);
+  overflow: hidden; color: var(--ink); border-radius: var(--panel-radius);
 }
 .event-editor::backdrop { background: var(--scrim); }
 form { display: flex; flex-direction: column; max-height: calc(100dvh - 1.625rem); }
@@ -202,7 +200,7 @@ input {
   display: block; width: 100%; min-width: 0; min-height: 2.65rem; padding: .4rem .65rem; font: inherit;
   font-size: 1rem; font-weight: 450; color: var(--ink); background: var(--control-surface, var(--surface));
   border: 1px solid var(--control-border, var(--stroke)); border-radius: var(--control-radius, .55rem);
-  caret-color: var(--ink);
+  caret-color: var(--accent); box-shadow: var(--control-light);
 }
 input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 input[aria-invalid="true"] { border-color: var(--error); }
@@ -237,12 +235,12 @@ button {
 button:hover:enabled { background: var(--control-hover, var(--user-fill)); }
 .close { display: grid; place-items: center; min-width: 2.75rem; padding: 0; margin-inline-end: -.45rem; color: var(--secondary); }
 .remove { margin-inline: -.5rem auto; color: var(--error); }
-.primary { background: var(--accent); color: var(--on-accent); }
+.primary { border-radius: 2rem; background: var(--primary-fill); color: var(--on-accent); box-shadow: var(--primary-shadow); }
 .primary:hover:enabled { background: var(--button-hover); }
 .danger { color: var(--surface); background: var(--error); }
 .danger:hover:enabled { background: color-mix(in srgb, var(--error) 85%, var(--ink)); }
 button:disabled { color: var(--disabled-ink); cursor: default; }
-.primary:disabled, .danger:disabled { background: var(--disabled-fill); }
+.primary:disabled, .danger:disabled { background: var(--disabled-fill); box-shadow: none; }
 @media (max-width: 32rem) { .time-range { grid-template-columns: 1fr; } }
 @media (max-height: 18rem) {
   .event-editor { max-height: calc(100dvh - .75rem); overflow: auto; }

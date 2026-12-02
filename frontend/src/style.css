@@ -1,6 +1,7 @@
 :root {
   color-scheme: light dark;
-  font: 100%/1.5 "Source Sans 3 Variable", "Segoe UI", sans-serif;
+  font: 100%/1.5 var(--font-sans);
+  font-optical-sizing: auto;
   --page: light-dark(#f7f7f7, #222222);
   --ink: light-dark(#29292b, #efefef);
   --secondary: light-dark(#626264, #bdbdbf);

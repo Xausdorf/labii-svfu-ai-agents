@@ -250,11 +250,15 @@ const groups = computed(() => {
   display: grid; place-items: center; padding: 0;
 }
 .sidebar-toggle { color: var(--secondary); }
-.sidebar-head h2 { margin: 0; font-size: 1.03rem; line-height: 1.3; font-weight: 610; letter-spacing: -.015em; }
+.sidebar-head h2 { margin: 0; font-size: 1.13rem; line-height: 1.25; font-weight: 650; letter-spacing: -.035em; }
 .rail-label { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-row { padding: 0; text-align: start; }
 .sidebar-compose { margin-block: .55rem .9rem; }
-.chat-sidebar .new-chat { font-weight: 570; }
+.chat-sidebar .new-chat {
+  border: 1px solid var(--glass-divider); border-radius: 100vmax; background: var(--user-fill);
+  color: var(--accent); box-shadow: var(--control-light); font-weight: 580;
+}
+.chat-sidebar .new-chat:hover { background: var(--control-hover); border-color: var(--control-border); }
 .sidebar-history {
   display: flex; flex-direction: column; gap: clamp(.3rem, 1.7dvh, 1rem);
   flex: 1; min-height: 0; overflow: clip;
@@ -276,7 +280,7 @@ const groups = computed(() => {
 .subject-list > li:has(.subject-chats) { flex: 0 1 auto; min-height: calc(3 * var(--icon-target)); }
 .general-chat-list { flex: 1; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; padding-inline-start: .8rem; }
-.section-heading h3 { margin: 0; font-size: .9rem; font-weight: 610; }
+.section-heading h3 { margin: 0; color: var(--secondary); font-size: .85rem; font-weight: 600; }
 .section-heading .create-subject { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; color: var(--secondary); }
 .create-subject .icon, .subject-new-chat .icon { width: 1.05rem; height: 1.05rem; }
 .subject-list { margin: 0; padding: 0; list-style: none; }

@@ -53,7 +53,7 @@ export default {
 }
 .formatted-reply pre[data-language]::before {
   content: attr(data-language); display: block; margin-bottom: .5rem;
-  font: 600 .78rem/1.4 "Source Sans 3 Variable", "Segoe UI", sans-serif; color: var(--secondary);
+  font: 600 .78rem/1.4 var(--font-sans); color: var(--secondary);
 }
 .reply-table { max-width: 100%; overflow-x: auto; overflow-wrap: normal; word-break: normal; overscroll-behavior-x: contain; }
 .reply-table table { width: 100%; border-collapse: collapse; font-size: .96em; line-height: 1.45; font-variant-numeric: tabular-nums; }

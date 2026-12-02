@@ -17,6 +17,13 @@ const directory = ref({ models: [], defaultId: "" });
 const loadError = ref("");
 const screen = ref("chat");
 const compact = window.matchMedia("(max-width: 50rem)");
+const pointerGlint = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
+function moveGlint(event) {
+  if (!pointerGlint.matches || event.pointerType === "touch") return;
+  const capsule = event.currentTarget;
+  const bounds = capsule.getBoundingClientRect();
+  capsule.style.setProperty("--glint-x", ((event.clientX - bounds.left) / bounds.width * 100).toFixed(1) + "%");
+}
 const narrow = ref(compact.matches);
 const desktopOpen = ref(true);
 const drawer = ref(null);
@@ -428,7 +435,8 @@ onUnmounted(() => {
         <div v-else-if="screen === 'chat' && activeSubject" class="current-subject" :title="activeSubject.name">
           <Icon name="folder" /><span><span class="sr-only">Предмет — </span>{{ activeSubject.name }}</span>
         </div>
-        <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"><AppearanceControls /></div>
+        <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"
+          @pointermove="moveGlint" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')"><AppearanceControls /></div>
       </header>
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>

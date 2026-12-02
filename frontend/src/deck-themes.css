@@ -1,3 +1,28 @@
+.deck-dialog-title {
+  margin: 0;
+  font-size: clamp(1.42rem, 3.2vw, 1.8rem);
+  font-weight: 570;
+  line-height: 1.15;
+  letter-spacing: -.038em;
+  overflow-wrap: anywhere;
+}
+.deck-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: .45rem;
+  min-height: 2.94rem; padding: .55rem 1.15rem; border: 1px solid var(--control-border);
+  border-radius: 100vmax; background: var(--control-surface); color: var(--accent);
+  box-shadow: var(--control-light); font: inherit; font-weight: 530; line-height: 1.2;
+}
+.deck-action:hover:enabled { background: var(--control-hover); }
+.deck-action--primary {
+  color: var(--on-accent); border-color: var(--accent); background: var(--primary-fill, var(--accent));
+  box-shadow: var(--primary-shadow);
+}
+.deck-action--primary:hover:enabled { background: var(--button-hover); }
+.deck-action--quiet { border-color: transparent; background: transparent; box-shadow: none; }
+.deck-action--icon { flex: none; width: 2.75rem; min-height: 2.75rem; padding: 0; }
+.deck-action:disabled { opacity: .63; cursor: default; }
+@media (forced-colors: active) { .deck-action { border-color: ButtonText; } }
+
 [data-deck-theme="cobalt"] {
   --deck-paper: #283fab;
   --deck-ink: #fbfbff;

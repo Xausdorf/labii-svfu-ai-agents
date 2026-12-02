@@ -112,7 +112,7 @@ function open(event) {
 .error-mark { position: absolute; inset: .05rem .15rem auto auto; font-weight: 700; color: var(--error); }
 .calendar-heading { display: flex; align-items: center; min-height: var(--icon-target); }
 .has-preview .calendar-heading { min-height: 1.8rem; }
-.calendar-icon { display: grid; place-items: center; width: var(--icon-target); }
+.calendar-icon { display: grid; place-items: center; width: var(--icon-target); color: var(--accent); }
 .calendar-icon .icon { width: 1.23rem; height: 1.23rem; }
 .header-clock { color: var(--secondary); font-size: .86rem; font-weight: 550; font-variant-numeric: tabular-nums; }
 .calendar-week {

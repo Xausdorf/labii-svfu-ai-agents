@@ -82,7 +82,7 @@ function leaveRow(id, event) {
 .history-line { position: relative; }
 .history-entry button { border: 0; border-radius: var(--control-radius); background: transparent; font: inherit; color: inherit; }
 .history-entry button:hover { background: var(--control-hover); }
-.open-chat[aria-current] { background: var(--user-fill); }
+.open-chat[aria-current] { background: var(--user-fill); color: var(--accent); box-shadow: var(--control-light); }
 .history-entry button:focus-visible { outline-offset: -2px; }
 .history-entry .open-chat {
   display: block; width: 100%; min-height: 2.55rem; padding: .45rem .8rem; text-align: start;

@@ -202,14 +202,14 @@ button { border: 1px solid transparent; color: var(--ink); background: transpare
 button:hover:enabled { background: var(--control-hover); }
 .icon-button { display: grid; place-items: center; width: 2.75rem; padding: 0; }
 .icon { width: 1.2rem; height: 1.2rem; flex: none; }
-.file-picker { display: flex; align-items: center; gap: .8rem; padding: .9rem; position: relative; border: 1px dashed var(--control-border); border-radius: var(--control-radius); }
+.file-picker { display: flex; align-items: center; gap: .8rem; padding: .9rem; position: relative; border: 1px dashed var(--control-border); border-radius: var(--control-radius); background: var(--control-surface); }
 .file-picker:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .file-picker:hover { background: var(--control-hover); }
 .file-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .file-picker span, .change > span { display: grid; gap: .22rem; min-width: 0; overflow-wrap: anywhere; }
 small, .muted, .subheading, details { color: var(--secondary); font-size: .94rem; }
 .teacher-label { display: grid; gap: .35rem; font-weight: 580; }
-.teacher-label input { width: 100%; min-width: 0; border: 1px solid var(--control-border); color: var(--ink); background: var(--control-surface); font-weight: 400; }
+.teacher-label input { width: 100%; min-width: 0; border: 1px solid var(--control-border); color: var(--ink); background: var(--control-surface); box-shadow: var(--control-light); caret-color: var(--accent); font-weight: 400; }
 .change-list { list-style: none; padding: 0; }
 .batch-selection { display: flex; align-items: center; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
 .batch-selection button { text-decoration: underline; text-underline-offset: .16em; }
@@ -226,8 +226,9 @@ details span { display: block; }
 .warnings { padding-inline-start: 1.2rem; overflow-wrap: anywhere; }
 .error { color: var(--error); }
 footer { justify-content: flex-end; border-top: 1px solid var(--glass-divider); }
-.primary { color: var(--on-accent); background: var(--accent); }
+.primary { border-radius: 2rem; color: var(--on-accent); background: var(--primary-fill); box-shadow: var(--primary-shadow); }
 .primary:hover:enabled { background: var(--button-hover); }
 button:disabled { opacity: .55; cursor: default; }
+.primary:disabled { opacity: 1; background: var(--disabled-fill); color: var(--disabled-ink); box-shadow: none; }
 @media (forced-colors: active) { button, .file-picker { border: 1px solid ButtonText; } }
 </style>

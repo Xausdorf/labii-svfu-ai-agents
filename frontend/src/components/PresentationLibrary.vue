@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
+import PresentationActions from "./PresentationActions.vue";
 import { deletePresentation, generatedPresentation, presentationPrefix, PresentationConflict, readPresentations, writePresentation } from "../presentation-drafts.js";
 import HistoryActionDialog from "./HistoryActionDialog.vue";
 import PresentationBrief from "./PresentationBrief.vue";
@@ -112,7 +113,7 @@ async function save(deck) {
 
 <template>
   <div class="presentation-library" :class="{ 'is-compact': compact }">
-    <button ref="entry" type="button" class="library-entry" aria-haspopup="dialog" @click="browse">
+    <button ref="entry" type="button" class="library-entry deck-action" aria-haspopup="dialog" @click="browse">
       <span>Презентации</span><i aria-hidden="true" />
     </button>
     <PresentationShelf ref="shelf" :items="decks" @browse="browse" @create="open()" @remove="askRemove"
@@ -120,15 +121,18 @@ async function save(deck) {
     <dialog v-if="browsing" ref="library" class="library-dialog glass-surface" aria-labelledby="deck-library-heading"
       @cancel.prevent="closeLibrary" @click.self="closeLibrary">
       <div class="library-panel">
-        <header><h2 id="deck-library-heading" tabindex="-1" autofocus>Презентации</h2>
-          <button type="button" class="library-icon" aria-label="Закрыть библиотеку" @click="closeLibrary"><Icon name="close" /></button>
+        <header><h2 id="deck-library-heading" class="deck-dialog-title" tabindex="-1" autofocus>Презентации</h2>
+          <button type="button" class="deck-action deck-action--icon" aria-label="Закрыть библиотеку" @click="closeLibrary"><Icon name="close" /></button>
         </header>
-        <button type="button" class="library-create" data-library-create @click="open()"><Icon name="plus" />Создать презентацию</button>
+        <button type="button" class="library-create deck-action deck-action--primary" data-library-create @click="open()"><Icon name="plus" />Создать презентацию</button>
         <p v-if="!decks.length">Здесь появятся сохранённые презентации.</p>
         <ul v-else>
           <li v-for="deck in decks" :key="deck.id">
-            <button type="button" data-library-card @click="open(deck)">{{ deck.title }}</button>
-            <button type="button" class="library-icon" :aria-label="'Удалить презентацию «' + deck.title + '»'" @click="askRemove(deck, $event.currentTarget)"><Icon name="trash" /></button>
+            <button type="button" data-library-card @click="open(deck)">
+              <span class="library-cover" aria-hidden="true" :data-deck-theme="deck.theme"><span class="deck-cover-art"></span></span>
+              <span>{{ deck.title }}</span>
+            </button>
+            <PresentationActions :deck="deck" @remove="askRemove(deck, $event)" />
           </li>
         </ul>
         <p v-if="announcement" class="library-status" role="status">{{ announcement }}</p>
@@ -150,8 +154,7 @@ async function save(deck) {
 }
 .presentation-library > p { color: var(--error); }
 .presentation-library .library-status { margin: .4rem 0 0; font-size: .9rem; color: var(--secondary); }
-.library-entry { display: none; align-items: center; gap: .65rem; min-height: 2.75rem; padding: .35rem .8rem;
-  color: var(--ink); border: 1px solid var(--glass-edge); background: var(--control-surface); border-radius: var(--control-radius); font: inherit; }
+.library-entry { display: none; gap: .65rem; min-height: 2.75rem; padding: .4rem 1rem; }
 .library-entry i { width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .is-compact { margin: 0 auto .4rem; }
 .is-compact .library-entry { display: inline-flex; }
@@ -163,15 +166,19 @@ async function save(deck) {
 }
 .library-dialog { color: var(--ink); padding: 0; width: min(32rem, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); border-radius: var(--panel-radius); }
 .library-dialog::backdrop { background: var(--scrim); }
-.library-panel { padding: clamp(.85rem,3vw,1.4rem); }
+.library-panel { padding: clamp(1.1rem, 3.5vw, 1.8rem); }
 .library-panel header, .library-panel li { display: flex; align-items: center; gap: .5rem; justify-content: space-between; }
-.library-panel h2 { margin: 0; font-size: 1.35rem; }
-.library-panel button { min-height: 2.75rem; color: var(--ink); border: 0; background: transparent; border-radius: var(--control-radius); font: inherit; }
-.library-panel button:hover, .library-entry:hover { background: var(--control-hover); }
-.library-panel .library-create { display: inline-flex; align-items: center; gap: .4rem; margin: .4rem 0; padding: .3rem .65rem; background: var(--control-surface); border: 1px solid var(--control-border); }
-.library-panel ul { list-style: none; margin: .4rem 0 0; padding: 0; }
+.library-create { margin: 1rem 0 .45rem; }
+.library-panel ul { list-style: none; margin: .7rem 0 0; padding: 0; }
 .library-panel li { padding-block: .2rem; border-top: 1px solid var(--glass-divider); }
-.library-panel [data-library-card] { flex: 1; min-width: 0; padding: .4rem; text-align: start; overflow-wrap: anywhere; }
-.library-panel .library-icon { flex: none; min-width: 2.75rem; display: grid; place-items: center; }
+.library-panel [data-library-card] {
+  display: flex; align-items: center; gap: .85rem; flex: 1; min-width: 0; min-height: 3.5rem; padding: .35rem;
+  border: 0; border-radius: .75rem; background: transparent; color: var(--ink);
+  font: inherit; font-weight: 500; text-align: start; overflow-wrap: anywhere;
+}
+.library-panel [data-library-card]:hover { color: var(--accent); background: var(--control-hover); }
+.library-cover { position: relative; flex: none; width: 3.5rem; aspect-ratio: 16 / 9; overflow: hidden;
+  background: var(--deck-paper, var(--control-surface)); border: 1px solid var(--glass-divider); border-radius: .4rem; }
 .library-panel .icon { width: 1.1rem; height: 1.1rem; }
+:global([data-low-vision] .library-cover) { display: none; }
 </style>
