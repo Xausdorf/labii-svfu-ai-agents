@@ -35,14 +35,18 @@ jobs:
         run: |
           set -euo pipefail
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')
-          merged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" |
+          if [[ $main_sha != "$RELEASE_SHA" || $GITHUB_SHA != "$RELEASE_SHA" ]]; then
+            echo "Skipped superseded revision $RELEASE_SHA." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          merged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" |
             jq -s --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" \
               'any(.[][]; .merged_at != null and .base.ref == "main" and .base.repo.full_name == $repo and .merge_commit_sha == $sha)')
-          if [[ $main_sha == "$RELEASE_SHA" && $GITHUB_SHA == "$RELEASE_SHA" && $merged == true ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipped: this revision is no longer current or did not enter main via a merged PR." >> "$GITHUB_STEP_SUMMARY"
+          if [[ $merged != true ]]; then
+            echo "::error::Could not verify a merged pull request for current main $RELEASE_SHA."
+            exit 1
           fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
       - name: Download artifact from the successful main run
         if: steps.gate.outputs.publish == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -82,4 +86,8 @@ jobs:
               ta-release@136.234.124.199 "deploy $RELEASE_SHA $digest"
           curl --fail --silent --show-error --retry 3 --max-time 15 \
             https://assistant.dimkolya.ru/api/workspace | jq -e '.clockMode == "live" and (.courses | type == "array")'
+          tar -xOzf "$archive" teaching_assistant/static/dist/index.html > "$dir/expected.html"
+          curl --fail --silent --show-error --retry 3 --max-time 15 \
+            https://assistant.dimkolya.ru/ --output "$dir/served.html"
+          cmp "$dir/expected.html" "$dir/served.html"
           echo "Published \`$RELEASE_SHA\` to https://assistant.dimkolya.ru." >> "$GITHUB_STEP_SUMMARY"
