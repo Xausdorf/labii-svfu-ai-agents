@@ -13,6 +13,10 @@ export function generatedPresentation({ title, slides }, count) {
   };
 }
 
+export function presentationsForSubject(decks, subjectId) {
+  return subjectId ? decks.filter(deck => deck.subjectId === subjectId) : decks;
+}
+
 export function editedPresentation(deck, slides) {
   const retained = slides.filter(slide => slide.title.trim() || slide.body.trim()).map(slide => ({ ...slide }));
   if (!retained.length) throw new Error("Добавьте заголовок или текст хотя бы на один слайд.");

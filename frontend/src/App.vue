@@ -7,6 +7,8 @@ import AccountView from "./components/AccountView.vue";
 import HistoryActionDialog from "./components/HistoryActionDialog.vue";
 import ScheduleCalendar from "./components/ScheduleCalendar.vue";
 import PresentationLibrary from "./components/PresentationLibrary.vue";
+import PresentationChat from "./components/PresentationChat.vue";
+import { usePresentationChats } from "./presentation-chats.js";
 import Icon from "./components/Icon.vue";
 import { useChatHistory } from "./chat-history.js";
 import { useCalendar } from "./use-calendar.js";
@@ -69,22 +71,17 @@ function post(url, data, owner) {
   });
 }
 
-function generatePresentation(brief, signal) {
-  return request("/api/presentations/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Account-Id": profile.value.id },
-    body: JSON.stringify({ ...brief, subjectId: active.value?.subjectId || undefined }),
-    signal,
-  });
-}
-
 const history = useChatHistory(post, () => directory.value.defaultId || workspace.value?.model || "demo");
+const presentations = usePresentationChats(history, post);
+const { decks: serverDecks, turns: presentationTurns } = presentations;
 const { active, recent, subjects, profile, error: saveError } = history;
 const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
 const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
 const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
+const subjectHeader = computed(() => screen.value === "chat" && activeSubject.value);
+const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
 const answering = computed(() => history.chats.value.some(chat => chat.busy));
@@ -121,6 +118,7 @@ async function start(snapshot, useAddress = true) {
     });
     await Promise.all([settingsReady, history.open(account)]);
     if (version === sessionVersion) {
+      presentations.load(account);
       routeReady = true;
       if (useAddress) restoreRoute();
       else writeRoute("replaceState");
@@ -133,7 +131,20 @@ async function start(snapshot, useAddress = true) {
 function chooseModel(id) {
   if (!active.value || active.value.busy || !directory.value.models.some(model => model.id === id)) return;
   active.value.modelId = id;
-  history.changed(active.value);
+  if (active.value.type !== "presentation") history.changed(active.value);
+}
+
+async function createPresentation(fields) {
+  const chat = await presentations.create(fields);
+  navigate("chat", chat.id);
+  if (!chat.messages.length) presentations.turn(chat, chat.brief);
+}
+
+function moveChat(id, subjectId) {
+  const chat = history.chats.value.find(item => item.id === id);
+  if (chat?.type !== "presentation") return history.moveChat(id, subjectId);
+  if (chat.busy) throw new Error("Дождитесь ответа перед перемещением презентации.");
+  return presentations.update("move", { chatId: id, subjectId, expectedRevision: chat.revision });
 }
 
 async function accountAction(command, data) {
@@ -227,6 +238,8 @@ function writeRoute(method) {
   if (!routeReady || !active.value) return;
   const url = new URL(window.location.href);
   url.searchParams.set("chat", active.value.id);
+  if (activeSubject.value) url.searchParams.set("subject", activeSubject.value.id);
+  else url.searchParams.delete("subject");
   if (screen.value === "account") url.searchParams.set("view", "account");
   else url.searchParams.delete("view");
   if (url.href === window.location.href && window.history.state?.assistantPosition === routePosition) return;
@@ -239,6 +252,7 @@ function restoreRoute() {
   const params = new URLSearchParams(window.location.search);
   const id = params.get("chat");
   if (id && history.chats.value.some(chat => chat.id === id)) history.select(id);
+  else if (params.has("subject")) history.newChat(subjects.value.find(item => item.id === params.get("subject"))?.id ?? null);
   screen.value = params.get("view") === "account" ? "account" : "chat";
   writeRoute("replaceState");
 }
@@ -271,7 +285,11 @@ function onPopState(event) {
 
 function navigate(target, id) {
   if (changingAccount.value || !profile.value) return;
-  if (target === "new") history.newChat(id || null);
+  if (target === "subject") {
+    const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === id && !chat.messages.length && !chat.title);
+    if (draft) history.select(draft.id);
+    else history.newChat(id);
+  } else if (target === "new") history.newChat(id || null);
   else if (target === "chat" && id) history.select(id);
   screen.value = target === "account" ? "account" : "chat";
   writeRoute("pushState");
@@ -280,8 +298,8 @@ function navigate(target, id) {
 
 // Deletion or a server-side revision conflict can select another chat without a navigation click.
 watch(() => active.value?.id, () => writeRoute("replaceState"));
-watch([screen, chatTitle], () => {
-  const name = screen.value === "account" ? "Личный кабинет" : chatTitle.value || "Новый чат";
+watch([screen, chatTitle, activeSubject], () => {
+  const name = screen.value === "account" ? "Личный кабинет" : chatTitle.value || activeSubject.value?.name || "Новый чат";
   document.title = name + " · Ассистент преподавателя";
 }, { immediate: true });
 
@@ -300,6 +318,7 @@ function openHistoryAction(kind, id) {
     if (!chat) return;
     action.title = chat.title || "Новый чат";
     action.subjectId = chat.subjectId || null;
+    if (kind === "delete") action.linkedChat = chat.type === "presentation";
     if (kind === "rename-chat") action.expectedName = history.chats.value.find(item => item.id === id).title;
   }
   actionOpener = document.activeElement;
@@ -315,7 +334,7 @@ async function dropChat(id, subjectId) {
   dropError.value = "";
   announcement.value = "";
   try {
-    await history.moveChat(id, subjectId);
+    await moveChat(id, subjectId);
     if (move === lastDrop && owner === profile.value?.id) announcement.value = actionAnnouncements.move;
   } catch (error) {
     if (move === lastDrop && owner === profile.value?.id && (drawerOpen.value || error.message !== saveError.value)) {
@@ -325,6 +344,7 @@ async function dropChat(id, subjectId) {
 }
 
 const sidebarActions = {
+  "open-subject": id => navigate("subject", id),
   "open-calendar": openCalendar,
   "retry-calendar": () => calendar.retryPreview(),
   "create-subject": () => openHistoryAction("create"),
@@ -339,11 +359,11 @@ const sidebarActions = {
 async function submitHistoryAction(action, value) {
   if (action.owner !== profile.value?.id) throw new Error("Профиль изменился. Откройте историю ещё раз.");
   if (action.kind === "create") return history.createSubject(value, action.id);
-  if (action.kind === "move") return history.moveChat(action.id, value);
+  if (action.kind === "move") return moveChat(action.id, value);
   try {
     if (action.kind === "rename-chat") return await history.renameChat(action.id, value, action.expectedName);
     if (action.kind === "rename-subject") return await history.renameSubject(action.id, value, action.expectedName);
-    if (action.kind === "delete") return await history.remove(action.id);
+    if (action.kind === "delete") return action.linkedChat ? await presentations.remove(action.id) : await history.remove(action.id);
     throw new Error("Действие с историей недоступно.");
   } catch (error) {
     if (action.owner !== profile.value?.id) throw error;
@@ -424,31 +444,36 @@ onUnmounted(() => {
         @account="navigate('account')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
     </dialog>
     <main class="workspace" aria-label="Помощник преподавателя вуза">
-      <header class="workspace-bar">
-        <button v-if="profile && narrow" ref="menuButton" class="open-sidebar glass-surface" aria-controls="chat-sidebar"
+      <header class="workspace-bar" :class="{ 'subject-bar glass-surface': subjectHeader }"
+        @pointermove="subjectHeader && moveGlint($event)" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')">
+        <button v-if="profile && narrow" ref="menuButton" class="open-sidebar" :class="{ 'glass-surface': !subjectHeader }" aria-controls="chat-sidebar"
           aria-haspopup="dialog" :aria-expanded="drawerOpen" aria-label="Открыть историю чатов и личный кабинет" title="История чатов и личный кабинет" @click="openSidebar">
           <Icon name="panel" />
         </button>
-        <div v-if="headerChat" class="current-subject current-chat" :title="chatTitle">
-          <span>{{ chatTitle }}</span>
+        <div v-if="subjectHeader" class="current-subject subject-identity">
+          <button type="button" class="leave-subject" title="Выйти из предмета" aria-label="Выйти из предмета и показать все презентации"
+            @click="navigate('new')"><i aria-hidden="true"></i></button>
+          <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
-        <div v-else-if="screen === 'chat' && activeSubject" class="current-subject" :title="activeSubject.name">
-          <Icon name="folder" /><span><span class="sr-only">Предмет — </span>{{ activeSubject.name }}</span>
-        </div>
-        <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"
+        <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
+        <div class="appearance-control" :class="{ 'glass-surface': !subjectHeader }" role="group" aria-label="Оформление чата"
           @pointermove="moveGlint" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')"><AppearanceControls /></div>
       </header>
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
+      <PresentationChat v-else-if="active?.type === 'presentation' && profile && workspace" :key="profile.id + '/' + active.id" :chat="active"
+        :models="availableModels" :deck="activeDeck" :turn="presentationTurns.get(active.id)" :send="presentations.turn"
+        :save="presentations.update" @select-model="chooseModel" />
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
         :profile="profile" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
         :courses="workspace.courses" :request="request" @select-model="chooseModel">
         <template #presentations="{ compact: compactLibrary }">
           <PresentationLibrary v-if="profile" :key="profile.id" :owner="profile.id" :models="availableModels" :compact="compactLibrary"
-            :model-id="active.modelId || directory.defaultId" :generate="generatePresentation" />
+            :model-id="active.modelId || directory.defaultId" :subjects="subjects" :subject-id="active.subjectId"
+            :server-decks="serverDecks" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
         </template>
       </ChatPanel>
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
@@ -490,6 +515,20 @@ onUnmounted(() => {
 .current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .current-chat { color: var(--ink); font-weight: 600; }
 .current-subject .icon { width: 1rem; height: 1rem; }
+.workspace-bar.subject-bar {
+  --rim: 3px; z-index: 1; align-self: center; gap: .45rem;
+  width: min(var(--column), calc(100% - 2 * var(--frame-gap)));
+  margin: var(--frame-gap) 0 .45rem; padding: .3rem .45rem;
+  min-height: 3.65rem; border-radius: 100vmax;
+}
+.subject-bar .open-sidebar { border: 0; background: transparent; }
+.subject-identity { flex: 1; gap: .25rem; color: var(--ink); font-size: clamp(1.05rem, 2vw, 1.3rem);
+  font-weight: 580; letter-spacing: -.025em; }
+.leave-subject { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem;
+  padding: 0; border: 0; background: transparent; border-radius: 50%; color: var(--secondary); }
+.leave-subject:hover, .subject-bar .open-sidebar:hover { color: var(--accent); background: var(--control-hover); }
+.leave-subject i { width: .56rem; height: .56rem; transform: rotate(-135deg); border: solid currentColor; border-width: 1.7px 1.7px 0 0; }
+.subject-identity > span { min-width: 0; }
 .workspace-loading { margin: auto; color: var(--secondary); }
 .calendar-dialog {
   width: min(78rem, calc(100% - 2rem)); height: min(52rem, calc(100dvh - 2rem)); max-width: none; max-height: none;
@@ -548,9 +587,16 @@ onUnmounted(() => {
 }
 @media (max-width: 32rem) {
   .app-shell { --frame-gap: .5rem; }
-  .workspace-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .375rem; }
+  .workspace-bar:not(.subject-bar) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .375rem; }
   .open-sidebar { grid-area: 1 / 1; }
   .workspace-bar .appearance-control { grid-area: 1 / 2; justify-self: end; }
   .current-subject { grid-area: 2 / 1 / 3 / -1; padding-inline: .25rem; }
+}
+@media (max-width: 38rem) {
+  .workspace-bar.subject-bar { padding: .2rem; gap: 0; min-height: 3.15rem; }
+  .subject-bar .current-subject { padding: 0; gap: 0; }
+  .subject-bar :deep(.low-vision-toggle) { width: 2.75rem; padding: 0; }
+  .subject-bar :deep(.vision-label), .subject-bar :deep(.vision-short), .subject-bar :deep(.vision-check) { display: none; }
+  .subject-bar :deep(.vision-symbol) { display: inline; }
 }
 </style>

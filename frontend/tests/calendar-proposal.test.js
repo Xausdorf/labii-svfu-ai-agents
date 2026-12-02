@@ -28,6 +28,7 @@ test("браузер принимает только поддерживаемы�
   const file = new File([expected], "Расписание.CSV");
   assert.equal(fileError(file), "");
   assert.deepEqual(Buffer.from(await encodeFile(file), "base64"), expected);
-  assert.ok(fileError({ name: "таблица.xls", size: 1 }));
+  assert.equal(fileError({ name: "таблица.xls", size: 1 }), "");
+  assert.ok(fileError({ name: "программа.exe", size: 1 }));
   assert.ok(fileError({ name: "таблица.xlsx", size: 1024 * 1024 + 1 }));
 });

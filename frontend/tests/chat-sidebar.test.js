@@ -10,6 +10,7 @@ import vue from "@vitejs/plugin-vue";
 async function sidebarApp(entry = "src/App.vue", screenOverrides = {}) {
   const screens = {
     ChatPanel: '<script setup>defineProps(["chat"])</script><template><h1 :data-active-chat="chat.id">Чат</h1></template>',
+    PresentationChat: '<template><h1>Чат презентации</h1></template>',
     AccountView: '<template><h1 id="account-heading">Кабинет</h1></template>',
     AppearanceControls: "<template><span /></template>",
     ...screenOverrides,
@@ -322,8 +323,15 @@ test("предметы и удаление работают из боковой 
       assert.equal(subjectName.attrs.value.trim(), "Математика");
       await submit();
       assert.deepEqual(writes.at(-1), ["/api/subjects/rename", { id: subject.id, name: "Математика", expectedName: "Линейная алгебра" }]);
-      assert.equal(attr("data-subject-toggle", subject.id).attrs.title, "Математика");
+      assert.equal(attr("data-open-subject", subject.id).attrs.title, "Математика");
       assert.equal(dialog(), undefined);
+      await click(attr("aria-label", "Выйти из предмета и показать все презентации"));
+      assert.equal(JSON.parse(sessionStorage.getItem("teaching-assistant.active-chat.v2")).subjectId, null);
+      await openDrawer();
+      await click(attr("data-open-subject", subject.id));
+      assert.equal(window.location.searchParams.get("subject"), subject.id);
+      assert.equal(renderedText(find(host, n => n.attrs.class?.includes("subject-identity"))), "Математика");
+      await openDrawer();
 
       await click(attr("data-chat-actions", oldChat.id));
       await click(attr("data-rename-chat", oldChat.id));

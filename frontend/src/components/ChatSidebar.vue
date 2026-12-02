@@ -20,7 +20,7 @@ const props = defineProps({
   collapsed: Boolean,
   mobile: Boolean,
 });
-const emit = defineEmits(["new-chat", "open-chat", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle"]);
+const emit = defineEmits(["new-chat", "open-chat", "open-subject", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle"]);
 const actionsId = ref(null);
 const dragType = "application/x-teaching-assistant-chat";
 const dragId = ref(null);
@@ -96,7 +96,10 @@ async function revealSubjects() {
   await nextTick();
   if (!props.collapsed) subjectHeading.value?.focus();
 }
-watch([currentSubject, () => props.activeId], ([id]) => openSubject(id), { immediate: true });
+watch([currentSubject, () => props.activeId], ([id], [previous]) => {
+  if (previous && id && previous !== id) expanded.value.delete(previous);
+  openSubject(id);
+}, { immediate: true });
 watch(() => props.collapsed, () => { actionsId.value = null; resetDrag(); });
 
 const subjectChats = computed(() => {
@@ -172,10 +175,14 @@ const groups = computed(() => {
             @dragenter="hoverTarget(subject.id, $event)" @dragover="hoverTarget(subject.id, $event)"
             @dragleave="leaveTarget(subject.id, $event)" @drop="dropChat(subject.id, $event)">
             <div class="subject-row">
-              <button type="button" class="subject-toggle" :class="{ selected: currentSubject === subject.id && !isAccount }"
-                :title="subject.name" :data-subject-toggle="subject.id" :aria-expanded="expanded.has(subject.id)"
-                :aria-controls="'subject-' + subject.id" @click="toggleSubject(subject.id)">
-                <Icon name="folder" /><span>{{ subject.name }}</span><i class="disclosure" aria-hidden="true"></i>
+              <button type="button" class="subject-open" :class="{ selected: currentSubject === subject.id && !isAccount }"
+                :title="subject.name" :data-open-subject="subject.id" :aria-current="currentSubject === subject.id && !isAccount ? 'location' : undefined"
+                @click="openSubject(subject.id); emit('open-subject', subject.id)">
+                <Icon name="folder" /><span>{{ subject.name }}</span>
+              </button>
+              <button type="button" class="subject-toggle" :data-subject-toggle="subject.id" :aria-expanded="expanded.has(subject.id)"
+                :aria-controls="'subject-' + subject.id" :aria-label="'Чаты предмета «' + subject.name + '»'" @click="toggleSubject(subject.id)">
+                <i class="disclosure" aria-hidden="true"></i>
               </button>
               <button v-if="!collapsed" type="button" class="rename-subject" :data-rename-subject="subject.id"
                 :aria-label="'Переименовать предмет «' + subject.name + '»'" title="Переименовать предмет"
@@ -292,20 +299,21 @@ const groups = computed(() => {
 .move-error span { flex: 1; align-self: center; font-size: .9rem; overflow-wrap: anywhere; }
 .move-error button { display: grid; flex: none; place-items: center; width: var(--icon-target); height: var(--icon-target); padding: 0; }
 .move-error .icon { width: 1rem; height: 1rem; }
-.subject-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.subject-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
 .subject-row .rename-subject {
   display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0;
   opacity: 0; pointer-events: none; color: var(--secondary);
 }
 .rename-subject .icon { width: 1rem; height: 1rem; }
 .subject-row:is(:hover, :focus-within) .rename-subject { opacity: 1; pointer-events: auto; }
-.subject-toggle, .subject-new-chat {
+.subject-open, .subject-new-chat {
   display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 2.5rem; padding: .4rem .8rem; text-align: start;
 }
-.subject-toggle .icon { flex: none; width: 1.1rem; height: 1.1rem; color: var(--secondary); }
-.subject-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.subject-toggle.selected { font-weight: 580; }
-.disclosure { flex: none; margin-inline: auto .15rem; width: .42rem; height: .42rem;
+.subject-open .icon { flex: none; width: 1.1rem; height: 1.1rem; color: var(--secondary); }
+.subject-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-sidebar .subject-open.selected { color: var(--accent); background: var(--user-fill); font-weight: 580; }
+.subject-row .subject-toggle { display: grid; place-items: center; width: 2rem; min-height: 2.5rem; }
+.disclosure { flex: none; width: .42rem; height: .42rem;
   border: solid var(--secondary); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .subject-toggle[aria-expanded="true"] .disclosure { transform: rotate(135deg); }
 .subject-content { margin-inline-start: 1.28rem; border-inline-start: 1px solid color-mix(in srgb, var(--stroke) 48%, transparent); padding-inline-start: .2rem; }
@@ -354,7 +362,8 @@ const groups = computed(() => {
   .chat-sidebar button { transition: background-color 120ms ease-out; }
 }
 @media (hover: none), (any-pointer: coarse) {
-  .subject-toggle, .chat-sidebar .subject-new-chat { min-height: max(44px, 2.75rem); }
+  .subject-open, .subject-row .subject-toggle, .chat-sidebar .subject-new-chat { min-height: max(44px, 2.75rem); }
+  .subject-row .subject-toggle { width: max(44px, 2.75rem); }
   .section-heading .create-subject, .subject-row .rename-subject { width: max(44px, 2.75rem); height: max(44px, 2.75rem); }
   .subject-row .rename-subject { opacity: 1; pointer-events: auto; }
 }

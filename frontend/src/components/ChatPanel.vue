@@ -6,6 +6,7 @@ const inFlight = new WeakMap();
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { assistantMessage, emptyAnswer } from "../chat-messages.js";
+import { encodeFile } from "../calendar-proposal.js";
 import AssistantReply from "./AssistantReply.vue";
 import CopyReply from "./CopyReply.vue";
 import Composer from "./Composer.vue";
@@ -32,7 +33,7 @@ const composer = ref(null);
 const proposal = ref(null);
 let opener;
 
-function showProposal(message = null) {
+function showProposal(message) {
   if (!props.profile || proposal.value) return;
   opener = document.activeElement;
   proposal.value = { message };
@@ -47,12 +48,8 @@ function applied(result) {
   const target = proposal.value?.message;
   const summary = "Сохранено изменений: " + result.applied + "."
     + (result.skipped ? " Уже учтено в расписании: " + result.skipped + "." : "");
-  if (target) {
-    delete target.calendarChanges;
-    target.text = summary;
-  } else {
-    props.chat.messages.push({ role: "user", text: "Импорт расписания" }, { role: "assistant", text: summary });
-  }
+  delete target.calendarChanges;
+  target.text = summary;
   props.persist(props.chat);
   closeProposal();
   scrollToReply();
@@ -80,17 +77,20 @@ watch(busy, async (pending, previous) => {
 
 async function ask(text, selectedGroup) {
   const chat = props.chat;
-  if (chat.busy || !text.trim()) return;
+  const file = !selectedGroup && chat.draftFile;
+  if (chat.busy || (!text.trim() && !file)) return;
   if (selectedGroup) composer.value?.focus?.();
   const model = chat.modelId;
   const local = model ? model !== "demo" : props.mode === "local";
   const last = chat.messages.at(-1);
-  if (!selectedGroup && last?.stopped && last.request?.model === model
+  if (!file && !selectedGroup && last?.stopped && last.request?.model === model
+    && (!last.request.attachmentName || chat.retryFile)
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();
   const reply = normalized(text);
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
-  const group = !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+  const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
+  const group = !file && !attachmentId && !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
     || (local && last?.question && matchingCourse?.group));
   const question = (group && typeof last?.question === "string" && last.question) || text;
   const day = ((group || last?.calendarClarification) && last?.day) || props.day;
@@ -100,9 +100,11 @@ async function ask(text, selectedGroup) {
       role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
     }));
 
-  const payload = { question, group: group || undefined, day, model, history, subjectId: chat.subjectId ?? null, sentAt: Date.now() };
-  chat.messages.push({ role: "user", text, pending: payload });
-  if (!selectedGroup) chat.draft = "";
+  const payload = { question, group: group || undefined, day, model, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
+    chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) };
+  chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });
+  chat.retryFile = file || null;
+  if (!selectedGroup) { chat.draft = ""; chat.draftFile = null; }
   scrollToReply();
   await send(chat, payload);
 }
@@ -110,7 +112,8 @@ async function ask(text, selectedGroup) {
 function retry() {
   const chat = props.chat;
   const last = chat.messages.at(-1);
-  if (chat.busy || last?.role !== "service" || typeof last.request?.question !== "string") return;
+  if (chat.busy || last?.role !== "service" || typeof last.request?.question !== "string"
+      || (last.request.attachmentName && !chat.retryFile)) return;
   composer.value?.focus?.();
   if (last.stopped && chat.draft === chat.messages.at(-2)?.text) chat.draft = "";
   // Preserve the context of a legacy request on all subsequent attempts.
@@ -140,17 +143,25 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     persist(chat);
   }
   controller.signal.addEventListener("abort", () => {
-    if (!chat.draft && userMessage?.role === "user") chat.draft = userMessage.text;
+    if (!chat.draft && userMessage?.role === "user") chat.draft = payload.question;
     finish({ role: "service", text: "Ответ остановлен.", request: payload, stopped: true });
   }, { once: true });
   try {
     const headers = { "Content-Type": "application/json" };
     if (props.profile) headers["X-Account-Id"] = props.profile.id;
-    const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(payload), signal: controller.signal });
+    const { attachmentName, ...body } = payload;
+    if (attachmentName) {
+      body.attachment = { filename: attachmentName, content: await encodeFile(chat.retryFile) };
+      if (controller.signal.aborted) return;
+    }
+    const result = await request("/api/ask", { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
+    if (controller.signal.aborted) return;
+    chat.retryFile = null;
     finish(assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result));
   } catch (error) {
-    finish({ role: "service", text: error?.message || "Не удалось получить ответ.", request: payload });
+    finish({ role: "service", text: error?.message || "Не удалось получить ответ.",
+      ...(error?.code === "attachment_expired" ? {} : { request: payload }) });
   }
 }
 </script>
@@ -168,13 +179,17 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           v-show="!(busy && message.role === 'service' && index === messages.length - 1)">
           <template v-if="message.role === 'service'">
             <p :class="message.stopped ? 'request-status' : 'request-error'">{{ message.text }}</p>
-            <button v-if="index === messages.length - 1 && message.request?.question" type="button"
+            <button v-if="index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)" type="button"
               class="choice-button retry-button" :disabled="busy" @click="retry">Повторить вопрос</button>
+            <p v-else-if="index === messages.length - 1 && message.request?.attachmentName" class="request-status">Прикрепите файл «{{ message.request.attachmentName }}» повторно.</p>
           </template>
           <template v-else>
             <span class="message-author sr-only">{{ message.role === "user" ? "Вы" : "Ассистент" }}</span>
             <AssistantReply v-if="message.role === 'assistant'" :text="message.text" />
-            <div v-else class="message-body">{{ message.text }}</div>
+            <template v-else>
+              <span v-if="message.attachmentName" class="sent-file"><Icon name="file" />{{ message.attachmentName }}</span>
+              <div v-if="message.text !== message.attachmentName" class="message-body">{{ message.text }}</div>
+            </template>
           </template>
           <a v-if="message.presentation" :href="message.presentation" class="choice-button presentation-download" download>
             <Icon name="file" /> Скачать презентацию PPTX
@@ -203,7 +218,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     <div class="composer-dock">
       <Composer ref="composer" :disabled="busy" :model-label="modelLabel" :show-example="!messages.length"
         :models="models" :model-id="chat.modelId" :draft="chat.draft" @update:draft="chat.draft = $event"
-        @select-model="emit('select-model', $event)" @send="ask" @stop="stop" @import-schedule="showProposal()" />
+        :attachment="chat.draftFile" @update:attachment="chat.draftFile = $event"
+        @select-model="emit('select-model', $event)" @send="ask" @stop="stop" />
     </div>
     <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
       :model="chat.modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
@@ -215,6 +231,9 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
 .request-status { color: var(--secondary); }
 .source-link { display: inline-block; padding-block: .35rem; color: var(--accent); text-underline-offset: .15em; }
 .retry-button { margin-block-start: .45rem; }
+.sent-file { display: flex; align-items: center; gap: .45rem; font-size: .9rem; overflow-wrap: anywhere; }
+.sent-file .icon { width: 1rem; height: 1rem; flex: none; }
+.sent-file + .message-body { margin-block-start: .35rem; }
 .presentation-download { display: inline-flex; align-items: center; gap: .45rem; margin-block: .65rem; text-decoration: none; }
 .presentation-download svg { width: 1rem; height: 1rem; }
 </style>

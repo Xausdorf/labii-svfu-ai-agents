@@ -5,7 +5,6 @@ import hmac
 import json
 import re
 import secrets
-from datetime import timezone
 from threading import BoundedSemaphore
 from time import sleep
 from uuid import UUID, uuid4
@@ -17,8 +16,10 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
+from .chat_records import CHAT_ROWS, chat_record as _chat, owned_chat as _owned_chat, presentation_record
 from .db import connect
 from .memory import observe_memories
+from .presentation_store import PRESENTATION_ACTIONS
 
 
 SESSION_LIFETIME = 30 * 24 * 60 * 60
@@ -87,20 +88,14 @@ def _new_guest(db):
 def _snapshot(db, owner):
     profile = db.execute("SELECT id, login, display_name FROM profiles WHERE id = %s FOR SHARE", (owner,)).fetchone()
     subjects = db.execute("SELECT id::text, name FROM subjects WHERE owner = %s ORDER BY position", (owner,))
-    rows = db.execute("SELECT * FROM chats WHERE owner = %s ORDER BY updated_at DESC, id", (owner,))
+    rows = db.execute(CHAT_ROWS + " WHERE c.owner = %s ORDER BY c.updated_at DESC, c.id", (owner,)).fetchall()
     return {
         "profile": {"id": profile["id"], "login": profile["login"], "displayName": profile["display_name"],
                     "guest": profile["login"] is None},
         "subjects": [dict(row) for row in subjects],
         "chats": [_chat(row) for row in rows],
+        "presentations": [presentation_record(row) for row in rows if row["slides"]],
     }
-
-
-def _chat(row):
-    return {"id": row["id"], "title": row["title"], "modelId": row["model_id"],
-            "subjectId": str(row["subject_id"]) if row["subject_id"] else None,
-            "updatedAt": row["updated_at"].astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
-            "revision": row["revision"], "messages": row["messages"]}
 
 
 def _subject_id(value):
@@ -165,13 +160,6 @@ def _was_deleted(db, owner, chat_id):
     return db.execute("SELECT 1 FROM deleted_chats WHERE owner=%s AND id=%s", (owner, chat_id)).fetchone() is not None
 
 
-def _owned_chat(db, owner, chat_id):
-    existing = db.execute("SELECT * FROM chats WHERE id = %s", (chat_id,)).fetchone()
-    if existing and existing["owner"] != owner:
-        raise AccountError("Чат недоступен.", 404, "chat_unavailable")
-    return existing
-
-
 def _revision_conflict(existing):
     return AccountError("Версия чата изменилась. Загрузите актуальную историю.", 409, "revision_conflict",
                         chat=_chat(existing) if existing else None)
@@ -232,6 +220,8 @@ def _save_chat(db, owner, data):
         raise AccountError("История этого чата слишком велика. Начните новый чат.", 413)
     existing = _owned_chat(db, owner, chat_id)
     subject_id = str(existing["subject_id"]) if existing and existing["subject_id"] else None
+    if existing and existing["brief"] is not None:
+        raise AccountError("Откройте чат презентации, чтобы сохранить правки.", 409, "presentation_chat")
     previous_subject_id = subject_id
     if "subjectId" in data:
         subject_id = data["subjectId"]
@@ -260,6 +250,7 @@ def _save_chat(db, owner, data):
 
 
 _OWNED_ACTIONS = {
+    **PRESENTATION_ACTIONS,
     "observe_memories": observe_memories,
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,
     "create_subject": _create_subject, "rename_subject": _rename_subject,

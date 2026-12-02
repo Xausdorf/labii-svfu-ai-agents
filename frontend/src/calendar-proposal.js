@@ -20,10 +20,36 @@ export function validChanges(changes) {
   });
 }
 
+export const attachmentTypes = ".xls,.xlsx,.csv,.tsv,.pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp";
+
 export function fileError(file) {
-  if (!file || !file.size) return "Выберите непустой файл с расписанием.";
-  if (!/\.(csv|xlsx|pdf)$/i.test(file.name)) return "Выберите таблицу Excel, CSV или текстовый PDF.";
-  return file.size > 1024 * 1024 ? "Файл больше 1 МБ. Сохраните отдельно нужную часть расписания." : "";
+  if (!file || !file.size) return "Выберите непустой файл.";
+  if (!attachmentTypes.split(",").includes(file.name.match(/\.[^.]+$/u)?.[0].toLowerCase()))
+    return "Поддерживаются Excel, CSV, TSV, PDF, Word (.docx), текст, PNG, JPEG и WebP.";
+  return file.size > 1024 * 1024 ? "Файл больше 1 МБ. Приложите нужные страницы или уменьшите изображение." : "";
+}
+
+// Phone photos frequently exceed the upload limit. Resize them locally before transmission.
+export async function preparePhoto(file) {
+  if (!/\.(?:png|jpe?g|webp)$/iu.test(file.name) || file.size <= 1024 * 1024
+      || file.size > 24 * 1024 * 1024 || typeof createImageBitmap !== "function") return file;
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 2600 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    for (const quality of [.9, .75, .6]) {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (blob?.size && blob.size <= 1024 * 1024)
+        return new File([blob], file.name.replace(/\.[^.]+$/u, ".jpg"), { type: blob.type });
+    }
+    return file;
+  } finally { image.close(); }
 }
 
 export async function encodeFile(file) {

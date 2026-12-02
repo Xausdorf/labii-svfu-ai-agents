@@ -33,6 +33,10 @@ sudo systemd-run --quiet --wait --collect --pty \
 
 ## Проверка и обслуживание
 
+В чате можно прикрепить один файл до 1 МиБ. Если фотография крупнее, браузер пытается уменьшить её до отправки. Сервер читает таблицы XLS/XLSX/CSV/TSV, текст TXT/MD, абзацы и таблицы DOCX, PDF и изображения PNG/JPEG/WebP. PDF с текстом может содержать до 40 страниц, из них до восьми могут требовать распознавания. Фото и сканы обрабатываются в отдельном процессе на CPU. Качество распознавания зависит от чёткости и расположения колонок. Перед добавлением пар преподаватель сверяет даты, время и предметы в предпросмотре.
+
+Среда выпуска устанавливает PDFium и Tesseract через `requirements.txt`. Русская и английская модели входят в `teaching_assistant/tessdata` вместе с лицензией Apache-2.0. [Источник моделей Tesseract](https://github.com/tesseract-ocr/tessdata_fast/tree/65727574dfcd264acbb0c3e07860e4e9e9b22185)
+
 ```sh
 systemctl status teaching-assistant.service --no-pager
 docker compose -f /srv/teaching-assistant/compose.yaml ps

@@ -10,15 +10,19 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     choices: Array.isArray(choices) ? choices.filter(c => typeof c === "string" && c.trim()) : [],
     ...(typeof presentation === "string" && /^\/api\/presentations\/[a-f0-9]{32}$/u.test(presentation)
       ? { presentation } : {}),
+    ...(typeof calendar.presentationId === "string" ? { presentationId: calendar.presentationId } : {}),
     ...(calendar.calendarClarification === true ? { calendarClarification: true } : {}),
     ...(validChanges(calendar.calendarChanges) ? { calendarChanges: calendar.calendarChanges } : {}),
+    ...(typeof calendar.attachmentId === "string" && calendar.attachmentId.length <= 128 && calendar.attachmentId
+      ? { attachmentId: calendar.attachmentId } : {}),
   };
 }
 
 export function restoreMessages(saved) {
   if (!Array.isArray(saved)) return [];
   const messages = saved.flatMap(m => {
-    if (m?.role === "user" && typeof m.text === "string" && m.text.trim()) return [{ role: "user", text: m.text }];
+    if (m?.role === "user" && typeof m.text === "string" && m.text.trim()) return [{ role: "user", text: m.text,
+      ...(typeof m.attachmentName === "string" && m.attachmentName.length <= 255 && m.attachmentName ? { attachmentName: m.attachmentName } : {}) }];
     if (m?.role === "assistant") return [assistantMessage(m.text, m.sources, m.choices, m.question, m.day, m.presentation, m)];
     if (m?.role === "service" && typeof m.text === "string") return [{
       role: "service", text: m.text, request: m.request, ...(m.stopped === true ? { stopped: true } : {}),

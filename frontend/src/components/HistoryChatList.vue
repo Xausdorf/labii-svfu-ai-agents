@@ -51,7 +51,8 @@ function leaveRow(id, event) {
         <button type="button" class="open-chat" :aria-current="chat.id === activeId ? 'page' : undefined"
           :draggable="canMove && !collapsed" :data-drag-chat="canMove && !collapsed ? chat.id : undefined"
           @dragstart="$emit('drag-chat', chat.id, $event)" @dragend="$emit('end-drag')"
-          :title="titleOf(chat)" @click="$emit('open-chat', chat.id)">{{ titleOf(chat) }}</button>
+          :title="titleOf(chat)" :aria-label="chat.type === 'presentation' ? 'Презентация «' + titleOf(chat) + '»' : undefined"
+          @click="$emit('open-chat', chat.id)"><Icon v-if="chat.type === 'presentation'" class="chat-kind" name="file" />{{ titleOf(chat) }}</button>
         <button v-if="!collapsed" type="button" class="row-action" :data-chat-actions="chat.id"
           :aria-expanded="actionsId === chat.id" :aria-controls="actionsId === chat.id ? 'actions-' + chat.id : undefined"
           :aria-label="'Действия с чатом «' + titleOf(chat) + '»'" title="Действия с чатом"
@@ -89,6 +90,7 @@ function leaveRow(id, event) {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35;
 }
 .open-chat[aria-current] { font-weight: 580; }
+.open-chat .chat-kind { width: .95rem; height: .95rem; margin-inline-end: .4rem; vertical-align: -.1rem; color: var(--secondary); }
 @media (hover: hover) and (pointer: fine) {
   .open-chat[draggable="true"] { cursor: grab; }
   .open-chat[draggable="true"]:active { cursor: grabbing; }

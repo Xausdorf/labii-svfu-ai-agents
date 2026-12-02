@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from .courses import YAKUTSK
-from .schedule_file_reader import MAX_BYTES, read_rows
+from .schedule_file_reader import FILE_TYPES, MAX_BYTES, read_rows
 
 
 MAX_CHANGES = 100
@@ -277,13 +277,15 @@ def _extract_free_text(rows, teacher, model, warnings):
     return result
 
 
-def import_schedule(payload: dict, *, display_name: str, model=None) -> dict:
+def read_attachment(payload: dict) -> list:
+    if not isinstance(payload, dict):
+        raise ValueError("Приложите файл.")
     filename, content = payload.get("filename"), payload.get("content")
     if not isinstance(filename, str) or len(filename) > 255 or not isinstance(content, str):
         raise ValueError("Приложите файл расписания.")
     kind = Path(filename).suffix.lower().lstrip(".")
-    if kind not in {"csv", "xlsx", "pdf"}:
-        raise ValueError("Поддерживаются CSV, XLSX и PDF с текстовым слоем.")
+    if kind not in FILE_TYPES:
+        raise ValueError("Поддерживаются Excel, CSV, TSV, PDF, Word (.docx), текст, PNG, JPEG и WebP.")
     if not 0 < len(content) <= 4 * ((MAX_BYTES + 2) // 3):
         raise ValueError("Приложите непустой файл размером до 1 МиБ.")
     try:
@@ -292,11 +294,16 @@ def import_schedule(payload: dict, *, display_name: str, model=None) -> dict:
         raise ValueError("Не удалось прочитать вложение. Выберите файл повторно.") from None
     if not 0 < len(data) <= MAX_BYTES:
         raise ValueError("Приложите непустой файл размером до 1 МиБ.")
+    return read_rows(data, kind)
+
+
+def import_schedule(payload: dict, *, display_name: str, model=None) -> dict:
+    rows = read_attachment(payload)
     teacher = payload.get("teacher") or display_name
     if not isinstance(teacher, str) or len(teacher) > 120 or not _name_options(teacher):
         return {"answer": "Укажите фамилию и имя преподавателя, как в расписании.", "needsTeacher": True,
                 "calendarChanges": [], "warnings": []}
-    typed, unstructured, warnings = _classify(read_rows(data, kind))
+    typed, unstructured, warnings = _classify(rows)
     selected, identity_warnings, ambiguous = _matching_rows(typed, teacher)
     warnings.extend(identity_warnings)
     if ambiguous:

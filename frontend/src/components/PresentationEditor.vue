@@ -116,7 +116,7 @@ function requestClose() {
   </dialog>
   <dialog ref="confirmation" class="editor-confirm glass-surface" :aria-labelledby="confirmId">
     <h2 :id="confirmId" class="deck-dialog-title">{{ isNew ? "Сохранить презентацию?" : "Сохранить изменения?" }}</h2>
-    <p>Черновик будет доступен в этом браузере.</p>
+    <p>{{ deck.chatId ? "Изменения будут сохранены в чате презентации." : "Черновик будет доступен в этом браузере." }}</p>
     <div>
       <button type="button" class="deck-action deck-action--quiet" autofocus @click="confirmation.close()">Вернуться к слайдам</button>
       <button type="button" class="deck-action" @click="close">Не сохранять</button>

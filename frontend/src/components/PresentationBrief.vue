@@ -1,24 +1,27 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, onMounted, ref, useId, watch } from "vue";
 
 const props = defineProps({
   models: { type: Array, required: true },
   modelId: { type: String, default: "" },
-  generate: { type: Function, required: true },
+  subjects: { type: Array, required: true },
+  subjectId: { type: String, default: null },
+  createChat: { type: Function, required: true },
 });
-const emit = defineEmits(["ready", "close"]);
+const emit = defineEmits(["close"]);
 const headingId = useId();
 const dialog = ref(null);
 const topicField = ref(null);
 const model = ref("");
+const selectedSubject = ref(props.subjectId);
 const brief = ref("");
 const busy = ref(false);
 const error = ref("");
 const isDemo = computed(() => model.value === "demo");
 const canSubmit = computed(() => model.value && (isDemo.value || brief.value.trim()) && !busy.value);
 const submitLabel = computed(() => {
-  if (isDemo.value) return busy.value ? "Открываем…" : "Открыть пример";
-  return busy.value ? "Готовим слайды…" : "Подготовить слайды";
+  if (busy.value) return "Открываем чат…";
+  return isDemo.value ? "Открыть пример" : "Подготовить слайды";
 });
 let request;
 
@@ -32,27 +35,25 @@ onMounted(() => {
   dialog.value.showModal();
   if (window.matchMedia("(pointer: fine)").matches) topicField.value?.focus();
 });
-onBeforeUnmount(() => request?.abort());
 
 function cancel() {
-  request?.abort();
+  if (busy.value) return;
   dialog.value.close();
   emit("close");
 }
 
 async function submit() {
   if (!canSubmit.value) return;
-  request = new AbortController();
-  const { signal } = request;
   busy.value = true;
   error.value = "";
   try {
-    const draft = await props.generate({ brief: isDemo.value ? "SQL JOIN" : brief.value.trim(), model: model.value }, signal);
-    if (!signal.aborted) emit("ready", draft);
+    const fields = { brief: isDemo.value ? "SQL JOIN" : brief.value.trim(), model: model.value, subjectId: selectedSubject.value };
+    const key = JSON.stringify(fields);
+    if (request?.key !== key) request = { key, chatId: crypto.randomUUID() };
+    await props.createChat({ ...fields, chatId: request.chatId });
   } catch (cause) {
-    if (!signal.aborted) error.value = cause?.message || "Не удалось подготовить слайды. Попробуйте ещё раз.";
+    error.value = cause?.message || "Не удалось открыть чат презентации. Попробуйте ещё раз.";
   } finally {
-    request = undefined;
     busy.value = false;
   }
 }
@@ -62,6 +63,13 @@ async function submit() {
   <dialog ref="dialog" class="presentation-brief glass-surface" :aria-labelledby="headingId" @cancel.prevent="cancel">
     <form @submit.prevent="submit">
       <h2 :id="headingId" class="deck-dialog-title">Новая презентация</h2>
+      <label v-if="subjects.length">
+        Предмет
+        <select v-model="selectedSubject" data-presentation-subject :disabled="busy" @change="error = ''">
+          <option :value="null">Без предмета</option>
+          <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
+        </select>
+      </label>
       <label>
         Модель
         <select v-model="model" data-presentation-model :disabled="busy || !model" @change="error = ''">
@@ -77,7 +85,7 @@ async function submit() {
       </label>
       <p v-if="error" class="brief-error" role="alert">{{ error }}</p>
       <footer>
-        <button type="button" class="deck-action" @click="cancel">Отмена</button>
+        <button type="button" class="deck-action" :disabled="busy" @click="cancel">Отмена</button>
         <button class="deck-action deck-action--primary" type="submit" data-generate-presentation :disabled="!canSubmit">
           {{ submitLabel }}
         </button>

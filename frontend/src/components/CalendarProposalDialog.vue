@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
-import { encodeFile, fileError, lessonTime, validChanges } from "../calendar-proposal.js";
+import { attachmentTypes, encodeFile, fileError, lessonTime, validChanges } from "../calendar-proposal.js";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -128,8 +128,8 @@ function details(lesson) {
         <template v-if="!review">
           <label class="file-picker">
             <Icon name="file" />
-            <span><strong>{{ file?.name || "Выбрать расписание" }}</strong><small>Excel (.xlsx), CSV или текстовый PDF · до 1 МБ</small></span>
-            <input type="file" accept=".csv,.xlsx,.pdf" aria-label="Файл расписания" :disabled="!!pending" @change="selectFile">
+            <span><strong>{{ file?.name || "Выбрать расписание" }}</strong><small>Таблица, документ или изображение · до 1 МБ</small></span>
+            <input type="file" :accept="attachmentTypes" aria-label="Файл расписания" :disabled="!!pending" @change="selectFile">
           </label>
           <label class="teacher-label">ФИО преподавателя
             <input ref="nameInput" v-model="teacher" autocomplete="name" maxlength="160" required :disabled="!!pending"

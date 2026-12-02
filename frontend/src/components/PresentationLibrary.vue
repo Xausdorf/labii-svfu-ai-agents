@@ -1,8 +1,8 @@
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import PresentationActions from "./PresentationActions.vue";
-import { deletePresentation, generatedPresentation, presentationPrefix, PresentationConflict, readPresentations, writePresentation } from "../presentation-drafts.js";
+import { deletePresentation, presentationPrefix, presentationsForSubject, PresentationConflict, readPresentations, writePresentation } from "../presentation-drafts.js";
 import HistoryActionDialog from "./HistoryActionDialog.vue";
 import PresentationBrief from "./PresentationBrief.vue";
 import PresentationEditor from "./PresentationEditor.vue";
@@ -12,10 +12,17 @@ const props = defineProps({
   owner: { type: String, required: true },
   models: { type: Array, required: true },
   modelId: { type: String, required: true },
-  generate: { type: Function, required: true },
+  subjects: { type: Array, required: true },
+  subjectId: { type: String, default: null },
+  serverDecks: { type: Array, required: true },
+  createChat: { type: Function, required: true },
+  removeChat: { type: Function, required: true },
   compact: Boolean,
 });
 const decks = ref([]), editing = ref(null), error = ref("");
+const emit = defineEmits(["open-chat"]);
+const visibleDecks = computed(() => presentationsForSubject([...props.serverDecks, ...decks.value], props.subjectId)
+  .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) || a.title.localeCompare(b.title, "ru")));
 const composing = ref(false);
 const shelf = ref(null), removal = ref(null), saving = ref(false), announcement = ref("");
 const library = ref(null), entry = ref(null), browsing = ref(false);
@@ -47,8 +54,12 @@ async function closeLibrary() {
 }
 
 function open(deck = null) {
+  if (deck?.chatId) {
+    emit("open-chat", deck.chatId);
+    return;
+  }
   opener = document.activeElement;
-  focusIndex = decks.value.indexOf(deck);
+  focusIndex = visibleDecks.value.indexOf(deck);
   original = deck;
   error.value = "";
   announcement.value = "";
@@ -57,12 +68,17 @@ function open(deck = null) {
 }
 function askRemove(deck, button) {
   opener = button;
-  focusIndex = decks.value.indexOf(deck);
+  focusIndex = visibleDecks.value.indexOf(deck);
   error.value = "";
   announcement.value = "";
-  removal.value = { kind: "delete-presentation", title: deck.title, deck };
+  removal.value = { kind: "delete-presentation", title: deck.title, deck, linkedChat: Boolean(deck.chatId) };
 }
 async function remove(action) {
+  if (action.deck.chatId) {
+    await props.removeChat(action.deck.chatId);
+    announcement.value = "Презентация «" + action.title + "» удалена.";
+    return;
+  }
   try {
     await deletePresentation(localStorage, props.owner, action.deck);
   } catch (cause) {
@@ -98,11 +114,6 @@ async function persist(deck) {
     return false;
   } finally { saving.value = false; }
 }
-function showGenerated(result) {
-  const deck = generatedPresentation(result, decks.value.length);
-  composing.value = false;
-  editing.value = deck;
-}
 async function save(deck) {
   if (await persist(deck)) {
     await close();
@@ -116,8 +127,8 @@ async function save(deck) {
     <button ref="entry" type="button" class="library-entry deck-action" aria-haspopup="dialog" @click="browse">
       <span>Презентации</span><i aria-hidden="true" />
     </button>
-    <PresentationShelf ref="shelf" :items="decks" @browse="browse" @create="open()" @remove="askRemove"
-      @open="id => open(decks.find(deck => deck.id === id))" />
+    <PresentationShelf ref="shelf" :items="visibleDecks" @browse="browse" @create="open()" @remove="askRemove"
+      @open="id => open(visibleDecks.find(deck => deck.id === id))" />
     <dialog v-if="browsing" ref="library" class="library-dialog glass-surface" aria-labelledby="deck-library-heading"
       @cancel.prevent="closeLibrary" @click.self="closeLibrary">
       <div class="library-panel">
@@ -125,9 +136,9 @@ async function save(deck) {
           <button type="button" class="deck-action deck-action--icon" aria-label="Закрыть библиотеку" @click="closeLibrary"><Icon name="close" /></button>
         </header>
         <button type="button" class="library-create deck-action deck-action--primary" data-library-create @click="open()"><Icon name="plus" />Создать презентацию</button>
-        <p v-if="!decks.length">Здесь появятся сохранённые презентации.</p>
+        <p v-if="!visibleDecks.length">{{ subjectId ? "В этом предмете пока нет презентаций." : "Здесь появятся сохранённые презентации." }}</p>
         <ul v-else>
-          <li v-for="deck in decks" :key="deck.id">
+          <li v-for="deck in visibleDecks" :key="deck.id">
             <button type="button" data-library-card @click="open(deck)">
               <span class="library-cover" aria-hidden="true" :data-deck-theme="deck.theme"><span class="deck-cover-art"></span></span>
               <span>{{ deck.title }}</span>
@@ -139,8 +150,8 @@ async function save(deck) {
       </div>
     </dialog>
     <p v-if="error && !editing" role="alert">{{ error }}</p>
-    <PresentationBrief v-if="composing" :models="models" :model-id="modelId" :generate="generate"
-      @ready="showGenerated" @close="close" />
+    <PresentationBrief v-if="composing" :models="models" :model-id="modelId" :subjects="subjects" :subject-id="subjectId"
+      :create-chat="createChat" @close="close" />
     <PresentationEditor v-if="editing" :key="editing.id" :deck="editing" :is-new="!original" :error="error" :saving="saving" @saved="save" @close="close" />
     <HistoryActionDialog v-if="removal" :action="removal" :submit="remove" @cancel="close" @done="close" />
     <p v-if="announcement && !browsing" class="library-status" role="status">{{ announcement }}</p>
