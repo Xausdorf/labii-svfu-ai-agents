@@ -391,7 +391,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
             return
-        if url.path in ("/", "/hero.webp") or re.fullmatch(r"/assets/[\w.-]+\.(?:js|css|woff2?|ttf|png|webp|svg)", url.path):
+        if (url.path in ("/", "/hero.webp", "/licenses/google-sans.txt", "/licenses/google-sans-flex.txt")
+                or re.fullmatch(r"/assets/[\w.-]+\.(?:js|css|woff2?|ttf|png|webp|svg)", url.path)):
             filename = "index.html" if url.path == "/" else url.path[1:]
             try:
                 content = (STATIC / filename).read_bytes()

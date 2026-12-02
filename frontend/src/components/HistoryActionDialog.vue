@@ -117,7 +117,7 @@ select option { color: var(--ink); background: var(--surface); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1.4rem; }
 button { min-height: 2.75rem; padding: .45rem .9rem; border: 1px solid transparent; border-radius: var(--control-radius); background: transparent; }
 button:hover:enabled { background: var(--control-hover); }
-button.primary { font-weight: 580; background: var(--accent); color: var(--on-accent); }
+button.primary { font-weight: 580; background: var(--primary-fill); color: var(--on-accent); box-shadow: var(--primary-shadow); }
 button.primary:hover:enabled { background: var(--button-hover); }
 button.destructive { color: var(--surface); background: var(--error); }
 button.destructive:hover:enabled { background: color-mix(in srgb, var(--error) 80%, var(--ink)); }

@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
+import PresentationActions from "./PresentationActions.vue";
 import "../deck-themes.css";
 
 const props = defineProps({
@@ -29,7 +30,7 @@ function scroll(direction) {
 function focusAdjacent(event) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (!track.value) return;
-  const selector = event.target.matches("[data-delete-presentation]") ? "[data-delete-presentation]" : "[data-open-presentation]";
+  const selector = event.target.matches("[data-presentation-actions]") ? "[data-presentation-actions]" : "[data-open-presentation]";
   const buttons = [createButton.value, ...track.value.querySelectorAll(selector)];
   const index = buttons.indexOf(event.target);
   const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: buttons.length - 1 }[event.key];
@@ -84,9 +85,7 @@ onBeforeUnmount(() => observer?.disconnect());
           </button>
           <div class="deck-footer">
             <span class="deck-caption" aria-hidden="true">{{ slideCount(deck.slides) }}</span>
-            <button type="button" class="delete-deck" :data-delete-presentation="deck.id" aria-haspopup="dialog"
-              :aria-label="'Удалить презентацию «' + deck.title + '»'" title="Удалить презентацию"
-              @click="emit('remove', deck, $event.currentTarget)"><Icon name="trash" /></button>
+            <PresentationActions :deck="deck" @remove="emit('remove', deck, $event)" />
           </div>
         </li>
       </ul>
@@ -97,15 +96,16 @@ onBeforeUnmount(() => observer?.disconnect());
 <style scoped>
 .presentation-shelf { min-width: 0; text-align: start; }
 .shelf-heading { display: flex; align-items: center; gap: .75rem; min-height: 2.5rem; margin-bottom: .55rem; }
-.shelf-heading h2 { margin: 0; font-size: 1.18rem; line-height: 1.22; font-weight: 610; letter-spacing: -.018em; }
+.shelf-heading h2 { margin: 0; font-size: 1.18rem; line-height: 1.22; font-weight: 570; letter-spacing: -.032em; }
 .shelf-heading button {
   display: inline-grid; place-items: center; width: 2.35rem; height: 2.05rem;
   padding: 0; border: 0; border-radius: inherit; color: var(--ink); background: transparent;
 }
-.shelf-heading .browse-decks { width: auto; height: 2.75rem; padding-inline: .4rem;
-  border-radius: var(--control-radius); color: var(--secondary); font: inherit; }
-.shelf-arrows { display: flex; margin-inline-start: auto; padding: 1px; border: 1px solid var(--glass-edge);
-  border-radius: 2rem; background: var(--control-surface); }
+.shelf-heading .browse-decks { width: auto; min-height: 2.25rem; padding-inline: .8rem;
+  border: 1px solid var(--control-border); border-radius: 100vmax; background: var(--control-surface);
+  color: var(--accent); box-shadow: var(--control-light); font: inherit; font-size: .88rem; font-weight: 500; }
+.shelf-arrows { display: flex; margin-inline-start: auto; padding: 1px; border: 1px solid var(--control-border);
+  border-radius: 100vmax; background: var(--control-surface); box-shadow: var(--control-light); }
 .shelf-arrows i { width: .5rem; height: .5rem; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .shelf-arrows .previous { transform: rotate(-135deg); }
 .shelf-heading button:hover:not([aria-disabled="true"]) { background: var(--control-hover); color: var(--ink); }
@@ -117,14 +117,15 @@ onBeforeUnmount(() => observer?.disconnect());
 }
 .create-deck {
   display: flex; align-items: center; justify-content: center; width: 100%; height: var(--tile-height);
-  padding: 0; border-radius: .72rem; color: var(--ink);
+  padding: 0; border-radius: .82rem; color: var(--accent); border: 1px solid var(--control-border);
+  background: var(--control-surface); box-shadow: var(--control-light);
 }
 .create-deck .icon { width: 1.5rem; height: 1.5rem; stroke-width: 1.65; }
 .create-deck:only-child {
   grid-column: 1 / -1; justify-self: start; width: var(--card-width); flex-direction: column; gap: .35rem;
-  padding: .4rem; font-weight: 550; line-height: 1.2;
+  padding: .4rem; font-weight: 530; line-height: 1.2;
 }
-.create-deck:hover, .create-deck:focus-visible { border-color: var(--control-border); }
+.create-deck:hover, .create-deck:focus-visible { border-color: var(--accent); background: var(--control-hover); }
 .shelf-track {
   display: grid; grid-auto-flow: column; grid-auto-columns: var(--card-width); align-items: stretch;
   gap: var(--shelf-gap); margin: 0; padding: 0; list-style: none; min-width: 0;
@@ -140,7 +141,7 @@ onBeforeUnmount(() => observer?.disconnect());
 .deck-card:focus-visible { outline-offset: -3px; }
 .deck-cover {
   position: relative; isolation: isolate; display: flex; align-items: flex-start; overflow: hidden;
-  width: 100%; aspect-ratio: 16 / 9; padding: .72rem; border-radius: .72rem;
+  width: 100%; aspect-ratio: 16 / 9; padding: .72rem; border-radius: .82rem;
   background: var(--deck-paper); color: var(--deck-ink);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--deck-ink) 14%, transparent);
 }
@@ -152,17 +153,10 @@ onBeforeUnmount(() => observer?.disconnect());
 }
 .deck-caption { min-width: 0; font-size: .86rem; color: var(--secondary); }
 .deck-footer { display: flex; align-items: center; justify-content: space-between; }
-.delete-deck {
-  display: grid; place-items: center; min-width: 2rem; min-height: 2rem; padding: 0;
-  border: 0; border-radius: var(--control-radius); background: transparent; color: var(--secondary);
-}
-.delete-deck .icon { width: 1rem; height: 1rem; }
-.delete-deck:hover, .delete-deck:focus-visible { color: var(--error); background: var(--control-hover); }
-.delete-deck:focus-visible { outline-offset: -2px; }
 .deck-card:hover .deck-cover { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--deck-ink) 56%, transparent); }
 
 @media (prefers-reduced-motion: no-preference) { .shelf-track { scroll-behavior: smooth; } }
-@media (pointer: coarse) { .shelf-heading button, .delete-deck { min-height: 44px; min-width: 44px; } }
+@media (pointer: coarse) { .shelf-heading button { min-height: 44px; min-width: 44px; } }
 :global([data-low-vision] .presentation-shelf .deck-cover) { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
 :global([data-low-vision] .presentation-shelf .deck-card:focus-visible .deck-cover) { outline-color: var(--focus); }
 :global([data-low-vision] .presentation-shelf .deck-cover-art) { display: none; }

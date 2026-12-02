@@ -253,7 +253,8 @@ button:hover { background: var(--control-hover); }
 .date-nav { display: flex; align-items: center; }
 .date-nav .today-button, .group-toggle {
   min-height: 2.6rem; padding: .3rem .95rem; border-color: var(--control-border);
-  background: var(--control-surface); font-size: .94rem; font-weight: 575;
+  background: var(--control-surface); border-radius: 2rem; box-shadow: var(--control-light);
+  font-size: .94rem; font-weight: 550;
 }
 .date-nav .today-button { margin-inline-end: .45rem; }
 .date-nav .today-button:hover, .group-toggle:hover { background: var(--control-hover); }
@@ -268,11 +269,11 @@ button:hover { background: var(--control-hover); }
 }
 .create-lesson {
   display: inline-flex; align-items: center; justify-content: center; gap: .45rem; width: 100%; min-height: 2.75rem;
-  padding: .5rem .55rem; border-color: var(--control-border); background: color-mix(in srgb, var(--ink) 6%, var(--calendar-paper));
-  font-size: 1rem; font-weight: 610; line-height: 1.15;
+  padding: .5rem .65rem; border-radius: 2rem; background: var(--primary-fill); color: var(--on-accent);
+  box-shadow: var(--primary-shadow); font-size: 1rem; font-weight: 570; line-height: 1.15;
 }
-.create-lesson:hover { background: var(--control-hover); }
-.create-lesson:disabled { color: var(--disabled-ink); cursor: default; background: var(--disabled-fill); }
+.create-lesson:hover:enabled { background: var(--button-hover); }
+.create-lesson:disabled { color: var(--disabled-ink); cursor: default; background: var(--disabled-fill); box-shadow: none; }
 .import-lesson { display: flex; align-items: center; justify-content: center; gap: .45rem; width: 100%; min-height: 2.75rem; margin-block-start: .25rem; font-size: .92rem; }
 .import-lesson .icon { width: 1rem; height: 1rem; }
 .create-lesson svg { flex: none; width: 1.1rem; height: 1.1rem; }
@@ -344,12 +345,13 @@ button:hover { background: var(--control-hover); }
 .lesson, .lesson:hover { background: transparent; }
 .lesson {
   position: absolute; z-index: 2; min-width: 0; min-height: 2px; padding: 0; overflow: hidden;
-  container-type: size; border: 0; border-radius: .4rem; text-align: start;
+  container-type: size; border: 0; border-radius: .55rem; text-align: start;
 }
 .lesson-text {
   position: absolute; inset: 1px 3px; display: flex; flex-direction: column; align-items: flex-start;
   gap: .14rem; padding: .3rem .38rem; overflow: hidden; border-radius: inherit; border: 1px solid var(--subject-stroke);
   background: var(--subject-fill); color: var(--subject-ink); line-height: 1.16;
+  box-shadow: var(--control-light);
 }
 .lesson:hover .lesson-text { box-shadow: inset 0 0 0 1px var(--subject-stroke); }
 .lesson:focus-visible { z-index: 3; outline-offset: -2px; }

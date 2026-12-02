@@ -116,15 +116,15 @@ async function submit(command) {
   margin: clamp(.5rem, 4vh, 2.5rem) auto max(2rem, env(safe-area-inset-bottom));
 }
 .account-content {
-  padding: clamp(1rem, 3vw, 2rem);
+  padding: clamp(1.35rem, 3.8vw, 2.55rem);
   border-radius: var(--panel-radius);
 }
 .account-content h1 {
   margin: 0 0 .5rem;
-  font-size: clamp(1.7rem, 4vw, 2rem);
+  font-size: clamp(1.85rem, 4vw, 2.35rem);
   line-height: 1.15;
-  letter-spacing: -.025em;
-  font-weight: 620;
+  letter-spacing: -.035em;
+  font-weight: 570;
 }
 .account-description { margin: 0 0 1.45rem; color: var(--secondary); line-height: 1.5; }
 .account-description strong { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
@@ -140,26 +140,27 @@ async function submit(command) {
 .account-tabs {
   display: flex; flex-wrap: wrap; gap: .1875rem;
   margin-bottom: 1.25rem; padding: .1875rem;
-  border: 1px solid var(--control-border); border-radius: calc(var(--control-radius) + .1875rem);
+  border: 1px solid var(--control-border); border-radius: 2rem;
   background: var(--control-surface);
 }
 .account-tabs button {
   flex: 1 1 auto; padding: .45rem .45rem; white-space: nowrap;
-  background: transparent; border: 1px solid transparent; border-radius: var(--control-radius); color: var(--secondary);
+  background: transparent; border: 1px solid transparent; border-radius: 2rem; color: var(--secondary);
 }
 .account-tabs [aria-pressed="false"]:hover:enabled { background: var(--control-hover); color: var(--ink); }
 .account-tabs button:disabled { cursor: progress; }
 .account-tabs [aria-pressed="true"] {
-  color: var(--ink); font-weight: 650; background: var(--surface); border-color: var(--control-border);
+  color: var(--accent); font-weight: 600; background: var(--surface); border-color: var(--control-border);
+  box-shadow: var(--control-light);
 }
 
-form { display: grid; gap: 1.05rem; }
-label { display: grid; gap: .35rem; color: var(--secondary); font-weight: 570; }
+form { display: grid; gap: 1.15rem; }
+label { display: grid; gap: .375rem; color: var(--ink); font-size: .94rem; font-weight: 520; }
 input {
-  width: 100%; min-width: 0; min-height: 2.85rem; padding: .55rem .75rem;
+  width: 100%; min-width: 0; min-height: 2.95rem; padding: .55rem .8rem;
   border: 1px solid var(--control-border); border-radius: var(--control-radius);
-  background: var(--control-surface); color: var(--ink); caret-color: var(--ink);
-  font: inherit; font-weight: 400;
+  background: var(--control-surface); color: var(--ink); caret-color: var(--accent); box-shadow: var(--control-light);
+  font: inherit; font-size: 1rem; font-weight: 400;
 }
 input:focus-visible { border-color: var(--focus); }
 .field-hint, .form-error { margin-top: .9rem; color: var(--secondary); line-height: 1.45; overflow-wrap: anywhere; }
@@ -173,13 +174,14 @@ form .field-hint { margin: -.75rem 0 0; font-size: .9375rem; }
 .account-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
 .account-actions, form > .account-primary { margin-top: .3rem; }
 .account-primary {
-  padding: .55rem 1.25rem; border: 1px solid transparent; border-radius: var(--control-radius);
-  background: var(--accent); color: var(--on-accent);
+  padding: .6rem 1.25rem; border: 1px solid transparent; border-radius: 2rem;
+  background: var(--primary-fill); color: var(--on-accent); box-shadow: var(--primary-shadow);
 }
 .account-content .account-primary { font-weight: 600; }
 .account-primary:hover:enabled, .account-primary:active:enabled { background: var(--button-hover); }
-.account-primary:disabled { background: var(--disabled-fill); color: var(--disabled-ink); cursor: default; }
-.account-secondary { padding: .4rem .6rem; }
+.account-primary:disabled { background: var(--disabled-fill); color: var(--disabled-ink); box-shadow: none; cursor: default; }
+.account-secondary { padding: .45rem 1.05rem; color: var(--accent); border: 1px solid var(--control-border); border-radius: 2rem;
+  background: var(--control-surface); box-shadow: var(--control-light); }
 .account-secondary:disabled { color: var(--disabled-ink); cursor: default; }
 form[aria-busy="true"] .account-primary { cursor: progress; }
 @media (max-height: 33rem) {
