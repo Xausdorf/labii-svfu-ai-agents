@@ -23,7 +23,7 @@ function close(restoreFocus = true) {
 }
 
 function dismissOnMove(event) {
-  if (!(event.target instanceof Node && panel.value?.contains(event.target))) close();
+  if (event.target === window || event.target.contains?.(trigger.value)) close();
 }
 
 function positionAndFocus() {
@@ -60,16 +60,17 @@ onBeforeUnmount(stopTracking);
 </script>
 
 <template>
-  <button ref="trigger" class="presentation-actions-trigger" type="button" :data-presentation-actions="deck.id"
+  <button :id="id + '-trigger'" ref="trigger" class="presentation-actions-trigger" type="button" :data-presentation-actions="deck.id"
     :aria-label="'Действия с презентацией «' + deck.title + '»'" title="Действия с презентацией"
     aria-haspopup="menu" :aria-expanded="expanded" :aria-controls="id" :popovertarget="nativePopover ? id : undefined"
     @click.prevent="toggleMenu" @keydown.down.prevent="!expanded && toggleMenu()" @keydown.up.prevent="!expanded && toggleMenu()">
     <Icon name="more" />
   </button>
   <component :is="nativePopover ? 'div' : 'dialog'" :id="id" ref="panel" class="presentation-actions-menu"
+    :aria-labelledby="nativePopover ? undefined : id + '-trigger'"
     :popover="nativePopover ? 'auto' : undefined" @toggle="onToggle" @cancel.prevent="close()"
     @click.self="close()" @keydown.esc.stop.prevent="close()" @keydown.tab="close()">
-    <div role="menu" :aria-label="'Действия с презентацией «' + deck.title + '»'">
+    <div role="menu" :aria-labelledby="id + '-trigger'">
       <button ref="item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog"
         @click="deletePresentation"><Icon name="trash" />Удалить презентацию</button>
     </div>
