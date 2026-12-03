@@ -105,6 +105,33 @@ class ScheduleChatTests(unittest.TestCase):
             self.assertEqual(narrowed["choices"], [])
             self.assertNotIn("ПИ-22", narrowed["answer"])
 
+    def test_schedule_includes_only_the_groups_explicitly_listed_in_chat(self):
+        first, second = self.catalog.get_schedule(day=DEMO_DAY)
+        third = {**first, "group": "ИБ-19", "start": "2026-12-02T08:20:00+09:00"}
+        model = LocalModel("test")
+        for selected in (None, model):
+            with self.subTest(model=selected), patch.object(
+                self.catalog, "_load", return_value=[third, first, second]
+            ), patch.object(model, "complete", side_effect=AssertionError("Schedule should not need a model")):
+                result = ask(self.catalog, {
+                    "question": "Покажи расписание только для ИС-21 и пи‑22.",
+                    "group": "ИБ-19",
+                }, selected)
+                self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
+                self.assertIn("09:00", result["answer"])
+                self.assertIn("11:00", result["answer"])
+                self.assertNotIn("ИБ-19", result["answer"])
+
+                nearest = ask(self.catalog, {"question": "Какая ближайшая пара у ИС-21 и ПИ-22?"}, selected)
+                self.assertEqual([event["tool"] for event in nearest["trace"]], ["get_next_lesson"])
+                self.assertIn("09:00", nearest["answer"])
+                self.assertNotIn("11:00", nearest["answer"])
+                self.assertNotIn("ИБ-19", nearest["answer"])
+
+                excluded = ask(self.catalog, {"question": "Какие пары у ИС-21, не ПИ-22?"}, selected)
+                self.assertIn("ИС-21", excluded["answer"])
+                self.assertNotIn("ПИ-22", excluded["answer"])
+
     def test_schedule_renders_catalog_fields_when_model_is_unavailable(self):
         model = LocalModel("test")
         for question, name, expected in [

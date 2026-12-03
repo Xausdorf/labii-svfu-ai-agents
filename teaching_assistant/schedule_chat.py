@@ -11,6 +11,16 @@ from .harness import Call
 
 ROLLING_WEEK = re.compile(r"\b(?:(?:на|в)\s+(?:(?:ближайш|следующ)\w*\s+)?"
                           r"|за\s+ближайш\w*\s+)(?:семь|7)\s+дней\b")
+GROUP_CODE = re.compile(r"\b[а-яёa-z]+-\d+\b", re.I)
+GROUP_LIST = re.compile(
+    rf"{GROUP_CODE.pattern}(?:\s*(?:,\s*(?:(?:и|а также)\s+)?|(?:и|а также)\s+){GROUP_CODE.pattern})*",
+    re.I,
+)
+
+
+def named_groups(text: str) -> tuple[str, ...]:
+    match = GROUP_LIST.search(text.replace("‑", "-").replace("–", "-"))
+    return tuple(dict.fromkeys(code.upper() for code in GROUP_CODE.findall(match[0]))) if match else ()
 
 
 def course_filter(question: str, courses) -> str | None:
@@ -40,6 +50,7 @@ def schedule_call(
 ) -> Call | None:
     words = question.casefold()
     period_words = words
+    requested_groups = named_groups(words)
     if (len(history) >= 2 and history[-1]["role"] == "assistant"
             and history[-1]["content"].startswith(("Уточните дату", "Уточните одну дату"))
             and history[-2]["role"] == "user" and not re.search(r"расписани|пар[аыу]|заняти", words)):
@@ -53,16 +64,18 @@ def schedule_call(
                         original = earlier["content"].casefold()
                     break
             words, period_words = original, ""
-            old_group = re.search(r"\b[а-яёa-z]+-\d+\b", original)
-            if not group and old_group:
-                group = old_group[0].upper()
+            requested_groups = requested_groups or named_groups(original)
     nearest = bool(re.search(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)?(?:пар|заняти|лекци)|"
                              r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b", words))
     if not re.search(r"расписани|что у меня|(?:каки[ех]|какая|какое|когда|есть ли|будут ли|ближайш\w*|следующ\w*)\b.*?\b(?:пар[аыу]?|заняти\w*|лекци\w*)"
                      r"|\b(?:пара|занятие|лекция)\b.*(?:ближайш|следующ)|(?:пары|занятия)\s+(?:на |сегодня|завтра)"
                      r"|^\s*(?:пары|занятия|лекции)\b", words):
         return None
-    filters = {"group": group.strip()} if group else {}
+    if len(requested_groups) > 1:
+        filters = {"groups": list(requested_groups)}
+    else:
+        group = group or next(iter(requested_groups), None)
+        filters = {"group": group.strip()} if group else {}
     course_id = course_filter(words, catalog.list_courses())
     if course_id:
         filters["course_id"] = course_id
@@ -112,7 +125,7 @@ def describe_schedule(call: Call, lessons: list[dict]) -> tuple[str, list[str]]:
         room = f"аудитория {lesson['room']}" if lesson["room"] else ""
         details = " · ".join(filter(None, (lesson["topic"], lesson["kind"], room)))
         rows.append(f"{row}\n{details}" if details else row)
-    if nearest and len(lessons) > 1:
+    if nearest and len(lessons) > 1 and not call.arguments.get("groups"):
         groups = list(dict.fromkeys(lesson["group"] for lesson in lessons))
         clarify = "Для какой группы показать занятие?" if len(groups) > 1 else "Какое из этих занятий вас интересует?"
         details = "\n\n".join(rows)

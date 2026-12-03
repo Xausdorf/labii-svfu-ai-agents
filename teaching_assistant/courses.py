@@ -157,6 +157,10 @@ class Catalog(CourseCatalog):
 def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
     filters = {
         "group": {"type": "string", "description": "Шифр группы, например ИС-21."},
+        "groups": {
+            "type": "array", "items": {"type": "string"}, "minItems": 2, "uniqueItems": True,
+            "description": "Явно перечисленные группы. Используй вместо group.",
+        },
         "course_id": {"type": "string", "description": "Идентификатор курса, если пользователь выбрал курс."},
     }
     schedule = ToolSpec(
@@ -197,10 +201,31 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
             "additionalProperties": False,
         },
     )
+    def selected_groups(groups, arguments):
+        if "group" in arguments or any(not group.strip() for group in groups):
+            raise ValueError("Укажите одну группу или список групп.")
+        return tuple(dict.fromkeys(group.strip().casefold() for group in groups))
+
+    def get_schedule(*, groups=None, **arguments):
+        if groups is None:
+            return catalog.get_schedule(**arguments)
+        selected = set(selected_groups(groups, arguments))
+        return [row for row in catalog.get_schedule(**arguments) if (row["group"] or "").casefold() in selected]
+
+    def get_next_lesson(*, groups=None, **arguments):
+        if groups is None:
+            return catalog.get_next_lesson(**arguments)
+        candidates = [
+            row for group in selected_groups(groups, arguments)
+            for row in catalog.get_next_lesson(group=group, **arguments)
+        ]
+        earliest = min((row["start"] for row in candidates), default=None)
+        return [row for row in candidates if row["start"] == earliest]
+
     def search_course(course_id, query):
         found = catalog.search_course(course_id=course_id, query=query)
         if on_search is not None:
             on_search([{**item, "course_id": course_id} for item in found])
         return found
 
-    return Tool(schedule, catalog.get_schedule), Tool(search, search_course), Tool(upcoming, catalog.get_next_lesson)
+    return Tool(schedule, get_schedule), Tool(search, search_course), Tool(upcoming, get_next_lesson)
