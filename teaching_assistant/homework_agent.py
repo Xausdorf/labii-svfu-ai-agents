@@ -10,16 +10,30 @@ from .calendar_dates import CalendarDateQuestion, DAY_OF_MONTH, ISO, MONTH, NUME
 from .courses import YAKUTSK, name_words
 from .homework_store import MAX_SUBMISSION, criteria, review_items, text
 from .local_model import LocalModelError, is_presentation_request
-from .schedule_chat import ROLLING_WEEK, course_filter, named_groups
+from .schedule_chat import GROUP_LIST, ROLLING_WEEK, course_filter, named_groups
 
 
 CREATE = re.compile(r"(?:подготов|состав|созда|сдела|придума|сгенерир|сохран)\w*.*(?:задани|практик|домашн|\bдз\b)", re.I | re.S)
+PUBLISH_VERB = r"(?:опубликуй(?:те)?|опубликовать)\b"
+HOMEWORK_TARGET = (r"(?=\s*(?:$|[.!?,;:]|(?:это|задание|домашнее\s+задание|дз|его|е[её]|черновик|для|до|"
+                   r"со\s+сроком|в\s+групп[еу]|сразу)\b))")
 PUBLISH = re.compile(
-    r"^[\s«\"„]*(?:(?:пожалуйста|теперь|давай|можешь)[,\s]+)*"
+    r"^\s*(?:(?:пожалуйста|теперь|давай|можешь|сразу)[,\s]+)*"
     r"(?:(?:назначь|установи|укажи|поставь|измени)(?:те)?\s+(?:срок|дедлайн|дату сдачи)\b[^\n]*?(?:\s+и\s+|[,.;]\s*))?"
-    r"(?:опубликуй(?:те)?|опубликовать)\b", re.I,
+    + PUBLISH_VERB + HOMEWORK_TARGET, re.I,
 )
-PUBLISH_AFTER_DRAFT = re.compile(r"(?:\s+и\s+|[.!;,]\s*)(?:затем\s+)?опубликуй(?:те)?\b", re.I)
+CURRENT_HOMEWORK = re.compile(
+    r"\s*(?:сразу\s+)?(?:(?:это\s+)?(?:домашнее\s+задание|задание|дз|черновик)|его|е[её]|это)?"
+    r"(?:\s+сразу)?(?:\s*(?:для|в)\s+(?:групп[еуы]\s+)?[«\"]?"
+    + GROUP_LIST.pattern + r"[»\"]?)?[\s.,!?;]*", re.I,
+)
+PUBLISH_AFTER_DRAFT = re.compile(
+    r"^\s*(?:пожалуйста[,\s]+)?(?:подготов|состав|созда|сдела|придума|сгенерир|сохран)\w*"
+    r"[^:.!?;\n]*?(?:\s+и\s+|[.!;,]\s*)(?:сразу\s+|затем\s+)?" + PUBLISH_VERB + HOMEWORK_TARGET, re.I,
+)
+QUOTED_TEXT = re.compile(r'«[^»]*»|“[^”]*”|"[^"]*"|`[^`]*`')
+DEFER_PUBLICATION = re.compile(r"\b(?:если|когда|после|позже|потом|завтра|послезавтра|сначала"
+                               r"|не\s+(?:опубликуй(?:те)?|публикуй(?:те)?|публиковать))\b", re.I)
 GROUP = re.compile(r"\b[а-яёa-z]+-\d+\b", re.I)
 JOIN_TOPIC = re.compile(r"\bjoin\b", re.I)
 FILE_FORMATS = re.compile(
@@ -78,6 +92,20 @@ def homework_intent(question, existing=None):
     return wants_draft(question) or bool(PUBLISH.match(question) and (
         existing or re.search(r"задани|практик|домашн|\bдз\b", question, re.I)
     ))
+
+
+def wants_publication(question):
+    match = PUBLISH.match(question)
+    if not match or DEFER_PUBLICATION.search(DEADLINE.sub(" ", question)):
+        return False
+    target = DEADLINE.sub(" ", question[match.end():]).replace("‑", "-").replace("–", "-")
+    return bool(CURRENT_HOMEWORK.fullmatch(target))
+
+
+def wants_draft_publication(question):
+    unquoted = DEADLINE.sub(" ", QUOTED_TEXT.sub(" ", question))
+    match = PUBLISH_AFTER_DRAFT.search(unquoted)
+    return bool(match and not DEFER_PUBLICATION.search(unquoted[match.end():]))
 
 
 def _reply(answer, *, sources=(), options=(), **fields):
@@ -224,7 +252,7 @@ def _topic_lessons(lessons, question):
     return matches
 
 
-def draft_reply(catalog, payload, model, day, save):
+def draft_reply(catalog, payload, model, day, save, *, publish=None):
     question = payload["question"].strip()
     if payload.get("group") is not None and not isinstance(payload["group"], str):
         raise AccountError("Укажите группу.")
@@ -313,6 +341,9 @@ def draft_reply(catalog, payload, model, day, save):
         "lessonId": lesson["id"], "sourceIds": [source["source_id"] for source in sources],
         "dueAt": deadline, "aiDraft": True, "plan": plan,
     })
+    if publish is not None:
+        result = publish(assignment["id"], assignment["version"])
+        return {**result, "sources": sources, "answer": result["answer"] + _plan_text(plan)}
     notes = []
     if outside_day:
         notes.append(f"Занятие в расписании — {datetime.fromisoformat(lesson['start']):%d.%m.%Y в %H:%M} по Якутску.")
@@ -321,7 +352,7 @@ def draft_reply(catalog, payload, model, day, save):
     if use_join_example:
         notes.append("В условии предложен учебный пример на вымышленных данных.")
     if not assignment["dueAt"]:
-        notes.append("Укажите срок сдачи в редакторе или в команде публикации.")
+        notes.append("При публикации из чата без срока он будет взят из расписания следующего занятия.")
     if not assignment["criteria"]:
         notes.append("Добавьте критерии перед публикацией.")
     return _reply("Черновик задания сохранён для " + lesson["group"] + ". " + " ".join(notes)
