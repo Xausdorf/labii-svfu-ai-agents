@@ -1,11 +1,10 @@
 """Translate explicit schedule questions into calls grounded in the selected Yakutsk date."""
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
-from .calendar_dates import CalendarDateQuestion, WEEKDAY, calendar_date
-
-from .courses import CourseCatalog, name_words, reference_time, schedule_end
+from .calendar_dates import CLOCK_ZONE, RELATIVE, CalendarDateQuestion, WEEKDAY, calendar_date, clock_zone
+from .courses import YAKUTSK, CourseCatalog, name_words, reference_time, schedule_end
 from .harness import Call
 
 
@@ -16,6 +15,70 @@ GROUP_LIST = re.compile(
     rf"{GROUP_CODE.pattern}(?:\s*(?:,\s*(?:(?:и|а также)\s+)?|(?:и|а также)\s+){GROUP_CODE.pattern})*",
     re.I,
 )
+NEAREST = re.compile(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)?(?:пар|заняти|лекци)|"
+                     r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b")
+CUTOFF = re.compile(
+    r"\b(?P<bound>после|позже|начиная\s+с|не\s+(?:раньше|ранее)|с)\s+(?P<hour>\d+)"
+    rf"(?::(?P<minute>\d+)|\s+час(?:а|ов)?\b|(?=\s+{CLOCK_ZONE}\b|\s+{RELATIVE.pattern}"
+    rf"|\s+(?:в\s+)?{WEEKDAY.pattern}|,?\s+(?:для|по|у|групп[ыае]|или|либо|утра|дня|вечера|ночи)\b|\s*[?!.,]?\s*$))"
+    r"(?:\s+(?P<daypart>утра|дня|вечера|ночи)\b)?"
+    rf"(?:\s*(?P<zone>{CLOCK_ZONE}))?\b"
+)
+FOLLOWUP_WORDS = re.compile(r"[\s?!.]*(?:(?:а|если|тогда)\b[\s?!.]*)*")
+BARE_CLOCK = re.compile(rf"\s*(\d{{1,2}}:\d{{2}}(?:\s*{CLOCK_ZONE})?)\s*[?!.]*\s*")
+
+
+def cutoff_followup(words, history):
+    """Keep the original lookup and replace its clock in adjacent time-only refinements."""
+    if len(history) < 2 or history[-1]["role"] != "assistant" or history[-2]["role"] != "user":
+        return words
+    bare = BARE_CLOCK.fullmatch(words)
+    candidate = "после " + bare[1] if bare else words
+    clock = CUTOFF.search(candidate)
+    if not clock or not FOLLOWUP_WORDS.fullmatch(candidate[:clock.start()] + candidate[clock.end():]):
+        return words
+    original = cutoff_followup(history[-2]["content"].casefold(), history[:-2])
+    if not NEAREST.search(original):
+        return words
+    previous = list(CUTOFF.finditer(original))
+    current = previous[0]["bound"] + " " + bare[1] if bare and previous else clock[0]
+    zones = {match["zone"] for match in previous if match["zone"]}
+    if not clock["zone"] and len(zones) > 1:
+        raise CalendarDateQuestion("Уточните часовой пояс вместе со временем занятия.")
+    if not clock["zone"] and zones:
+        current += " " + zones.pop()
+    return CUTOFF.sub("", original) + " " + current
+
+
+def requested_cutoff(words, courses):
+    clocks = list(CUTOFF.finditer(words))
+    if not clocks:
+        return None
+    clock = clocks[0]
+    remaining = words[clock.end():]
+    if len(clocks) > 1 or re.match(r"[\s,]*(?:или|либо)\s+(?:в\s+)?\d+\b", remaining):
+        raise CalendarDateQuestion("Уточните одно время, после которого искать занятие.")
+    zone = clock["zone"] or ""
+    qualifier = re.match(r"\s+по\s+(.+?)(?=\s+по\s+|[.!?,;]|$)", remaining)
+    if re.match(r"\s*[:+-]\d", remaining) or (not zone and qualifier and not course_filter(qualifier[1], courses)):
+        raise CalendarDateQuestion("Уточните время и часовой пояс, например «после 10:45 по Якутску» или «после 04:45 по Москве».")
+    try:
+        minute = clock["minute"] or "00"
+        if len(minute) != 2:
+            raise ValueError
+        hour = int(clock["hour"])
+        part = clock["daypart"]
+        if part in ("дня", "вечера") and 1 <= hour < 12:
+            hour += 12
+        elif part == "ночи" and hour == 12:
+            hour = 0
+        elif (part in ("утра", "ночи") and hour >= 12) or (part == "вечера" and hour == 12):
+            raise ValueError
+        local_time = time(hour, int(minute), tzinfo=clock_zone(zone))
+    except ValueError:
+        raise CalendarDateQuestion("Уточните время занятия в формате ЧЧ:ММ, от 00:00 до 23:59.") from None
+    # get_next_lesson includes a class starting exactly at 'after'.
+    return local_time, timedelta(microseconds=int(clock["bound"] in ("после", "позже")))
 
 
 def named_groups(text: str) -> tuple[str, ...]:
@@ -44,7 +107,7 @@ def course_filter(question: str, courses) -> str | None:
 def schedule_call(
     question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None, history=()
 ) -> Call | None:
-    words = question.casefold()
+    words = cutoff_followup(question.casefold(), history)
     period_words = words
     requested_groups = named_groups(words)
     if (len(history) >= 2 and history[-1]["role"] == "assistant"
@@ -61,8 +124,7 @@ def schedule_call(
                     break
             words, period_words = original, ""
             requested_groups = requested_groups or named_groups(original)
-    nearest = bool(re.search(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)?(?:пар|заняти|лекци)|"
-                             r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b", words))
+    nearest = bool(NEAREST.search(words))
     if not re.search(r"расписани|что у меня|(?:каки[ех]|какая|какое|когда|есть ли|будут ли|ближайш\w*|следующ\w*)\b.*?\b(?:пар[аыу]?|заняти\w*|лекци\w*)"
                      r"|\b(?:пара|занятие|лекция)\b.*(?:ближайш|следующ)|(?:пары|занятия)\s+(?:на |сегодня|завтра)"
                      r"|^\s*(?:пары|занятия|лекции)\b", words):
@@ -72,17 +134,26 @@ def schedule_call(
     else:
         group = group or next(iter(requested_groups), None)
         filters = {"group": group.strip()} if group else {}
-    course_id = course_filter(words, catalog.list_courses())
+    courses = catalog.list_courses()
+    course_id = course_filter(words, courses)
     if course_id:
         filters["course_id"] = course_id
     try:
-        day = calendar_date(ROLLING_WEEK.sub("", period_words), day, allow_day_of_month=True) or day
+        cutoff = requested_cutoff(words, courses) if nearest else None
+        period = ROLLING_WEEK.sub("", CUTOFF.sub("", period_words) if cutoff else period_words)
+        anchor_day = day
+        if cutoff and RELATIVE.search(period):
+            anchor_day = reference_time(day, now).astimezone(cutoff[0].tzinfo).date()
+        day = calendar_date(period, anchor_day, allow_day_of_month=True) or day
         if ROLLING_WEEK.search(words):
             schedule_end(day, 7)
             return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
         if nearest:
-            after = reference_time(day, now).isoformat()
-            return Call("get_next_lesson", {"after": after, **filters})
+            after = reference_time(day, now)
+            if cutoff:
+                local_time, adjustment = cutoff
+                after = datetime.combine(day, local_time).astimezone(YAKUTSK) + adjustment
+            return Call("get_next_lesson", {"after": after.isoformat(), **filters})
         if "недел" in words and not WEEKDAY.search(words):
             day -= timedelta(days=day.weekday())
             if re.search(r"следующ\w*\s+недел", words):

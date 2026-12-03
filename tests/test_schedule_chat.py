@@ -1,10 +1,12 @@
 import unittest
+from datetime import date, datetime
 from unittest.mock import patch
 
 from read_model_fixture import ReadModel
 from teaching_assistant.courses import Catalog
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
 from teaching_assistant.local_model import LocalModel, LocalModelError
+from teaching_assistant.schedule_chat import schedule_call
 from teaching_assistant.web import ask, workspace
 
 
@@ -91,6 +93,85 @@ class ScheduleChatTests(unittest.TestCase):
                 catalog.get_schedule(day=DEMO_DAY, days=days)
         with self.assertRaises(ValueError):
             catalog.get_schedule(day="9999-12-31", days=7)
+
+    def test_explicit_clock_and_timezone_control_the_next_lesson_lookup(self):
+        for expression, expected in (
+            ("после 10:45 по Якутску", "02.12.2026 11:00"),
+            ("не раньше 11:00", "02.12.2026 11:00"),
+            ("после 11:00", "04.12.2026 14:00"),
+            ("после 11", "04.12.2026 14:00"),
+            ("после 12 для ИС-21", "04.12.2026 14:00"),
+            ("для ИС-21 после 12", "04.12.2026 14:00"),
+            ("не раньше 11 часов", "02.12.2026 11:00"),
+            ("после 04:45 UTC+3", "02.12.2026 11:00"),
+            ("начиная с 05:00 МСК", "02.12.2026 11:00"),
+            ("после 01:45 UTC", "02.12.2026 11:00"),
+            ("1 декабря после 23:59 по Москве", "02.12.2026 09:00"),
+            ("после 10:45 по базам данных", "04.12.2026 14:00"),
+        ):
+            with self.subTest(expression=expression):
+                reply = self.ask({"question": "Какая ближайшая пара " + expression + "?"})
+                self.assertIn(expected, reply["answer"].split("\n\n")[1])
+        for clock in ("26:10", "10:61", "09:3", "08:00 или после 16:00", "08:00 или 16:00", "09:00 по Берлину"):
+            with self.subTest(clock=clock):
+                reply = self.ask({"question": f"Какая ближайшая пара после {clock}?"})
+                self.assertTrue(reply.get("calendarClarification"))
+                self.assertEqual(reply["trace"], [])
+
+    def test_explicit_course_does_not_hide_an_unknown_timezone(self):
+        for expression in ("по базам данных после 09:00 по Берлину",
+                           "после 09:00 по Берлину по курсу «Базы данных»"):
+            with self.subTest(expression=expression):
+                reply = self.ask({"question": "Какая ближайшая пара " + expression + "?"})
+                self.assertTrue(reply.get("calendarClarification"), reply)
+                self.assertIn("часовой пояс", reply["answer"])
+                self.assertEqual(reply["trace"], [])
+
+    def test_spoken_hours_before_and_after_the_date(self):
+        first = date(2026, 12, 1)
+        for expression, expected in (("после 10 завтра", "10:00"), ("завтра после 10", "10:00"),
+                                     ("после 10 утра завтра", "10:00"), ("после 2 часов дня в среду", "14:00"),
+                                     ("после 7:15 вечера завтра", "19:15"), ("после 12 ночи завтра", "00:00")):
+            with self.subTest(expression=expression):
+                call = schedule_call("Какая ближайшая пара " + expression + "?", first, None, self.catalog)
+                self.assertEqual(call.arguments["after"], "2026-12-02T" + expected + ":00.000001+09:00")
+        for choice in ("после 10 или 11 часов", "после 10:45 либо в 11"):
+            result = self.ask({"question": "Какая ближайшая пара завтра " + choice + "?"})
+            self.assertTrue(result.get("calendarClarification"), result)
+            self.assertEqual(result["trace"], [])
+
+    def test_bare_time_resolves_a_clarification_without_reusing_the_two_old_cutoffs(self):
+        question = "Какая ближайшая пара после 09:00 или после 16:00?"
+        clarify = self.ask({"question": question})
+        history = [{"role": "user", "content": question}, {"role": "assistant", "content": clarify["answer"]}]
+        reply = self.ask({"question": "10:45", "history": history})
+        self.assertIn("ПИ-22", reply["answer"])
+        self.assertEqual([step["tool"] for step in reply["trace"]], ["get_next_lesson"])
+
+    def test_explicit_today_in_moscow_when_yakutsk_already_entered_tomorrow(self):
+        night = datetime.fromisoformat("2026-12-03T02:30:00+09:00")
+        call = schedule_call("Какая ближайшая пара сегодня после 21:00 по Москве?", night.date(), None,
+                             self.catalog, now=night)
+        self.assertEqual(call.arguments["after"], "2026-12-03T03:00:00.000001+09:00")
+
+    def test_time_only_refinement_keeps_lookup_date_group_and_timezone(self):
+        history = []
+        selected = date.fromisoformat(DEMO_DAY)
+        for question, cutoff in (
+            ("Какая ближайшая пара для ПИ-22 после 23:59 по Москве 1 декабря?", "2026-12-02T05:59"),
+            ("А если после 23:45?", "2026-12-02T05:45"),
+            ("А если после 04:45 по Якутску?", "2026-12-01T04:45"),
+        ):
+            call = schedule_call(question, selected, None, self.catalog, history=history)
+            self.assertEqual(call.arguments, {"after": cutoff + ":00.000001+09:00", "group": "ПИ-22"})
+            reply = self.ask({"question": question, "history": history})
+            self.assertIn("ПИ-22", reply["answer"])
+            self.assertIn("11:00", reply["answer"])
+            history += [{"role": "user", "content": question}, {"role": "assistant", "content": reply["answer"]}]
+        unrelated = history[:2] + [{"role": "user", "content": "Как написать рецензию?"},
+                                   {"role": "assistant", "content": "Опишите сильные стороны работы."}]
+        self.assertIsNone(schedule_call("А если после 12:45?", date.fromisoformat(DEMO_DAY), None, self.catalog,
+                                        history=unrelated))
 
     def test_nearest_tie_offers_actual_choices(self):
         first, second = self.catalog.get_schedule(day=DEMO_DAY)

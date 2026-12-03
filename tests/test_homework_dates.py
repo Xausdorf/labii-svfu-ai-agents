@@ -8,7 +8,7 @@ from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
 from teaching_assistant.local_model import LocalModelError
 from teaching_assistant.account_errors import AccountError
 from teaching_assistant.courses import Catalog
-from teaching_assistant.homework_agent import draft_reply, homework_intent
+from teaching_assistant.homework_agent import draft_reply, homework_intent, requested_due, wants_publication
 
 
 class HomeworkLessonDates(unittest.TestCase):
@@ -61,6 +61,21 @@ class HomeworkLessonDates(unittest.TestCase):
         with self.assertRaisesRegex(LocalModelError, "нужна доступная"):
             draft_reply(self.catalog, question, None, "2026-12-02", self.saved.append)
         self.assertEqual(self.saved, [])
+
+    def test_followup_uses_the_lesson_shown_even_if_it_is_on_another_day(self):
+        context = {"id": "later-lesson", "day": "2026-12-06"}
+        self.reply("Подготовь к ней план и практическое задание", scheduleLesson=context)
+        assignment, = self.saved
+        self.assertEqual(assignment["lessonId"], "later-lesson")
+        self.assertEqual(sum(stage["minutes"] for stage in assignment["plan"]), 65)
+
+    def test_new_request_and_removed_lesson_cannot_silently_reuse_a_different_slot(self):
+        stale = {"id": "removed", "day": "2026-12-02"}
+        result = self.reply("Составь задание по этой паре", scheduleLesson=stale)
+        self.assertNotIn("homeworkId", result)
+        self.assertEqual(self.saved, [])
+        self.reply("Подготовь задание для Э-13 на 3 декабря", scheduleLesson=stale)
+        self.assertEqual(self.saved[0]["lessonId"], "other-group")
 
     def test_explicit_course_name_cannot_substitute_for_an_unrelated_topic(self):
         path = self.catalog.data_dir / "schedule.json"
@@ -183,6 +198,34 @@ class HomeworkLessonDates(unittest.TestCase):
         assignment, = self.saved
         self.assertEqual(assignment["lessonId"], "later-lesson")
         self.assertEqual(assignment["dueAt"], "2026-12-11T03:00:00+09:00")
+
+    def test_deadline_with_named_zone_crosses_midnight_in_yakutsk(self):
+        day = datetime(2026, 12, 2).date()
+        for zone in ("по московскому времени", "МСК", "UTC+3", "по UTC+3", "по GMT+03:00", "+03:00"):
+            with self.subTest(zone=zone):
+                command = f"Срок 6 декабря в 21:15 {zone}. Опубликуй."
+                self.assertTrue(homework_intent(command))
+                self.assertEqual(requested_due(command, day), ("2026-12-07T03:15:00+09:00", None))
+        self.assertEqual(requested_due("Срок 6 декабря в 18:00 по GMT-05:00.", day),
+                         ("2026-12-07T08:00:00+09:00", None))
+
+    def test_deadline_with_an_unknown_named_zone_requests_clarification(self):
+        day = datetime(2026, 12, 2).date()
+        for zone in ("по Берлину", "по берлинскому времени", "по времени Берлина", "по UTC+03:90", "GMT+240"):
+            with self.subTest(zone=zone), self.assertRaisesRegex(AccountError, "часовой пояс"):
+                requested_due(f"Поставь срок 6 декабря в 18:00 {zone}.", day)
+        self.assertEqual(requested_due("Срок 6 декабря в 18:00 по курсу «Алгебра».", day),
+                         ("2026-12-06T18:00:00+09:00", None))
+        revised = "Опубликуй это задание со сроком 7 декабря в 10:30 по Якутску."
+        self.assertTrue(wants_publication(revised))
+        self.assertEqual(requested_due(revised, day), ("2026-12-07T10:30:00+09:00", None))
+
+    def test_relative_deadline_uses_the_day_in_the_teachers_requested_zone(self):
+        night = datetime.fromisoformat("2026-12-03T02:30:00+09:00")
+        for date_label, due in (("сегодня", "2026-12-03"), ("завтра", "2026-12-04")):
+            with self.subTest(date_label=date_label):
+                self.assertEqual(requested_due(f"Срок {date_label} в 21:15 по Москве", night),
+                                 (due + "T03:15:00+09:00", None))
 
     def test_ambiguous_lesson_date_asks_before_saving(self):
         reply = self.reply("Подготовь практику для Э-12 на 6 или 7 декабря.")

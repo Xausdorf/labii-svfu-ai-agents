@@ -17,6 +17,9 @@ class ClassroomFixtureModel:
                 return DryModel().complete(messages, tools)
             results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
             if not results:
+                schedule = next(tool["function"] for tool in tools if tool["function"]["name"] == "get_schedule")
+                if "use_previous_lesson" in schedule["parameters"]["properties"]:
+                    return _call("get_schedule", use_previous_lesson=True)
                 return _call("get_schedule")
             lesson = results[0]
             if len(results) == 1:

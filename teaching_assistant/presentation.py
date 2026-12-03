@@ -16,7 +16,9 @@ from pptx.util import Inches, Pt
 
 from .courses import NUMBERED_LESSON
 from .harness import Tool, ToolFailure, ToolSpec
-from .sql_example import MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell, prepare_sql_example
+from .homework_sql import incomplete_joins
+from .sql_example import (MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell,
+                          prepare_sql_example, suggest_comparison_edit)
 
 
 WIDTH, HEIGHT = 40 / 3, 7.5
@@ -58,6 +60,18 @@ PRESENTATION_DRAFT = (
     'Если тема или требования неоднозначны, верни только {"clarification": true}.'
 )
 PRESENTATION_CLARIFY = "Уточните тему занятия или укажите точное название источника в новом запросе на PPTX."
+PRESENTATION_TABLE_REPAIR = (
+    "Исправь входные данные демонстрационного SQL-примера. Верни JSON с единственным полем "
+    "example_tables: массив объектов {name, columns, rows}. Для КАЖДОЙ таблицы из FROM и JOIN "
+    "во всех запросах укажи её настоящее имя, все используемые столбцы и несколько строк. "
+    "rows — массив массивов в порядке columns. Сохрани данные задания. Когда нужно показать "
+    "разницу между INNER и LEFT JOIN, начни с двух разных ключей в таблице слева от LEFT JOIN. "
+    "В правую таблицу добавь ключ только первой строки. Обе левые строки должны пройти WHERE/HAVING: "
+    "сверь даты, числа и текст с условиями запросов. При повторной ошибке используй проверенную подсказку "
+    "из error для твоих вымышленных данных. Если значения заданы преподавателем или источником, сохрани их. "
+    "Если при этих значениях показать требуемую разницу нельзя, верни единственное поле clarification "
+    "с коротким вопросом преподавателю. Сервер выполнит исходные запросы без изменений."
+)
 
 
 def material_url(origin: str, source_id: str) -> str:
@@ -118,8 +132,7 @@ def presentation_source_excerpts(question, found):
     return excerpts
 
 
-def presentation_draft(message, source_ids):
-    """Resolve source numbers from the draft against the sources shown to the model."""
+def presentation_fields(message):
     text = message.get("content")
     if not isinstance(text, str) or message.get("tool_calls"):
         return None
@@ -128,7 +141,13 @@ def presentation_draft(message, source_ids):
         draft = json.loads(block[1] if block else text)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(draft, dict) or "source_ids" in draft:
+    return draft if isinstance(draft, dict) else None
+
+
+def presentation_draft(message, source_ids):
+    """Resolve source numbers from the draft against the sources shown to the model."""
+    draft = presentation_fields(message)
+    if draft is None or "source_ids" in draft:
         return None
     if set(draft) == {"clarification"}:
         return PRESENTATION_CLARIFY if draft["clarification"] is True else None
@@ -263,12 +282,20 @@ def _slide(deck, heading, *, cover=False):
 
 def _steps(slide, field, lines):
     height = (4.9 - (len(lines) - 1) * .18) / len(lines)
-    for index, line in enumerate(lines):
-        y = 1.8 + index * (height + .18)
-        _panel(slide, .82, y, 11.69, height, MINT if field == "goals" else WHITE)
+    steps = [re.sub(r"^(?:\d+[.)]|[-•])\s+", "", line) for line in lines]
+    minimums = [max(.8, _text_height([step], 10.17 * 72, 18) / 72 + .35) for step in steps]
+    remaining = 4.9 - (len(lines) - 1) * .18 - sum(minimums)
+    if remaining < 0:
+        _body(slide, field, lines)
+        return
+    uniform = all(value <= height for value in minimums)
+    y = 1.8
+    for index, step in enumerate(steps):
+        card_height = height if uniform else minimums[index] + remaining / len(steps)
+        _panel(slide, .82, y, 11.69, card_height, MINT if field == "goals" else WHITE)
         _box(slide, 1.14, y + .18, .56, .62, [str(index + 1)], field, 25, 22, GREEN, bold=True)
-        step = re.sub(r"^(?:\d+[.)]|[-•])\s+", "", line)
-        _box(slide, 1.94, y + .19, 10.17, height - .35, [step], field, 26, 18, INK)
+        _box(slide, 1.94, y + .19, 10.17, card_height - .35, [step], field, 26, 18, INK)
+        y += card_height + .18
 
 
 def _paginate_code(code, width, size, capacity, last_capacity):
@@ -471,7 +498,40 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
     return output.getvalue()
 
 
-def presentation_tool(available_sources, origin, on_artifact):
+def _check_assignment_example(assignment, sources, sql, question):
+    task = "\n".join([assignment or "", *(source.get("text", "") for source in sources)])
+    required = incomplete_joins(task, "")
+    if not required:
+        return
+    indices = {}
+    for i, result in enumerate(sql.results if sql else ()):
+        evidence = incomplete_joins(task, result.query)
+        if evidence and len(evidence.present) == 1:
+            kind = next(iter(evidence.present))
+            indices.setdefault(kind, []).append(i)
+    if set(indices) != set(required.missing):
+        raise PresentationError("example_code", "в задании нужно сравнить запросы: передай отдельный исполнимый "
+                                "SELECT для каждого варианта — " + " и ".join(required.missing))
+    # A comparison may legitimately illustrate equality. Require unmatched rows only for a lesson
+    # that asks why the results differ and which rows survived.
+    different_rows = re.search(r"строк\w*", task, re.I) and re.search(
+        r"результат\w*\s+(?:различа|отлича)|(?:различи|отличи|разниц)\w*\s+(?:между\s+)?результат", task, re.I)
+    equal_results = re.search(r"(?:одинаков|равн|равенств|совпадени)\w*\s+(?:(?:числ|количеств|набор)\w*\s+строк|результат|выборок)"
+                              r"|(?:результат|выборк)\w*(?:\s+(?!(?:не|без)\b)[\w-]+){0,4}\s+(?:совпад|одинаков|равн|равен)"
+                              r"|один и тот же результат",
+                              question + "\n" + (assignment or ""), re.I)
+    sizes = {kind: [len(sql.results[i].rows) for i in positions] for kind, positions in indices.items()}
+    if different_rows and not equal_results and not any(
+        0 < inner < left for inner in sizes["INNER JOIN"] for left in sizes["LEFT JOIN"]
+    ):
+        candidate = suggest_comparison_edit(sql, indices["INNER JOIN"], indices["LEFT JOIN"])
+        raise PresentationError("example_tables", f"После выполнения SQL число строк: INNER JOIN {sizes['INNER JOIN']}, "
+                                f"LEFT JOIN {sizes['LEFT JOIN']}. Покажи хотя бы одно совпадение и дополнительную "
+                                "строку LEFT JOIN. Добавь запись в левую таблицу со значением ключа, "
+                                "для которого нет соответствия в правой таблице и который проходит WHERE. " + candidate)
+
+
+def presentation_tool(available_sources, origin, on_artifact, *, assignment_body=None, question=""):
     """Accept only catalog identifiers and assemble the only supported artifact type."""
     def export(title, goals, explanation, example, exercise, source_ids, example_code=None, example_tables=None):
         if (not isinstance(source_ids, list) or not 1 <= len(source_ids) <= SOURCE_LIMIT
@@ -493,6 +553,7 @@ def presentation_tool(available_sources, origin, on_artifact):
             sql = prepare_sql_example(example_code, example_tables)
         except SqlExampleError as error:
             raise PresentationError(error.field, str(error)) from None
+        _check_assignment_example(assignment_body, [sources[key] for key in ids], sql, question)
         content = build_presentation(title, goals, explanation, example, exercise, example_code=example_code,
                                      sql_example=sql,
                                      sources=[(sources[key], material_url(origin, key)) for key in ids])

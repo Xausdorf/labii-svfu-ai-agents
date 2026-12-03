@@ -20,6 +20,8 @@ class ReviewAcceptance(unittest.TestCase):
                     "нет ни файла, ни результатов выполнения. Совет: приложите SQL-файл с обоими запросами (INNER JOIN и LEFT JOIN).")
         reversed_joins = comment.replace("INNER JOIN.", "LEFT JOIN.").replace("отсутствующий LEFT", "отсутствующий INNER")
         for item, value in ((0, bad_note), (0, reversed_joins), (0, comment.replace("lessons.course_id", "lessons.id")),
+                            (0, comment.replace("Добавьте отсутствующий LEFT JOIN.",
+                                                "Выполните второй требуемый запрос с INNER JOIN, а не с LEFT JOIN.")),
                             (1, "Выполнено\nСравнение приведено. Добавьте пример с LEFT JOIN.")):
             with self.subTest(comment=value), self.assertRaises(AssertionError):
                 items = [dict(row) for row in review["items"]]

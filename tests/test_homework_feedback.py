@@ -2,8 +2,9 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from teaching_assistant.homework_agent import analyze
-from teaching_assistant.local_model import LocalModelError, LocalModelTimeout
+from teaching_assistant.homework_agent import _feedback, analyze
+from teaching_assistant.local_model import LocalModelTimeout
+from teaching_assistant.homework_sql import incomplete_joins
 
 
 class HomeworkFeedback(unittest.TestCase):
@@ -34,9 +35,49 @@ class HomeworkFeedback(unittest.TestCase):
     def test_unsubstantiated_evidence_is_never_returned_as_a_success(self):
         model = Mock()
         model.complete.return_value = self.report("Ответ: пять минут.")
-        with self.assertRaises(LocalModelError):
-            analyze(self.task, self.work, model)
+        review = analyze(self.task, self.work, model)
+        self.assertIn("не удалось подтвердить", review["summary"])
+        self.assertEqual(review["items"], [{"comment": "", "score": None, "lines": []}])
         self.assertEqual(model.complete.call_count, 2)
+
+    def test_repeated_calculations_can_be_cited_by_their_actual_start_line(self):
+        work = "v = 6 / 2\n  = 3\n\nv = 6 / 2\n  = 3"
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": "v = 6 / 2 = 3", "line": 1}],
+                "improvement": "Во втором ответе повторено первое вычисление.",
+                "issue": {"quote": "v = 6 / 2 = 3", "line": 4}, "score": None}
+        result, = _feedback({"items": [item]}, self.task["criteria"], work)
+        self.assertEqual(result["lines"], [1, 2, 4, 5])
+        self.assertIn("Доработать\nВо втором ответе повторено первое вычисление.\n«v = 6 / 2\n  = 3»", result["comment"])
+        for invalid_line in (None, 2, 0, "4", True, 6):
+            with self.subTest(line=invalid_line), self.assertRaises(ValueError):
+                _feedback({"items": [{**item, "issue": {**item["issue"], "line": invalid_line}}]}, self.task["criteria"], work)
+
+    def test_erroneous_fragment_can_have_line_evidence_without_receiving_points(self):
+        item = {"criterion": 1, "strengths": [], "score": 0, "improvement": "Разделите расстояние на время.",
+                "issue": {"quote": "6 * 2", "line": 2}}
+        result, = _feedback({"items": [item]}, self.task["criteria"], "Вычисление:\n6 * 2 = 12")
+        self.assertEqual(result, {"score": 0, "lines": [2], "comment": "Доработать\nРазделите расстояние на время.\n«6 * 2»"})
+        with self.assertRaises(ValueError):
+            _feedback({"items": [{**item, "issue": {"quote": "6 / 2", "line": 2}}]}, self.task["criteria"], "6 * 2 = 12\n")
+
+    def test_partial_score_requires_a_marking_rule_from_the_teacher(self):
+        work = "v = 6 / 2 = 3"
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work}],
+                "improvement": "Укажите единицу скорости.", "score": 3}
+        task = "3 балла за верное вычисление, ещё 5 за единицу."
+        for rule, expected in ((None, None), ("3 балла за догадку", None),
+                               ("ещё 5 за единицу", None), ("3 балла за верное вычисление", 3)):
+            with self.subTest(rule=rule):
+                result, = _feedback({"items": [{**item, "score_rule": rule}]}, self.task["criteria"], work, task)
+                self.assertEqual(result["score"], expected)
+
+    def test_suggestion_on_a_fully_satisfied_criterion_is_optional(self):
+        work = "v = 6 / 2 = 3 м/с"
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление и единица верны.", "quote": work}],
+                "score": 8, "improvement": "Можно записать формулу перед подстановкой."}
+        result, = _feedback({"items": [item]}, self.task["criteria"], work)
+        self.assertIn("Совет\nМожно записать формулу", result["comment"])
+        self.assertNotIn("Доработать", result["comment"])
 
 
 class HomeworkJoinFeedback(unittest.TestCase):
@@ -53,105 +94,66 @@ class HomeworkJoinFeedback(unittest.TestCase):
     }
     inner = "SELECT a.id FROM a INNER JOIN b\nON a.id = b.id;"
 
-    def review(self, submission, *, body=None, quote=None, query_title=None, inner_sql=None, finding=None):
-        model = Mock()
-        inner_sql = inner_sql or self.inner
-        strengths = [{"finding": finding or "Таблицы a и b соединены с помощью INNER JOIN.", "quote": inner_sql}]
-        criteria = self.task["criteria"]
-        if query_title:
-            criteria = [{"title": query_title, "max": 6}, *criteria[1:]]
-        if not query_title or "LEFT JOIN" in query_title:
-            strengths.append({"finding": "Второй запрос с LEFT JOIN написан правильно.", "quote": quote or inner_sql})
-        model.complete.return_value = {"content": json.dumps({"items": [
-            {"criterion": 1, "strengths": strengths, "improvement": "", "score": 6},
-            {"criterion": 2, "strengths": [
-                {"finding": "Результаты обоих запросов сравнены.", "quote": inner_sql},
-            ], "improvement": "", "score": 4},
-            {"criterion": 3, "strengths": [
-                {"finding": "Условие связывает id из обеих таблиц.", "quote": "ON a.id = b.id;"},
-            ], "improvement": "", "score": 2},
-        ]}, ensure_ascii=False)}
-        assignment = {**self.task, "body": self.task["body"] if body is None else body, "criteria": criteria}
-        review = analyze(assignment, {"text": submission, "filename": "practice.sql"}, model)
-        model.complete.assert_called_once()
-        return review["items"]
-
-    def test_exact_quote_of_inner_join_cannot_support_full_credit_for_both_queries(self):
-        queries, comparison, keys = self.review(self.inner)
-        self.assertIsNone(queries["score"])
-        self.assertIn(f"«{self.inner}»", queries["comment"])
-        self.assertIn("Добавьте запрос с LEFT JOIN", queries["comment"])
-        self.assertNotIn("Второй запрос с LEFT JOIN написан правильно", queries["comment"])
-        self.assertEqual(queries["lines"], [1, 2])
-        self.assertEqual(comparison["score"], 0)
-        self.assertNotIn("Результаты обоих запросов сравнены", comparison["comment"])
-        self.assertEqual(comparison["lines"], [])
-        self.assertEqual(keys["score"], 2)
-        self.assertEqual(keys["lines"], [2])
-
-    def test_join_inside_quoted_sql_or_comments_does_not_count_as_a_query(self):
-        for fake in (
-            "-- LEFT JOIN",
-            "/* outer\n/* nested */ LEFT JOIN\n*/",
-            "SELECT 'LEFT JOIN', E'it\\'s LEFT JOIN', $tag$LEFT JOIN$tag$, \"LEFT JOIN\";",
-        ):
+    def test_sql_lexer_excludes_comments_and_quoted_data_and_recognizes_equivalent_joins(self):
+        body = self.task["body"]
+        for fake in ("-- LEFT JOIN", "/* outer\n/* nested */ LEFT JOIN\n*/",
+                     """SELECT 'LEFT JOIN', E'it\\'s LEFT JOIN', $tag$LEFT JOIN$tag$, "LEFT JOIN";"""):
             with self.subTest(fake=fake):
-                queries, _, _ = self.review(self.inner + "\n" + fake, quote=fake)
-                self.assertIsNone(queries["score"])
-                self.assertEqual(queries["lines"], [1, 2])
+                facts = incomplete_joins(body, self.inner + "\n" + fake)
+                self.assertEqual(facts.missing, ["LEFT JOIN"])
+                self.assertEqual(list(facts.present), ["INNER JOIN"])
+        for inner in (self.inner, self.inner.replace("INNER JOIN", "JOIN")):
+            left = "SELECT a.id FROM a LEFT /* gap */ OUTER\nJOIN b ON b.id = a.id;"
+            self.assertIsNone(incomplete_joins(body, inner + "\n" + left))
 
-    def test_model_review_remains_when_both_queries_are_present(self):
-        left = "SELECT a.id FROM a LEFT /* gap */ OUTER\nJOIN b ON b.id = a.id;"
-        queries, _, _ = self.review(self.inner + "\n" + left, quote=left)
-        self.assertEqual(queries["score"], 6)
-        self.assertEqual(queries["lines"], [1, 2, 3, 4])
-        self.assertIn(f"«{left}»", queries["comment"])
+    def test_theory_and_alternatives_do_not_impose_an_additional_query(self):
+        for body in ("Напишите один запрос с INNER JOIN или LEFT JOIN.", "Напишите запрос с INNER JOIN без LEFT JOIN.",
+                     "Напишите объяснение различий INNER JOIN и LEFT JOIN.",
+                     "Напишите запрос с INNER JOIN и объясните отличие от LEFT JOIN.",
+                     "Объясните, почему у этих двух запросов с INNER JOIN и LEFT JOIN разные результаты."):
+            with self.subTest(body=body):
+                self.assertIsNone(incomplete_joins(body, self.inner))
 
-    def test_explicit_left_join_and_implicit_inner_join_cover_both_query_types(self):
-        inner = self.inner.replace("INNER JOIN", "JOIN")
-        left = "SELECT a.id FROM a LEFT JOIN b ON b.id = a.id;"
-        queries, _, _ = self.review(inner + "\n" + left, quote=left, inner_sql=inner)
-        self.assertEqual(queries["score"], 6)
-        self.assertEqual(queries["lines"], [1, 2, 3])
-
-    def test_present_join_keeps_full_credit_when_scored_separately(self):
-        inner, _, _ = self.review(self.inner, query_title="Корректность запроса с INNER JOIN")
-        self.assertEqual(inner["score"], 6)
-        self.assertNotIn("LEFT JOIN", inner["comment"])
-
-    def test_missing_join_scored_separately_does_not_get_credit_for_the_other_join(self):
-        left, _, _ = self.review(self.inner, query_title="Корректность запроса с LEFT JOIN")
-        self.assertEqual(left["score"], 0)
-        self.assertEqual(left["lines"], [])
-        self.assertIn("Добавьте запрос с LEFT JOIN", left["comment"])
-
-    def test_formatting_and_readability_are_scored_independently_of_missing_join(self):
-        for title in ("Оформление SQL-кода", "Читаемость запроса"):
-            with self.subTest(title=title):
-                item, _, _ = self.review(self.inner, query_title=title, finding="Условие вынесено на отдельную строку.")
-                self.assertEqual(item["score"], 6)
-                self.assertIn("Условие вынесено на отдельную строку.", item["comment"])
-                self.assertNotIn("Добавьте запрос", item["comment"])
-
-    def test_two_unverifiable_model_responses_leave_a_review_for_the_teacher(self):
+    def test_model_revises_impossible_grade_and_its_specific_advice_survives(self):
+        assignment = {**self.task, "criteria": self.task["criteria"][:1]}
+        row = {"criterion": 1, "strengths": [{"finding": "В первом запросе соединены ключи a и b.", "quote": self.inner}],
+               "score": 6, "improvement": ""}
+        advice = "Второй запрос отсутствует. Добавьте LEFT JOIN и проверьте, где появятся строки без пары."
         model = Mock()
-        model.complete.side_effect = [
-            {"content": "Некорректный JSON"},
-            {"content": json.dumps({"items": [
-                {"criterion": 1, "strengths": [{"finding": "Второй запрос верен.", "quote": "FROM a LEFT JOIN b"}],
-                 "improvement": "", "score": 6},
-                {"criterion": 2, "strengths": [], "improvement": "Сравните результаты.", "score": 0},
-                {"criterion": 3, "strengths": [], "improvement": "Проверьте ключи.", "score": None},
-            ]}, ensure_ascii=False)},
-        ]
+        model.complete.side_effect = [{"content": json.dumps({"items": [item]})}
+                                      for item in (row, {**row, "score": None, "improvement": advice})]
+        review = analyze(assignment, {"text": self.inner}, model)
+        self.assertIsNone(review["items"][0]["score"])
+        self.assertIn(advice, review["items"][0]["comment"])
+        self.assertEqual(review["items"][0]["lines"], [1, 2])
+        messages = model.complete.call_args.args[0]
+        self.assertEqual(json.loads(messages[-1]["content"])["sql_syntax"]["absent_required_operators"], ["LEFT JOIN"])
+        self.assertEqual(model.complete.call_count, 2)
+
+    def test_criteria_for_other_properties_remain_independent_of_missing_query(self):
+        comparison = "-- INNER JOIN отбрасывает строки без пары, LEFT JOIN сохраняет их."
+        work = self.inner + "\n" + comparison
+        facts = incomplete_joins(self.task["body"], work)
+        for title, fragment in (("Корректность запроса с INNER JOIN", self.inner),
+                                ("Сравнение результатов", comparison), ("Читаемость запроса", self.inner),
+                                ("Оформление SQL-кода", self.inner)):
+            row = {"criterion": 1, "strengths": [{"finding": "Обоснование по критерию.", "quote": fragment}],
+                   "score": 6, "improvement": ""}
+            with self.subTest(title=title):
+                item, = _feedback({"items": [row]}, [{"title": title, "max": 6}], work, incomplete=facts)
+                self.assertEqual(item["score"], 6)
+                self.assertIn(fragment, item["comment"])
+        for score in (3, 6):
+            with self.subTest(score=score), self.assertRaises(ValueError):
+                _feedback({"items": [{**row, "score": score}]}, [{"title": "Корректность запроса с LEFT JOIN", "max": 6}],
+                          work, incomplete=facts)
+
+    def test_two_unverifiable_sql_responses_leave_only_empty_manual_fields(self):
+        model = Mock()
+        model.complete.return_value = {"content": "Некорректный JSON"}
         review = analyze(self.task, {"text": self.inner}, model)
-        queries, comparison, keys = review["items"]
-        self.assertIn("«INNER JOIN»", queries["comment"])
-        self.assertEqual(queries["lines"], [1])
-        self.assertIn("Добавьте запрос с LEFT JOIN", queries["comment"])
-        self.assertIn("сравните результаты", comparison["comment"])
-        self.assertNotIn("Второй запрос верен", queries["comment"])
-        self.assertEqual([queries["score"], comparison["score"], keys["score"]], [None, None, None])
+        self.assertEqual(review["items"], [{"comment": "", "score": None, "lines": []}] * len(self.task["criteria"]))
+        self.assertIn("не удалось подтвердить", review["summary"])
         self.assertEqual(model.complete.call_count, 2)
 
     def test_model_timeout_after_invalid_response_is_preserved(self):
@@ -160,15 +162,3 @@ class HomeworkJoinFeedback(unittest.TestCase):
         with self.assertRaises(LocalModelTimeout):
             analyze(self.task, {"text": self.inner}, model)
         self.assertEqual(model.complete.call_count, 2)
-
-    def test_guard_does_not_treat_theory_or_alternatives_as_two_required_queries(self):
-        for body in (
-            "Напишите один запрос с INNER JOIN или LEFT JOIN.",
-            "Напишите запрос с INNER JOIN без LEFT JOIN.",
-            "Напишите объяснение различий INNER JOIN и LEFT JOIN.",
-            "Напишите запрос с INNER JOIN и объясните отличие от LEFT JOIN.",
-            "Объясните, почему у этих двух запросов с INNER JOIN и LEFT JOIN разные результаты.",
-        ):
-            with self.subTest(body=body):
-                queries, _, _ = self.review(self.inner, body=body)
-                self.assertEqual(queries["score"], 6)

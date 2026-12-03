@@ -1,0 +1,12 @@
+{
+  "returned": {
+    "id": "catalog:3",
+    "day": "2026-12-02"
+  },
+  "expected": {
+    "id": "catalog:3",
+    "course_id": "analytics",
+    "group_code": "ПИ-22",
+    "room": "Б-204"
+  }
+}

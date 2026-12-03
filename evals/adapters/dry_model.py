@@ -98,7 +98,8 @@ class DryModel(LocalModel):
             return _call("export_presentation", title="SQL JOIN", goals="Сравнить INNER JOIN и LEFT JOIN.",
                          explanation="INNER JOIN оставляет совпадения, LEFT JOIN сохраняет строки слева.",
                          example="Сопоставьте занятия с их курсами.",
-                         example_code="SELECT l.id, c.title FROM lessons l LEFT JOIN courses c ON l.course_id = c.id;",
+                         example_code=("SELECT l.id, c.title FROM lessons l INNER JOIN courses c ON l.course_id = c.id;\n"
+                                       "SELECT l.id, c.title FROM lessons l LEFT JOIN courses c ON l.course_id = c.id;"),
                          example_tables=[{"name": "lessons", "columns": ["id", "course_id"], "rows": [[1, 1], [2, 2]]},
                                          {"name": "courses", "columns": ["id", "title"], "rows": [[1, "Базы данных"]]}],
                          exercise="Выполните два запроса и сравните результаты.",

@@ -65,6 +65,7 @@ class PostgresCatalogTests(unittest.TestCase):
                 result = catalog.search_course(course_id="db", query="SQL JOIN дедлайн")
                 self.assertEqual([row["source_id"] for row in result], ["db/practicum#practice-4"])
                 self.assertEqual({c["id"] for c in catalog.matching_material_courses("JOIN критерии")}, {"db", "analytics"})
+                self.assertEqual({c["id"] for c in catalog.matching_material_courses("JOIN требования сдача")}, {"db", "analytics"})
                 self.assertEqual(catalog.search_course(course_id="db", query="энтропия дедлайн"), [])
                 self.assertEqual(catalog.search_course(course_id="db", query="дедлайн"), [])
 

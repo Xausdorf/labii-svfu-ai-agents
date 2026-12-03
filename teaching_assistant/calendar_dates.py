@@ -1,11 +1,34 @@
 """Russian calendar dates relative to a supplied Yakutsk reference day."""
 
 import re
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
+
+from .courses import YAKUTSK
 
 
 class CalendarDateQuestion(ValueError):
     """The user should choose a date before a calendar lookup or change."""
+
+
+CLOCK_ZONE = (r"(?:(?:по\s+)?(?:(?:utc|gmt)(?:\s*[+-]\d+(?::\d+)?)?"
+              r"|московскому\s+времени|якутскому\s+времени|москве|якутску|мск)"
+              r"|z|[+-]\d{2}:\d{2})")
+
+
+def clock_zone(name):
+    """Resolve the zone supplied beside a clock, defaulting to the timetable's zone."""
+    zone = " ".join((name or "").casefold().split()).removeprefix("по ")
+    if zone in ("", "якутску", "якутскому времени"):
+        return YAKUTSK
+    if zone in ("мск", "москве", "московскому времени"):
+        return timezone(timedelta(hours=3))
+    if zone in ("z", "utc", "gmt"):
+        return timezone.utc
+    offset = re.fullmatch(r"(?:(?:utc|gmt)\s*)?([+-])(\d{1,2})(?::([0-5]\d))?", zone)
+    if not offset or int(offset[2]) >= 24:
+        raise ValueError("Некорректный часовой пояс.")
+    delta = timedelta(hours=int(offset[2]), minutes=int(offset[3] or 0))
+    return timezone(-delta if offset[1] == "-" else delta)
 
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
