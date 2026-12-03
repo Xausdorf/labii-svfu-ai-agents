@@ -1,17 +1,72 @@
 import base64
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from secrets import token_urlsafe
 from unittest.mock import patch
 
-from teaching_assistant.contest_model import AccountModels
+from teaching_assistant.contest_model import AccountModels, DEFAULT_CHAT_MODEL, TOKEN_ENV
 from teaching_assistant.db import connect
+from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
 from teaching_assistant.provision_demo import provision_demo
 from web_fixture import WebWorkflowTestCase
 
 
 class CalendarWorkflowTests(WebWorkflowTestCase):
+    def teacher_session(self, *course_ids):
+        _, account, headers = self.call("/api/account")
+        guest = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        status, account, headers = self.call("/api/account/register",
+            {"login": "teacher", "displayName": "Преподаватель", "password": token_urlsafe(24)}, guest)
+        self.assertEqual(status, 200, account)
+        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        with connect(self.dsn) as db:
+            for course_id in course_ids:
+                db.execute("INSERT INTO catalog_course_access VALUES (%s, %s)", (account["profile"]["id"], course_id))
+        return session
+
+    def test_schedule_chat_works_when_selected_model_is_unavailable(self):
+        session = self.teacher_session("db", "analytics")
+        models = ModelDirectory(default_id="unavailable")
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(
+            models, "_loaded", return_value={}
+        ) as loaded, patch.object(LocalModel, "complete", side_effect=LocalModelError("Модель недоступна.")) as complete:
+            status, result, _ = self.call("/api/ask", {
+                "question": "Что у меня сегодня?", "model": "unavailable", "day": "2026-12-02",
+            }, session)
+            self.assertEqual(status, 200, result)
+            loaded.assert_not_called()
+            status, unavailable, _ = self.call("/api/ask", {
+                "question": "Что сдавать по JOIN для ИС-21?", "model": "unavailable",
+            }, session)
+            self.assertEqual(status, 400, unavailable)
+            self.assertIn("модель недоступна", unavailable["error"])
+            loaded.assert_called_once()
+        self.assertLess(result["answer"].index("09:00"), result["answer"].index("11:00"))
+        self.assertEqual([(event["tool"], event["status"]) for event in result["trace"]], [("get_schedule", "ok")])
+        complete.assert_not_called()
+
+    def test_teacher_reads_granted_schedule_without_contest_key(self):
+        session = self.teacher_session("db")
+        models = AccountModels()
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.dict(os.environ, {TOKEN_ENV: ""}), \
+                patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError("unexpected network")), \
+                patch.object(models, "select", wraps=models.select) as select:
+            status, result, _ = self.call("/api/ask", {
+                "question": "Что у меня сегодня?", "model": DEFAULT_CHAT_MODEL, "day": "2026-12-02",
+            }, session)
+            self.assertEqual(status, 200, result)
+            self.assertIn("09:00", result["answer"])
+            self.assertNotIn("11:00", result["answer"])
+            self.assertEqual([(e["tool"], e["status"]) for e in result["trace"]], [("get_schedule", "ok")])
+            select.assert_not_called()
+            status, error, _ = self.call("/api/ask", {
+                "question": "Что сдавать по JOIN для ИС-21?", "model": DEFAULT_CHAT_MODEL,
+            }, session)
+            self.assertEqual((status, error.get("code")), (503, "model_unavailable"), error)
+            select.assert_called_once_with(DEFAULT_CHAT_MODEL)
+
     def test_upload_preview_confirm_retry_and_read_in_chat(self):
         password = token_urlsafe(24)
         provision_demo(self.dsn, password)
@@ -77,15 +132,7 @@ class CalendarWorkflowTests(WebWorkflowTestCase):
             try:
                 models = AccountModels("fixture", local_base_url=f"http://127.0.0.1:{provider.server_port}/v1")
                 with patch.object(self.server.RequestHandlerClass, "models", models):
-                    _, account, headers = self.call("/api/account")
-                    guest = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
-                    status, account, headers = self.call("/api/account/register",
-                        {"login": "teacher", "displayName": "Преподаватель", "password": token_urlsafe(24)}, guest)
-                    self.assertEqual(status, 200)
-                    owner = account["profile"]["id"]
-                    session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": owner}
-                    with connect(self.dsn) as db:
-                        db.execute("INSERT INTO catalog_course_access VALUES (%s, 'analytics')", (owner,))
+                    session = self.teacher_session("analytics")
                     request = {"question": "Перенеси пару для ПИ-22 2 декабря на 14:00",
                                "day": "2026-11-28", "model": "fixture"}
                     status, preview, _ = self.call("/api/ask", request, session)

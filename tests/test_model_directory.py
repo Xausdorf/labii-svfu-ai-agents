@@ -4,7 +4,7 @@ from email.message import Message
 from io import BytesIO
 from unittest.mock import Mock, patch
 
-from teaching_assistant.local_model import ModelDirectory
+from teaching_assistant.local_model import LocalModel, ModelDirectory
 
 
 class ModelDirectoryTests(unittest.TestCase):
@@ -60,7 +60,8 @@ class ModelDirectoryTests(unittest.TestCase):
         self.assertEqual(handler.json_reply.call_args.args[1], self.directory.options())
 
         handler.path = "/api/ask"
-        with patch("teaching_assistant.web.ask", return_value={"answer": "ok"}) as answer:
+        reply = json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}}]}).encode()
+        with patch.object(LocalModel, "_request_completion", autospec=True, return_value=(200, reply)) as complete:
             for selected, expected in [({}, "gigachat-teacher"), ({"model": "demo"}, None),
                                        ({"model": "second-instance"}, "second-instance")]:
                 payload = json.dumps({"question": "Вопрос", **selected}).encode()
@@ -68,6 +69,14 @@ class ModelDirectoryTests(unittest.TestCase):
                 handler.headers = Message()
                 handler.headers["Content-Type"] = "application/json"
                 handler.headers["Content-Length"] = str(len(payload))
+                complete.reset_mock()
                 handler.do_POST()
-                self.assertEqual(handler.json_reply.call_args.args[0], 200)
-                self.assertEqual(getattr(answer.call_args.args[2], "identifier", None), expected)
+                status, result = handler.json_reply.call_args.args
+                self.assertEqual(status, 200, result)
+                if expected is None:
+                    complete.assert_not_called()
+                    self.assertIn("Могу показать расписание", result["answer"])
+                else:
+                    complete.assert_called_once()
+                    self.assertEqual(complete.call_args.args[0].identifier, expected)
+                    self.assertEqual(result["answer"], "ok")
