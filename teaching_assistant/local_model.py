@@ -15,7 +15,7 @@ from .courses import CourseCatalog, course_tools, reference_time, submission_for
 from .harness import Call, Observation, Tool, ToolSpec, run
 from .memory_prompt import memory_context, with_memory
 from .presentation import (
-    PRESENTATION_CLARIFY, PRESENTATION_DRAFT, PRESENTATION_TABLE_REPAIR, SOURCE_LIMIT, explicit_presentation_sources,
+    LIMITS, PRESENTATION_DRAFT, SOURCE_LIMIT, explicit_presentation_sources,
     presentation_draft, presentation_fields, presentation_source_excerpts,
 )
 from .schedule_chat import GROUP_CODE, describe_schedule, lesson_options, named_groups
@@ -209,7 +209,6 @@ class LocalModel:
         deck_source = None
         deck_search_results = {}
         recovered_export = False
-        table_repairs = 0
         needs_material = deadline or (deck_request and not slides_followup) or bool(
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
         comparison_groups = named_groups(question) if guarded and needs_material and not deck_request else ()
@@ -244,27 +243,22 @@ class LocalModel:
             return self.complete(messages, available_tools, **options)
 
         def recover_export(hint="", previous=None):
-            nonlocal recovered_export, table_repairs
+            nonlocal recovered_export
             recovered_export = True
             field = hint.partition(":")[0]
-            table_repair = field == "example_tables" and previous and previous.get("example_code")
-            text_repair = field in {"title", "goals", "explanation", "example", "exercise"} and previous and field in previous
-            if table_repair or text_repair:
-                if table_repair:
-                    table_repairs += 1
-                prompt = (PRESENTATION_TABLE_REPAIR if table_repair else
-                          f"Исправь только текст поля {field} по указанной ошибке. Сохрани тему, данные "
+            if previous and field in previous and field in (*LIMITS, "example_code", "example_tables"):
+                prompt = (f"Исправь только поле {field} по указанной ошибке. Сохрани тему, данные "
                           f"и требования задания. Верни JSON с единственным полем {field}.")
                 selected = (sources[key] for key in previous.get("source_ids", []) if key in sources)
                 repair = [
                     {"role": "system", "content": prompt},
-                    *(dialogue if dialogue and (slides_followup or table_repair) else ()),
+                    *(dialogue if slides_followup and dialogue else ()),
                     {"role": "user", "content": json.dumps({
                         "request": question, "assignment": lesson_draft.get("body") if lesson_draft else None,
                         "example": previous.get("example"), "exercise": previous.get("exercise"),
-                        "sql": previous.get("example_code"), "current": previous.get(field),
+                        "code": previous.get("example_code"), "current": previous[field],
                         "materials": list(presentation_source_excerpts(question, selected).values()),
-                        "previous_tables": previous.get("example_tables", []), "error": hint,
+                        "error": hint,
                     }, ensure_ascii=False)},
                 ]
                 try:
@@ -274,8 +268,6 @@ class LocalModel:
                 fields = presentation_fields(reply)
                 if fields is None:
                     return PRESENTATION_NOT_CREATED
-                if table_repair and set(fields) == {"clarification"} and isinstance(fields["clarification"], str):
-                    return fields["clarification"].strip()[:500] or PRESENTATION_CLARIFY
                 args = dict(previous)
                 if field in fields:
                     args[field] = fields[field]
@@ -351,10 +343,6 @@ class LocalModel:
                     return f"{heading}\n\n{goals}" if isinstance(goals, str) and goals else heading
                 if was_export and last.error and not pending:
                     hint = (last.value or {}).get("hint", "")
-                    # A second table edit can correct the measured output once the missing inputs exist.
-                    if (table_repairs == 1 and len(history) < 5 and last.call.arguments.get("example_tables")
-                            and hint.startswith("example_tables:")):
-                        return recover_export(hint, last.call.arguments)
                     if (recovered_export or len(history) >= 5 or last.error not in {"invalid_presentation", "invalid_arguments"}
                             or sum(step.call.name == "export_presentation" for step in history) >= 2):
                         return PRESENTATION_NOT_CREATED
@@ -460,9 +448,8 @@ class LocalModel:
                             "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
                             "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
                             f"{plan_hint}"
-                            "Передай код через example_code. Для SQL SELECT приложи входные таблицы через "
-                            "example_tables: для каждой укажи name, columns и rows. Результат вычислит SQLite. "
-                            "Выбери строки, на которых видно изучаемое различие. "
+                            "Передай код через example_code, объясни результат в example. Если нужны таблицы, "
+                            "передай готовые данные и результаты в example_tables. "
                             "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
                             "спроси, какой источник выбрать."
                         )})

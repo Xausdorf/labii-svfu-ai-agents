@@ -33,8 +33,10 @@ FIELDS = {
 }
 TOOL_FIELDS = {**FIELDS, "example_code": FIELDS["example_code"] + "\n" + FIELDS["example_code"].replace("LEFT JOIN", "JOIN"),
                "example_tables": [
-    {"name": "students", "columns": ["id"], "rows": [[1], [2]]},
-    {"name": "grades", "columns": ["student_id", "grade"], "rows": [[1, 5]]},
+    {"name": "Исходные данные · students", "columns": ["id"], "rows": [[1], [2]]},
+    {"name": "Исходные данные · grades", "columns": ["student_id", "grade"], "rows": [[1, 5]]},
+    {"name": "Результат 1", "columns": ["id", "grade"], "rows": [[1, 5], [2, "NULL"]]},
+    {"name": "Результат 2", "columns": ["id", "grade"], "rows": [[1, 5]]},
 ]}
 
 
@@ -193,11 +195,50 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(artifacts, [])
         self.assertEqual([event["status"] for event in trace], ["invalid_presentation"] * 2)
 
+    def test_chat_pptx_renders_model_results_without_executing_code(self):
+        for code in ("SELECT 1 AS value;", None):
+            with self.subTest(code=code):
+                fields = {**FIELDS, "example": "Модель получила значение 18.",
+                          "example_tables": [{"name": "Показанный результат", "columns": ["value"], "rows": [["18"]]}]}
+                fields.pop("example_code")
+                if code is not None:
+                    fields["example_code"] = code
+                model = LocalModel("test")
+                model.complete = Mock(side_effect=[
+                    tool_call("get_schedule", day="2026-12-02"),
+                    tool_call("search_course", course_id="db", query="JOIN"),
+                    tool_call("export_presentation", **fields),
+                    {"content": "Ответ без структуры"},
+                ])
+                save = Mock(return_value="/api/presentations/" + "f" * 32)
+
+                with patch("sqlite3.connect", side_effect=AssertionError("Показанный код нельзя выполнять")) as connect:
+                    result = ask(CATALOG, {"question": "Сделай PPTX по практике JOIN для ИС-21"}, model,
+                                 save_presentation=save)
+
+                connect.assert_not_called()
+                self.assertIn("presentation", result)
+                self.assertEqual([step["status"] for step in result["trace"]], ["ok"] * 3)
+                content, saved_ids = save.call_args.args
+                self.assertEqual(saved_ids, fields["source_ids"])
+                deck = Presentation(BytesIO(content))
+                text = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
+                self.assertIn(fields["example"], text)
+                if code:
+                    self.assertIn(code, text)
+                output = next(slide for slide in deck.slides if slide.shapes.title.text == "Показанный результат")
+                table = next(shape.table for shape in output.shapes if shape.has_table)
+                self.assertEqual(table.cell(1, 0).text, "18")
+
     def test_web_chat_delivers_only_server_generated_attachment(self):
         from evals.adapters.dry_model import DryModel
 
+        from evals.graders.web_presentation import check_join_example
+
+        save = Mock(return_value="/api/presentations/" + "a" * 32)
         result = ask(CATALOG, {"question": "Сделай слайды PPTX по практике JOIN для ИС-21"},
-                     DryModel(), origin="https://teacher.example", save_presentation=lambda content, ids: "/api/presentations/" + "a" * 32)
+                     DryModel(), origin="https://teacher.example", save_presentation=save)
+        check_join_example(Presentation(BytesIO(save.call_args.args[0])))
         self.assertEqual(result["presentation"], "/api/presentations/" + "a" * 32)
         self.assertEqual([x["tool"] for x in result["trace"]], ["get_schedule", "search_course", "export_presentation"])
 
@@ -233,24 +274,6 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("Не удалось", result["answer"])
         save.assert_not_called()
 
-    def test_recovery_still_requires_input_tables_for_select(self):
-        model = LocalModel("test")
-        draft = {key: value for key, value in FIELDS.items() if key != "source_ids"}
-        model.complete = Mock(side_effect=[
-            tool_call("get_schedule", day="2026-12-02"),
-            tool_call("search_course", course_id="db", query="JOIN"),
-            tool_call("export_presentation", **FIELDS),
-            {"content": json.dumps(draft, ensure_ascii=False)},
-        ])
-        save = Mock()
-        result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
-
-        self.assertTrue(model.complete.call_args.kwargs.get("json_mode"))
-        self.assertEqual([step["status"] for step in result["trace"]],
-                         ["ok", "ok", "invalid_presentation", "invalid_presentation"])
-        self.assertNotIn("presentation", result)
-        save.assert_not_called()
-
     def test_export_transport_failures_are_reported_without_recovery(self):
         for error in (LocalModelTimeout("Время ожидания модели истекло"), ContestHTTPError(429)):
             with self.subTest(error=type(error).__name__):
@@ -263,72 +286,34 @@ class PresentationTests(unittest.TestCase):
                 self.assertEqual(model.complete.call_count, 3)
                 save.assert_not_called()
 
-    def test_table_repair_uses_the_original_queries_and_preserves_grounded_fields(self):
-        from evals.graders.web_presentation import check_join_example
-
+    def test_table_repair_preserves_code_and_sources(self):
+        tables = [{"name": "Задержка эха", "columns": ["Расстояние", "Задержка"], "rows": [["17 м", "0,1 с"]]}]
+        fields = {**FIELDS, "title": "Проверка таблицы", "example_code": "print(2 * 17 / 340)",
+                  "example_tables": [{**tables[0], "rows": [["17 м"]]}]}
         model = LocalModel("test")
-        incomplete = {key: value for key, value in TOOL_FIELDS.items() if key != "example_tables"}
-        students, grades = TOOL_FIELDS["example_tables"]
         model.complete = Mock(side_effect=[
             tool_call("get_schedule", day="2026-12-02"),
             tool_call("search_course", course_id="db", query="JOIN"),
-            tool_call("export_presentation", **incomplete),
-            {"content": json.dumps({"example_tables": [students, {**grades, "rows": [[1, 5], [2, 4]]}]})},
-            {"content": json.dumps({"example_tables": TOOL_FIELDS["example_tables"], "title": "Другая тема",
-                                   "example_code": "SELECT 0", "source_ids": ["other/course"]})},
+            tool_call("export_presentation", **fields),
+            {"content": json.dumps({"example_tables": tables, "example_code": "print(99)",
+                                   "source_ids": ["unknown"]})},
         ])
         save = Mock(return_value="/api/presentations/" + "f" * 32)
-        result = ask(CATALOG, {"question": "Сделай слайды по JOIN для ИС-21"}, model, save_presentation=save)
+
+        result = ask(CATALOG, {"question": "Сделай PPTX для ИС-21"}, model, save_presentation=save)
+
         self.assertIn("presentation", result)
-        self.assertEqual([step["status"] for step in result["trace"]],
-                         ["ok", "ok", "invalid_presentation", "invalid_presentation", "ok"])
-        repair_input = json.loads(model.complete.call_args.args[0][-1]["content"])
-        self.assertEqual(repair_input["sql"], TOOL_FIELDS["example_code"])
-        self.assertIn("INNER JOIN [2], LEFT JOIN [2]", repair_input["error"])
-        content, ids = save.call_args.args
-        self.assertEqual(ids, FIELDS["source_ids"])
-        deck = Presentation(BytesIO(content))
-        self.assertEqual(deck.slides[0].shapes.title.text, FIELDS["title"])
-        check_join_example(deck)
+        self.assertEqual([step["status"] for step in result["trace"]], ["ok", "ok", "invalid_presentation", "ok"])
+        self.assertEqual(save.call_args.args[1], fields["source_ids"])
+        deck = Presentation(BytesIO(save.call_args.args[0]))
+        text = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
+        self.assertIn(fields["example_code"], text)
+        self.assertNotIn("print(99)", text)
+        slide = next(slide for slide in deck.slides if slide.shapes.title.text == "Задержка эха")
+        table = next(shape.table for shape in slide.shapes if shape.has_table)
+        self.assertEqual(table.cell(1, 1).text, "0,1 с")
 
-    def test_explicit_same_result_lesson_keeps_the_matching_dataset(self):
-        source, = CATALOG.search_course(course_id="db", query="JOIN")
-        from teaching_assistant.presentation import presentation_tool
-
-        students, grades = TOOL_FIELDS["example_tables"]
-        rows = [students, {**grades, "rows": [[1, 3], [2, 4]]}]
-        save = Mock()
-        tool = presentation_tool(lambda: [source], "https://teacher.example", save,
-                                 question="Покажи пример, когда результаты обоих запросов совпадают.")
-        tool.handler(**{**TOOL_FIELDS, "example_tables": rows})
-        save.assert_called_once()
-
-    def test_diagnostic_accounts_for_where_and_asks_about_given_data(self):
-        model = LocalModel("test")
-        query = ("SELECT l.key, r.note FROM leases l LEFT JOIN receipts r ON r.ref = l.key "
-                 "WHERE l.term >= '2040-04';")
-        fields = {**TOOL_FIELDS, "example_code": query + "\n" + query.replace("LEFT JOIN", "JOIN").partition(" WHERE")[0],
-                  "example_tables": [
-                      {"name": "leases", "columns": ["key", "term"], "rows": [[11, "2040-04"], [12, "2040-02"]]},
-                      {"name": "receipts", "columns": ["ref", "note"], "rows": [[11, "есть"]]},
-                  ]}
-        question = "Сделай слайды по JOIN для ИС-21. Строки даны в условии, сохрани все значения дословно."
-        clarify = "Оба запроса вернули по одной строке. Можно показать отличие на дополнительном примере?"
-        model.complete = Mock(side_effect=[
-            tool_call("get_schedule", day="2026-12-02"), tool_call("search_course", course_id="db", query="JOIN"),
-            tool_call("export_presentation", **fields), {"content": json.dumps({"clarification": clarify})},
-        ])
-        save = Mock()
-        result = ask(CATALOG, {"question": question}, model, save_presentation=save)
-        self.assertEqual(result["answer"], clarify)
-        request = json.loads(model.complete.call_args.args[0][-1]["content"])
-        self.assertIn("строка 2, столбец term", request["error"])
-        self.assertIn("INNER JOIN вернёт 1 строк, LEFT JOIN — 2", request["error"])
-        self.assertEqual(request["previous_tables"], fields["example_tables"])
-        self.assertEqual(request["request"], question)
-        save.assert_not_called()
-
-    def test_text_repair_preserves_valid_generated_sql_and_sources(self):
+    def test_text_repair_preserves_model_example_and_sources(self):
         model = LocalModel("test")
         fields = {**TOOL_FIELDS, "exercise": "Прочитайте условие. " * 27}
         model.complete = Mock(side_effect=[
@@ -419,20 +404,6 @@ class PresentationTests(unittest.TestCase):
                     model, load_assignment=Mock(return_value=stored), save_presentation=Mock())
                 context = model.ask.call_args.kwargs
                 self.assertEqual(context.get("lesson_draft", {}).get("body"), expected)
-
-    def test_slide_example_compares_the_queries_required_by_the_saved_assignment(self):
-        from teaching_assistant.presentation import PresentationError, presentation_tool
-
-        material = CATALOG.search_course(course_id="db", query="JOIN")[0]
-        save = Mock()
-        tool = presentation_tool(lambda: [material], "https://teacher.example", save,
-                                 assignment_body="Сравните результаты на тех же двух таблицах.")
-        with self.assertRaises(PresentationError) as incomplete:
-            tool.handler(**{**TOOL_FIELDS, "example_code": FIELDS["example_code"]})
-        self.assertIn("INNER JOIN", incomplete.exception.hint)
-        save.assert_not_called()
-        tool.handler(**TOOL_FIELDS)
-        save.assert_called_once()
 
     def test_slide_followup_preserves_source_selected_for_the_assignment(self):
         source, = CATALOG.search_course(course_id="db", query="JOIN")
@@ -542,7 +513,7 @@ class UploadedPresentationRecoveryTests(WebWorkflowTestCase):
         for question, dialogue, model_response, statuses in (
             ("Сделай PPTX по JOIN для ИС-21", [], {"content": "Презентация готова. Скачайте файл."}, ["ok"] * 3),
             ("Сделай слайды к этой практике", history,
-             tool_call("export_presentation", **{**draft, "source_ids": [source_id], "example_tables": []}),
+             tool_call("export_presentation", **{**draft, "source_ids": [source_id], "explanation": "Текст " * 140}),
              ["ok", "ok", "invalid_presentation", "ok"]),
         ):
             with self.subTest(question=question), patch.object(models.local, "complete", side_effect=[

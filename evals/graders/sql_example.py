@@ -1,10 +1,10 @@
-"""Compute teaching examples on small, model-supplied tables in a fresh SQLite database."""
+"""Execute synthetic queries offline to check examples already rendered in a PPTX."""
 
 import math
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import islice
 
 
@@ -168,41 +168,6 @@ def _evaluate(tables, statements):
     with closing(sqlite3.connect(":memory:")) as connection:
         _install_tables(connection, tables)
         return SqlExample(tables, tuple(_compute(connection, statement) for statement in statements))
-
-
-def suggest_comparison_edit(example, inner_indices, left_indices):
-    """Find a one-cell illustration to offer the author. Never edit the submitted example."""
-    def edits():
-        for i, table in enumerate(example.tables):
-            for r in reversed(range(len(table.rows))):
-                row = table.rows[r]
-                for c, old in enumerate(row):
-                    options = dict.fromkeys(other[c] for other in table.rows if type(other[c]) is type(old))
-                    for value in options:
-                        if value != old:
-                            yield i, r, c, value
-
-    queries = [res.query for res in example.results]
-    for i, r, c, value in islice(edits(), 64):
-        table = example.tables[i]
-        rows = list(table.rows)
-        rows[r] = rows[r][:c] + (value,) + rows[r][c + 1:]
-        tables = example.tables[:i] + (replace(table, rows=tuple(rows)),) + example.tables[i + 1:]
-        try:
-            results = _evaluate(tables, queries).results
-        except SqlExampleError:
-            continue
-        # Preserve every existing inner-join result. Make the previously invisible outer row visible.
-        if any(results[k].rows != example.results[k].rows for k in inner_indices):
-            continue
-        for inner in inner_indices:
-            for left in left_indices:
-                n, m = len(results[inner].rows), len(results[left].rows)
-                if 0 < n < m:
-                    return (f"Проверенный вариант для вымышленных данных: в таблице {table.name}, строка {r + 1}, "
-                            f"столбец {table.columns[c]}, заменить {table.rows[r][c]!r} на {value!r}. "
-                            f"Тогда INNER JOIN вернёт {n} строк, LEFT JOIN — {m}.")
-    return ""
 
 
 def prepare_sql_example(example_code, example_tables=None):

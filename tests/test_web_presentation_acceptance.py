@@ -4,7 +4,7 @@ from pptx import Presentation
 from pptx.util import Inches
 
 from evals.graders.web_presentation import _cell_value, _query_variant, check_join_example
-from teaching_assistant.sql_example import display_sql_cell
+from evals.graders.sql_example import display_sql_cell
 
 
 def example_deck(*, incorrect=False, all_matched=False, reversed_sort=False):

@@ -9,7 +9,7 @@ from pptx import Presentation
 from teaching_assistant.draft_tools import MATERIALS_URL
 from teaching_assistant.presentation import material_url
 from teaching_assistant.source_links import reply_link_targets
-from teaching_assistant.sql_example import LEADING_COMMENTS, READ_QUERY
+from .sql_example import LEADING_COMMENTS, READ_QUERY
 
 from . import Check
 
