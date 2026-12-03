@@ -1,0 +1,40 @@
+generalization_2026_12_02:
+  now: '2026-12-02T08:00:00+09:00'
+  timezone: Asia/Yakutsk
+  courses: {db: ИС-21, analytics: ПИ-22, systems: ИБ-19}
+  publications: []
+  schedule:
+    - course_id: systems
+      course: Информационные системы
+      group: ИБ-19
+      start: '2026-12-02T12:50:00+09:00'
+      end: '2026-12-02T14:10:00+09:00'
+      topic: Информационные модели
+      room: В-101
+      kind: практика
+    - course_id: db
+      course: Базы данных
+      group: ИС-21
+      start: '2026-12-06T10:10:00+09:00'
+      end: '2026-12-06T11:15:00+09:00'
+      topic: SQL JOIN
+      room: А-305
+      kind: практика
+    - course_id: analytics
+      course: Анализ данных
+      group: ПИ-22
+      start: '2026-12-09T16:20:00+09:00'
+      end: '2026-12-09T17:50:00+09:00'
+      topic: Ряды данных
+      room: Б-209
+      kind: практика
+  materials:
+    db:
+      - source_id: db/practicum#aggregation
+        document: Практикум по базам данных
+        section: Агрегация
+        text: >-
+          Сдайте отчёт по агрегации в формате XLSX. На первой вкладке таблица по группам,
+          на второй вкладке объяснение выбранных агрегатов.
+  material_text_append:
+    db/practicum#practice-4: Приём работ закрывается 12 декабря 2026 года в 16:40 по Якутску.

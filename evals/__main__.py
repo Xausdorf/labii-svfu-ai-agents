@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from teaching_assistant.contest_model import MODEL_ID, TOKEN_ENV
 
-from .datasets import load
+from .datasets import GENERALIZATION, load
 from .reporters import write
 from .runner import ADAPTERS, evaluate
 
@@ -59,7 +59,7 @@ def main():
                 or name.startswith(("rk_", "sk-")) or (key and key in name)):
             parser.error("Invalid model identifier.")
 
-    all_cases = load()
+    all_cases = load(include_generalization=GENERALIZATION in (args.suite or []) or bool(args.case))
     if set(args.suite or []) - {c.suite for c in all_cases}:
         parser.error("Unknown suite.")
     if set(args.case or []) - {c.id for c in all_cases}:

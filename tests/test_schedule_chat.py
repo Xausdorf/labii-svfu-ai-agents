@@ -38,6 +38,36 @@ class ScheduleChatTests(unittest.TestCase):
         result = ask(self.catalog, {"question": "Какая следующая пара?", "day": "2026-12-03"})
         self.assertIn("04.12.2026 14:00", result["answer"])
 
+    def test_schedule_resolves_day_of_month_against_the_selected_date(self):
+        for question, selected, expected in (
+            ("Какие пары есть 9-го?", "2026-12-02", "09.12.2026"),
+            ("Какие пары у меня 9‑го?", "2027-01-03", "09.01.2027"),
+            ("Какие пары есть 9-го ноября?", "2026-12-02", "09.11.2026"),
+            ("Какие пары есть 9-го для студентов 2-го курса?", "2026-12-02", "09.12.2026"),
+        ):
+            with self.subTest(question=question, selected=selected):
+                result = ask(self.catalog, {"question": question, "day": selected})
+                self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
+                self.assertIn(f"Расписание на {expected}", result["answer"])
+                self.assertIn("Занятий в расписании нет", result["answer"])
+
+    def test_schedule_asks_about_invalid_or_ambiguous_day_of_month(self):
+        for question in (
+            "Какие пары будут 30-го?",
+            "Какие пары есть 109-го?",
+            "Какие пары есть 9-го или 10-го?",
+            "Какие пары есть 9-го или 10-е?",
+            "Какие пары есть в среду 9-го следующего месяца?",
+        ):
+            with self.subTest(question=question):
+                result = ask(self.catalog, {"question": question, "day": "2027-02-02"})
+                self.assertTrue(result.get("calendarClarification"))
+                self.assertEqual(result["trace"], [])
+
+    def test_schedule_does_not_read_a_course_year_as_a_date(self):
+        result = ask(self.catalog, {"question": "Какие пары есть для студентов 9-го курса?", "day": "2026-12-02"})
+        self.assertIn("Расписание на 02.12.2026", result["answer"])
+
     def test_next_lesson_includes_equal_start_and_has_no_week_horizon(self):
         catalog = Catalog(DATA_DIR, {"db"})
         for after, expected in [
