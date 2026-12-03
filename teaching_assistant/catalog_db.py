@@ -10,6 +10,7 @@ import psycopg
 from .account_errors import AccountError
 from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
+from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES
 from .courses import CourseCatalog, YAKUTSK, _lesson_time, matching_fragments, schedule_filters, search_terms
 from .db import connect, database_url
 from .memory import MAX_SCOPE_NOTES, memory_subject
@@ -86,21 +87,44 @@ class PostgresCatalog(CourseCatalog):
     def has_active_session(self) -> bool:
         return bool(self._read("SELECT 1 FROM viewer"))
 
+    def get_source(self, source_id: str) -> dict[str, str] | None:
+        rows = self._read(MATERIAL_SOURCES + """
+            SELECT source_id, document, section, text, course_id FROM material_sources WHERE source_id=%s
+        """, (source_id,))
+        return rows[0] if rows else None
+
+    def has_visible_sources(self, source_ids) -> bool:
+        rows = self._read(MATERIAL_SOURCES + " SELECT source_id FROM material_sources WHERE source_id=ANY(%s)",
+                          (list(source_ids),))
+        return {row["source_id"] for row in rows}.issuperset(source_ids)
+
+    def subject_material_course(self, subject_id) -> str | None:
+        subject = memory_subject(subject_id)
+        if subject is None:
+            return None
+        rows = self._read("""
+            SELECT u.course_id FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
+            JOIN subjects s ON s.owner=u.owner AND u.course_id='subject:' || s.id::text
+            WHERE s.id=%s LIMIT 1
+        """, (subject,))
+        return rows[0]["course_id"] if rows else None
+
     def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]:
         if not isinstance(course_id, str) or not course_id.strip():
             raise ValueError("Курс недоступен.")
         terms = search_terms(query)
-        # LEFT JOIN distinguishes an accessible empty course from an inaccessible one.
-        rows = self._read(f"""
-            SELECT {_FRAGMENTS} FROM visible c
-            LEFT JOIN catalog_documents d ON d.course_id = c.id LEFT JOIN catalog_sections s ON s.document_id = d.id
-            WHERE c.id = %s ORDER BY d.id, s.source_id
+        # Keep a row for a visible course with no materials so it differs from an inaccessible course.
+        rows = self._read(CURRENT_MATERIAL_SOURCES + """
+            SELECT f.source_id, f.document, f.section, f.text, f.uploaded FROM material_courses c
+            LEFT JOIN material_sources f ON f.course_id=c.id
+            WHERE c.id=%s ORDER BY f.uploaded, f.source_id
         """, (course_id,))
         if not rows:
-            if self._read(PERSONAL_CTE + " SELECT 1 FROM personal WHERE course_id = %s LIMIT 1", (course_id,)):
-                return []
             raise ValueError("Курс недоступен.")
-        return matching_fragments((row for row in rows if row["source_id"] is not None), terms)
+        curated = matching_fragments((row for row in rows if row["uploaded"] is False), terms)
+        private = matching_fragments((row for row in rows if row["uploaded"] is True), terms)
+        results = curated + private[:6]
+        return [{key: value for key, value in row.items() if key != "uploaded"} for row in results]
 
     def _lessons(self, condition, params, course_id, group, *, nearest=False):
         course_id, group = schedule_filters(course_id, group)

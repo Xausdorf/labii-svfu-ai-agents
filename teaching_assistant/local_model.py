@@ -148,7 +148,7 @@ class LocalModel:
         self, catalog: CourseCatalog, question: str, day: str, group: str | None,
         dialogue: list[dict[str, str]] | None = None, *, schedule: Call | None = None, now: datetime | None = None,
         tools: tuple[Tool, ...] | None = None, instructions: str = "", guarded: bool = True,
-        on_trace: Callable[[dict[str, str]], None] | None = None, memories=(),
+        on_trace: Callable[[dict[str, str]], None] | None = None, memories=(), material_course: str | None = None,
     ) -> dict:
         clock = reference_time(date.fromisoformat(day), now)
         system = (
@@ -173,6 +173,9 @@ class LocalModel:
             "\n" r"\[S=\pi r^2\]" "\n"
             "Оставляй формулы обычным текстом с этими разделителями, без обратных кавычек и блоков кода."
         )
+        if material_course:
+            system += (f"\nДля поиска по материалам активного предмета используй search_course с course_id={material_course}. "
+                       "Если вопрос прямо указывает другой курс или занятие, сначала установи курс по расписанию.")
         user_text = f"Дата: {day}. {question}"
         if group:
             user_text += f"\nВыбранная преподавателем группа: {group}."
@@ -332,13 +335,16 @@ class LocalModel:
                         message = complete_step(advertised, personalize=True, export=True)
                         calls = message.get("tool_calls")
                 if guarded and not history and needs_schedule and not calls:
-                    advertised = [tool for tool in advertised if tool["function"]["name"] == "get_schedule"]
-                    messages.append({"role": "user", "content": f"Сначала вызови get_schedule на дату {day}. "
-                                     "Укажи группу из моего вопроса или оставь группу пустой."})
+                    required = "search_course" if material_course else "get_schedule"
+                    advertised = [tool for tool in advertised if tool["function"]["name"] == required]
+                    prompt = (f"Сначала вызови search_course с course_id={material_course} и коротким словом по теме."
+                              if material_course else f"Сначала вызови get_schedule на дату {day}. "
+                              "Укажи группу из моего вопроса или оставь группу пустой.")
+                    messages.append({"role": "user", "content": prompt})
                     message = self.complete(messages, advertised)
                     calls = message.get("tool_calls")
                     if not calls:
-                        raise LocalModelError("Модель не запросила расписание, необходимое для ответа.")
+                        raise LocalModelError("Модель не запросила учебные данные, необходимые для ответа.")
                 if not calls:
                     if require_search:
                         raise LocalModelError("Модель завершила поиск до проверки материалов курса.")

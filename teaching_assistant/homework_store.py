@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
+from .course_materials import ACCOUNT_SOURCES
 from .courses import YAKUTSK
 
 
@@ -123,11 +124,10 @@ def detail(db, owner, data):
         SELECT id::text, filename, assignment_version AS "assignmentVersion", updated_at::text AS "updatedAt"
         FROM homework_reviews WHERE assignment_id=%s ORDER BY updated_at DESC, id
     """, (row["id"],)).fetchall()
-    sources = db.execute("""
-        SELECT s.source_id AS id, d.title AS document, s.heading AS section
-        FROM catalog_sections s JOIN catalog_documents d ON d.id=s.document_id
-        WHERE d.course_id=%s AND s.source_id=ANY(%s) ORDER BY d.title, s.heading
-    """, (row["course_id"], row["content"]["sourceIds"])).fetchall()
+    sources = db.execute(ACCOUNT_SOURCES + """
+        SELECT source_id AS id, document, section FROM material_sources
+        WHERE course_id=%s AND source_id=ANY(%s) ORDER BY document, section
+    """, (owner, row["course_id"], row["content"]["sourceIds"])).fetchall()
     return {"assignment": assignment(row), "reviews": reviews, "sources": sources}
 
 
@@ -153,10 +153,9 @@ def save(db, owner, data, *, generated=False):
     course = text(data.get("courseId"), "Курс", 180, required=True)
     group = text(data.get("group"), "Группа", 80, required=True)
     require_recipient(db, owner, course, group)
-    actual = db.execute("""
-        SELECT s.source_id FROM catalog_sections s JOIN catalog_documents d ON d.id=s.document_id
-        WHERE d.course_id=%s AND s.source_id=ANY(%s)
-    """, (course, content["sourceIds"])).fetchall()
+    actual = db.execute(ACCOUNT_SOURCES + """
+        SELECT source_id FROM material_sources WHERE course_id=%s AND source_id=ANY(%s)
+    """, (owner, course, content["sourceIds"])).fetchall()
     if len(actual) != len(content["sourceIds"]):
         raise AccountError("Проверьте источники выбранного курса.", 422, "invalid_homework_source")
     if version == 0:
