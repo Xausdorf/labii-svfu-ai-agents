@@ -43,7 +43,7 @@ def schedule_call(
     if (len(history) >= 2 and history[-1]["role"] == "assistant"
             and history[-1]["content"].startswith(("Уточните дату", "Уточните одну дату"))
             and history[-2]["role"] == "user" and not re.search(r"расписани|пар[аыу]|заняти", words)):
-        replacement = calendar_date(words, day)
+        replacement = calendar_date(words, day, allow_day_of_month=True)
         if replacement:
             day = replacement
             original = history[-2]["content"].casefold()
@@ -67,7 +67,7 @@ def schedule_call(
     if course_id:
         filters["course_id"] = course_id
     try:
-        day = calendar_date(ROLLING_WEEK.sub("", period_words), day) or day
+        day = calendar_date(ROLLING_WEEK.sub("", period_words), day, allow_day_of_month=True) or day
         if ROLLING_WEEK.search(words):
             schedule_end(day, 7)
             return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
