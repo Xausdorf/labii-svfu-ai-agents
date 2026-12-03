@@ -6,9 +6,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from .catalog_db import PostgresCatalog
-from .courses import course_tools
-from .db import database_url
+from .courses import Catalog, course_tools
 from .harness import Call, Observation, ToolSpec, run
 
 
@@ -57,7 +55,7 @@ def main() -> None:
     parser.add_argument("--group", default="ИС-21", help="группа на демостенде")
     parser.add_argument("--trace", action="store_true", help="вывести события в stderr")
     args = parser.parse_args()
-    catalog = PostgresCatalog(database_url())
+    catalog = Catalog(DATA_DIR, {"db", "analytics"})
     question = f"Что сдавать по JOIN для группы {args.group}?"
     print(question)
     answer = run(

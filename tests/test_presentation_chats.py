@@ -1,9 +1,12 @@
 import json
+import os
 import unittest
+from secrets import token_urlsafe
 from unittest.mock import patch
 from uuid import uuid4
 
 from teaching_assistant.local_model import LocalModel, ModelDirectory
+from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestModel
 from teaching_assistant.presentation_agent import _apply
 from teaching_assistant.chat_records import cover_title
 from web_fixture import WebWorkflowTestCase
@@ -118,3 +121,37 @@ class PresentationChatFlow(WebWorkflowTestCase):
             conflict = self.post("/api/presentation-chats/turn", self.turn(ready["chat"]["revision"], "Для какой аудитории?"), 409)
         self.assertEqual(conflict["presentation"]["title"], "Исправил преподаватель")
         self.assertEqual(conflict["chat"]["messages"], ready["chat"]["messages"])
+
+
+class ContestPresentationFlow(WebWorkflowTestCase):
+    def test_selected_model_survives_reload_and_retries_and_can_change_next_turn(self):
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", AccountModels()))
+        self.enterContext(patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}))
+        self.enterContext(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError))
+        _, guest, headers = self.call("/api/account")
+        status, user, headers = self.call("/api/account/register",
+            {"login": "teacher", "displayName": "Преподаватель", "password": token_urlsafe(24)},
+            {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": guest["profile"]["id"]})
+        self.assertEqual(status, 200)
+        auth = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": user["profile"]["id"]}
+        large = "GigaChat/GigaChat-4-708B-A41"
+        chat_id = str(uuid4())
+        status, created, _ = self.call("/api/presentation-chats/create",
+            {"chatId": chat_id, "brief": "Графы", "model": large}, auth)
+        self.assertEqual((status, created["chat"]["modelId"]), (200, large))
+        path = "/api/presentation-chats/turn"
+        request = {"chatId": chat_id, "requestId": str(uuid4()), "expectedRevision": 1, "question": "Графы"}
+        with patch.object(ContestModel, "complete", autospec=True) as complete:
+            complete.return_value = {"content": json.dumps({"slides": [
+                {"title": "Графы", "body": "Вершины"}, {"title": "Пример", "body": "Рёбра"}]})}
+            status, generated, _ = self.call(path, request, auth)
+            self.assertEqual(status, 200, generated)
+            self.assertEqual(complete.call_args.args[0].identifier, large)
+            self.assertEqual(self.call(path, request, auth)[1], generated)
+            self.assertEqual(self.call(path, {**request, "model": DEFAULT_CHAT_MODEL}, auth)[0], 409)
+            complete.assert_called_once()
+            complete.return_value = {"tool_calls": [tool("answer_teacher", text="В презентации два слайда.")]}
+            status, updated, _ = self.call(path, {**request, "requestId": str(uuid4()), "question": "Сколько слайдов?",
+                "expectedRevision": generated["chat"]["revision"], "model": DEFAULT_CHAT_MODEL}, auth)
+            self.assertEqual((status, updated["chat"]["modelId"]), (200, DEFAULT_CHAT_MODEL))
+            self.assertEqual(complete.call_args.args[0].identifier, DEFAULT_CHAT_MODEL)

@@ -20,11 +20,14 @@ const notice = ref("");
 const report = ref(null);
 const selectedLine = ref(null);
 const reading = ref(false);
+const savedVersion = ref("");
 
 const lines = computed(() => activeReview.value?.text.split("\n") || []);
 const points = computed(() => activeReview.value?.items.reduce((sum, item) => sum + (item.score ?? 0), 0) || 0);
 const missing = computed(() => activeReview.value?.items.some(item => item.score === null));
 const maximum = computed(() => activeReview.value?.criteria.reduce((sum, row) => sum + row.max, 0) || 0);
+const changed = computed(() => activeReview.value && JSON.stringify(activeReview.value) !== savedVersion.value);
+defineExpose({ changed });
 
 async function run(action, operation) {
   if (pending.value) return;
@@ -60,6 +63,7 @@ async function attach(event) {
 
 async function openReport(review) {
   activeReview.value = review;
+  savedVersion.value = review.version ? JSON.stringify(review) : "";
   selectedLine.value = null;
   await nextTick();
   report.value?.focus();
@@ -86,6 +90,7 @@ function save() {
   return run("save", async () => {
     const result = await props.call("save-review", activeReview.value);
     activeReview.value = result.review;
+    savedVersion.value = JSON.stringify(result.review);
     notice.value = "Черновик отзыва сохранён.";
     emit("saved");
   });
@@ -111,6 +116,10 @@ async function goToLine(number) {
   selectedLine.value = number;
   await nextTick();
   document.getElementById("homework-line-" + number)?.focus();
+}
+function closeReport() {
+  if (changed.value && !window.confirm("Выйти из отзыва без сохранения правок?")) return;
+  activeReview.value = null;
 }
 </script>
 
@@ -167,7 +176,7 @@ async function goToLine(number) {
     <template v-else>
       <div class="hw-review-head">
         <div><h2 ref="report" tabindex="-1">Черновик отзыва</h2><p class="hw-muted">Версия задания {{ activeReview.assignmentVersion }}</p></div>
-        <button type="button" class="hw-button" :disabled="Boolean(pending)" @click="activeReview = null">К работам</button>
+        <button type="button" class="hw-button" :disabled="Boolean(pending)" @click="closeReport">К работам</button>
       </div>
       <div class="hw-review-grid">
         <section class="hw-panel hw-evidence" aria-labelledby="hw-submission">

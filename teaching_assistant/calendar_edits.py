@@ -35,8 +35,11 @@ def _context(db, owner, data):
     original = None
     if source is not None:
         original = db.execute(_FOR_OWNER + """
-            SELECT c.id, c.name FROM catalog_lessons l JOIN visible c ON c.id = l.course_id
-            WHERE l.id = %s
+            SELECT c.id, c.name FROM catalog_lessons l JOIN catalog_courses c ON c.id = l.course_id
+            WHERE l.id = %s AND (c.id IN (SELECT id FROM visible) OR (c.public_demo AND EXISTS (
+                SELECT 1 FROM calendar_edits e JOIN viewer v ON e.owner=v.owner
+                WHERE e.source_lesson_id=l.id
+            )))
         """, (owner, source)).fetchone()
         if not original:
             raise AccountError("Занятие недоступно.", 404, "lesson_unavailable")

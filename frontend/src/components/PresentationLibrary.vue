@@ -10,8 +10,7 @@ import PresentationShelf from "./PresentationShelf.vue";
 
 const props = defineProps({
   owner: { type: String, required: true },
-  models: { type: Array, required: true },
-  modelId: { type: String, required: true },
+  demo: Boolean, guest: Boolean, models: Array, modelId: String,
   subjects: { type: Array, required: true },
   subjectId: { type: String, default: null },
   serverDecks: { type: Array, required: true },
@@ -20,7 +19,7 @@ const props = defineProps({
   compact: Boolean,
 });
 const decks = ref([]), editing = ref(null), error = ref("");
-const emit = defineEmits(["open-chat"]);
+const emit = defineEmits(["open-chat", "login"]);
 const visibleDecks = computed(() => presentationsForSubject([...props.serverDecks, ...decks.value], props.subjectId)
   .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) || a.title.localeCompare(b.title, "ru")));
 const composing = ref(false);
@@ -54,6 +53,7 @@ async function closeLibrary() {
 }
 
 function open(deck = null) {
+  if (!deck && props.guest) { emit("login"); return; }
   if (deck?.chatId) {
     emit("open-chat", deck.chatId);
     return;
@@ -123,7 +123,7 @@ async function save(deck) {
 </script>
 
 <template>
-  <div class="presentation-library" :class="{ 'is-compact': compact }">
+  <div v-if="!guest || visibleDecks.length" class="presentation-library" :class="{ 'is-compact': compact }">
     <button ref="entry" type="button" class="library-entry deck-action" aria-haspopup="dialog" @click="browse">
       <span>Презентации</span><i aria-hidden="true" />
     </button>
@@ -150,7 +150,7 @@ async function save(deck) {
       </div>
     </dialog>
     <p v-if="error && !editing" role="alert">{{ error }}</p>
-    <PresentationBrief v-if="composing" :models="models" :model-id="modelId" :subjects="subjects" :subject-id="subjectId"
+    <PresentationBrief v-if="composing" :demo="demo" :models="models" :model-id="modelId" :subjects="subjects" :subject-id="subjectId"
       :create-chat="createChat" @close="close" />
     <PresentationEditor v-if="editing" :key="editing.id" :deck="editing" :is-new="!original" :error="error" :saving="saving" @saved="save" @close="close" />
     <HistoryActionDialog v-if="removal" :action="removal" :submit="remove" @cancel="close" @done="close" />

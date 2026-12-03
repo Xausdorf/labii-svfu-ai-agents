@@ -21,6 +21,9 @@ class CalendarEditsTests(unittest.TestCase):
         self.other_owner = other_profile["profile"]["id"]
         self.calendar = PostgresCatalog(self.dsn, self.token)
         self.other = PostgresCatalog(self.dsn, self.other_token)
+        with connect(self.dsn) as db:
+            for owner in (self.owner, self.other_owner):
+                db.execute("INSERT INTO catalog_course_access VALUES (%s, 'analytics')", (owner,))
 
     def mutate(self, action, data):
         return self.store.request(action, self.token, data, self.owner)[0]
@@ -101,6 +104,18 @@ class CalendarEditsTests(unittest.TestCase):
         with self.assertRaises(AccountError) as forbidden:
             self.mutate("delete_lesson", saved)
         self.assertEqual(forbidden.exception.code, "lesson_unavailable")
+
+    def test_existing_edit_to_formerly_public_example_remains_private_and_editable(self):
+        lesson, = self.calendar.get_schedule(day="2026-12-02", course_id="analytics")
+        saved = self.mutate("save_lesson", {**lesson, "room": "Моя аудитория"})
+        with connect(self.dsn) as db:
+            db.execute("DELETE FROM catalog_course_access WHERE profile_id=%s", (self.owner,))
+        own, = self.calendar.get_schedule(day="2026-12-02")
+        self.assertEqual(own["room"], "Моя аудитория")
+        self.assertEqual(self.calendar.list_materials(), [])
+        self.assertNotEqual(self.other.get_schedule(day="2026-12-02")[0]["room"], own["room"])
+        self.mutate("delete_lesson", saved)
+        self.assertEqual(self.calendar.get_schedule(day="2026-12-02"), [])
 
     def test_calendar_validates_times_and_versions(self):
         base, = self.calendar.get_schedule(day="2026-12-02", group="ПИ-22")

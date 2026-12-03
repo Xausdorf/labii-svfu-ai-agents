@@ -225,7 +225,7 @@ def _extract_free_text(rows, teacher, model, warnings):
     if not candidates:
         return []
     if model is None:
-        warnings.append("Для строк без заголовков столбцов выберите языковую модель или приложите таблицу с заголовками.")
+        warnings.append("В деморежиме для разбора расписания нужна таблица с заголовками столбцов.")
         return []
     if len(candidates) > 35 or sum(len(item[1]) for item in candidates) > 9000:
         raise ValueError("Разделите нестандартную таблицу на части до 35 занятий.")

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import ModelPicker from "./ModelPicker.vue";
 import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
 import PresentationEditor from "./PresentationEditor.vue";
@@ -7,10 +8,11 @@ import { downloadPresentation } from "../presentation-drafts.js";
 import "../deck-themes.css";
 
 const props = defineProps({
+  models: Array, modelId: String,
   chat: { type: Object, required: true }, deck: Object, turn: Object,
-  models: { type: Array, required: true }, send: { type: Function, required: true }, save: { type: Function, required: true },
+  profile: { type: Object, required: true }, send: { type: Function, required: true }, save: { type: Function, required: true },
 });
-const emit = defineEmits(["select-model"]);
+const emit = defineEmits(["login", "select-model"]);
 const log = ref(null), opener = ref(null), editing = ref(null);
 const saving = ref(false), downloading = ref(false), saveError = ref(""), downloadError = ref("");
 const latestCard = computed(() => props.deck ? props.chat.messages.findLastIndex(m => m.presentationId === props.deck.id) : -1);
@@ -104,21 +106,21 @@ onBeforeUnmount(() => downloadRequest?.abort());
           <span>{{ deck ? "Обновляю слайды…" : "Готовлю презентацию…" }}</span>
         </div>
         <p v-else-if="turn?.error" class="turn-error" role="alert">{{ turn.error }}
-          <button v-if="pendingQuestion" type="button" class="deck-action" @click="send(chat, pendingQuestion, true)">Повторить запрос</button>
+          <button v-if="pendingQuestion && !profile.guest" type="button" class="deck-action" @click="send(chat, pendingQuestion, true)">Повторить запрос</button>
         </p>
-        <button v-else-if="!chat.messages.length" type="button" class="deck-action resume-turn" @click="send(chat, chat.brief)">Подготовить слайды</button>
+        <button v-else-if="!chat.messages.length && !profile.guest" type="button" class="deck-action resume-turn" @click="send(chat, chat.brief)">Подготовить слайды</button>
         <p v-if="downloadError" class="turn-error" role="alert">{{ downloadError }}</p>
       </div>
     </div>
-    <div class="composer-dock">
+    <div v-if="profile.guest" class="composer-dock">
+      <button type="button" class="chat-sign-in" @click="emit('login')">Войти, чтобы продолжить</button>
+    </div>
+    <div v-else-if="!profile.demo" class="composer-dock">
       <form class="composer slide-composer" @submit.prevent="submit">
         <label class="sr-only" for="chat-question">Сообщение о презентации</label>
         <textarea id="chat-question" v-model="chat.draft" rows="1" maxlength="2000"
           :placeholder="deck ? 'Какие правки внести в слайды?' : 'Сообщение о презентации…'" @keydown.enter="enter"></textarea>
-        <select class="model-label model-select" aria-label="Модель ответа" :value="chat.modelId" :disabled="chat.busy"
-          @change="emit('select-model', $event.target.value)">
-          <option v-for="model in models" :key="model.id" :value="model.id" :disabled="model.disabled">{{ model.label }}</option>
-        </select>
+        <ModelPicker :models="models" :model-id="modelId" :disabled="chat.busy" @select="emit('select-model', $event)" />
         <button type="submit" class="send-button" aria-label="Отправить сообщение" :disabled="!canSend"><Icon name="send" /></button>
       </form>
     </div>
@@ -163,16 +165,14 @@ onBeforeUnmount(() => downloadRequest?.abort());
 .turn-error { color: var(--error); }
 .turn-error button { display: block; margin-top: .5rem; }
 .resume-turn { justify-self: start; align-self: flex-start; }
-.slide-composer { grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; grid-template-areas: "input model send"; }
+.slide-composer { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "input send"; }
+.slide-composer:has(.model-picker) { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "input model send"; }
+.slide-composer .model-picker { margin: .25rem; }
+@media (max-width: 36rem) {
+  .slide-composer:has(.model-picker) { grid-template-columns: 1fr auto; grid-template-areas: "input input" "model send"; }
+}
 .chat-panel.presentation-chat .slide-composer::before, .chat-panel.presentation-chat .slide-composer::after { grid-row: 1 / -1; }
 .slide-composer textarea { padding-inline-start: var(--entry-inset); }
-.slide-composer .model-select { max-width: min(12rem, 100%); }
-@media (max-width: 37.5rem) {
-  .slide-composer { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "input input" "model send"; }
-  .slide-composer textarea { margin-block: .8rem .25rem; padding-inline: var(--entry-inset); }
-  .slide-composer .model-select { margin-inline-start: .65rem; }
-  .slide-composer .send-button { margin-block: 0 .45rem; }
-}
 :global([data-low-vision] .presentation-chat .slide-waves) { display: none; }
 :global([data-low-vision] .presentation-chat .result-download) { position: static; justify-self: start; margin: 0 .7rem .7rem; }
 :global([data-low-vision] .presentation-chat .result-label) { padding-inline: .7rem; }

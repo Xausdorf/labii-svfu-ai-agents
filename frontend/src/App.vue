@@ -11,15 +11,17 @@ import PresentationLibrary from "./components/PresentationLibrary.vue";
 import PresentationChat from "./components/PresentationChat.vue";
 import { usePresentationChats } from "./presentation-chats.js";
 import Icon from "./components/Icon.vue";
+import { selectedModel } from "./chat-models.js";
 import { useChatHistory } from "./chat-history.js";
 import { useCalendar } from "./use-calendar.js";
 import { useWorkspaceClock } from "./use-workspace-clock.js";
 
 const workspace = ref(null);
-const directory = ref({ models: [], defaultId: "" });
+const directory = ref(null);
 const loadError = ref("");
 const screen = ref("chat");
 const homeworkId = ref("");
+const homeworkView = ref(null);
 const compact = window.matchMedia("(max-width: 50rem)");
 const pointerGlint = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
 function moveGlint(event) {
@@ -43,7 +45,6 @@ let actionOpener;
 const sidebarPreference = "teaching-assistant.sidebar.v1";
 const sessionEvent = "teaching-assistant.session-event";
 let sessionVersion = 0;
-let modelsRequest;
 let routeReady = false;
 let routePosition = window.history.state?.assistantPosition ?? 0;
 let returningToDialog = false;
@@ -73,8 +74,8 @@ function post(url, data, owner) {
   });
 }
 
-const history = useChatHistory(post, () => directory.value.defaultId || workspace.value?.model || "demo");
-const presentations = usePresentationChats(history, post);
+const history = useChatHistory(post);
+const presentations = usePresentationChats(history, post, () => directory.value);
 const { decks: serverDecks, turns: presentationTurns } = presentations;
 const { active, recent, subjects, profile, error: saveError } = history;
 const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
@@ -86,37 +87,27 @@ const subjectHeader = computed(() => screen.value !== "account" && activeSubject
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
+const modelId = computed(() => selectedModel(directory.value, active.value?.modelId));
+const hasComposer = computed(() => profile.value && !profile.value.guest && (active.value?.type !== "presentation" || !profile.value.demo));
 const answering = computed(() => history.chats.value.some(chat => chat.busy));
-const availableModels = computed(() => {
-  const choices = directory.value.models;
-  const id = active.value?.modelId;
-  if (!id || choices.some(m => id === m.id)) return choices;
-  return [...choices, { id, label: id + " (недоступна)", disabled: true }];
-});
-const modelLabel = computed(() => availableModels.value.find(model => model.id === active.value?.modelId)?.label || "");
-
-function refreshModels() {
-  if (!modelsRequest) {
-    modelsRequest = request("/api/models").then(value => { directory.value = value; })
-      .finally(() => { modelsRequest = null; });
-  }
-  return modelsRequest;
-}
-
 async function start(snapshot, useAddress = true) {
   const version = ++sessionVersion;
   routeReady = false;
   loadError.value = "";
   workspace.value = null;
+  directory.value = null;
   calendarOpen.value = false;
   hiddenGroups.value = [];
   try {
     // A first visit may create a guest cookie. Resolve the account before reading its catalog.
-    const [account] = await Promise.all([snapshot || request("/api/account"), refreshModels().catch(() => null)]);
+    const account = snapshot || await request("/api/account");
     if (version !== sessionVersion) return;
-    if (!directory.value.models.length) directory.value = { defaultId: "demo", models: [{ id: "demo", label: "Деморежим" }] };
-    const settingsReady = request("/api/workspace").then(settings => {
-      if (version === sessionVersion) workspace.value = settings;
+    const settingsReady = request("/api/workspace").then(async settings => {
+      const models = settings.mode === "contest" && !account.profile.guest && !account.profile.demo
+        ? await request("/api/models") : null;
+      if (version !== sessionVersion) return;
+      directory.value = models;
+      workspace.value = settings;
     });
     await Promise.all([settingsReady, history.open(account)]);
     if (version === sessionVersion) {
@@ -131,9 +122,10 @@ async function start(snapshot, useAddress = true) {
 }
 
 function chooseModel(id) {
-  if (!active.value || active.value.busy || !directory.value.models.some(model => model.id === id)) return;
-  active.value.modelId = id;
-  if (active.value.type !== "presentation") history.changed(active.value);
+  const chat = active.value;
+  if (!chat || chat.busy || !directory.value?.models.some(model => model.id === id)) return;
+  chat.modelId = id;
+  if (chat.type !== "presentation") history.changed(chat);
 }
 
 async function createPresentation(fields) {
@@ -162,7 +154,9 @@ async function accountAction(command, data) {
       try { localStorage.setItem(sessionEvent, crypto.randomUUID()); } catch { /* Storage may be disabled. */ }
       dropError.value = "";
       history.clear();
+      screen.value = command === "logout" ? "account" : "chat";
       await start(result, false);
+      if (profile.value?.id === result.profile.id) await focusView();
     }
   } finally { changingAccount.value = false; }
 }
@@ -259,7 +253,7 @@ function restoreRoute() {
   else if (params.has("subject")) history.newChat(subjects.value.find(item => item.id === params.get("subject"))?.id ?? null);
   const view = params.get("view");
   homeworkId.value = view === "homework" ? params.get("assignment") || "" : "";
-  screen.value = ["account", "homework"].includes(view) ? view : "chat";
+  screen.value = view === "homework" && profile.value.guest ? "account" : ["account", "homework"].includes(view) ? view : "chat";
   writeRoute("replaceState");
 }
 
@@ -284,6 +278,13 @@ function onPopState(event) {
     else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
     return;
   }
+  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) {
+    if (Number.isInteger(position) && position !== routePosition) {
+      returningToDialog = true;
+      window.history.go(routePosition - position);
+    } else writeRoute("pushState");
+    return;
+  }
   if (Number.isInteger(position)) routePosition = position;
   restoreRoute();
   focusView();
@@ -291,6 +292,7 @@ function onPopState(event) {
 
 function navigate(target, id) {
   if (changingAccount.value || !profile.value) return;
+  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) return;
   if (target === "subject") {
     const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === id && !chat.messages.length && !chat.title);
     if (draft) history.select(draft.id);
@@ -411,25 +413,22 @@ function onResize(event) {
   if (!event.matches && drawer.value?.open) closeDrawer();
   narrow.value = event.matches;
 }
-function onWindowFocus() { refreshModels().catch(() => {}); }
 onMounted(() => {
   compact.addEventListener("change", onResize);
   window.addEventListener("storage", onStorage);
-  window.addEventListener("focus", onWindowFocus);
   window.addEventListener("popstate", onPopState);
   start();
 });
 onUnmounted(() => {
   compact.removeEventListener("change", onResize);
   window.removeEventListener("storage", onStorage);
-  window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("popstate", onPopState);
 });
 </script>
 
 <template>
   <div class="app-shell" :class="{ 'has-sidebar': !narrow && profile, 'has-rail': !desktopOpen }">
-    <a v-if="screen === 'chat' && workspace && active" class="skip-composer" href="#chat-question" @click.prevent="focusComposer">К сообщению</a>
+    <a v-if="screen === 'chat' && workspace && active && hasComposer" class="skip-composer" href="#chat-question" @click.prevent="focusComposer">К сообщению</a>
     <div v-if="!narrow && profile" id="chat-sidebar" class="sidebar-column">
       <ChatSidebar :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
@@ -464,7 +463,7 @@ onUnmounted(() => {
           <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
         <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
-        <button v-if="profile && workspace && screen !== 'account'" type="button" class="homework-tab"
+        <button v-if="profile && !profile.guest && workspace && screen !== 'account'" type="button" class="homework-tab"
           @click="navigate(screen === 'homework' ? 'chat' : 'homework')">
           <Icon :name="screen === 'homework' ? 'compose' : 'file'" />{{ screen === "homework" ? "Чат" : "Задания" }}
         </button>
@@ -475,21 +474,22 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
-      <HomeworkWorkspace v-else-if="screen === 'homework' && profile && workspace" :key="profile.id"
-        :selected="homeworkId" :subject="activeSubject" :courses="workspace.courses" :models="availableModels"
-        :model="active?.modelId || directory.defaultId" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
+      <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
+        :selected="homeworkId" :subject="activeSubject" :courses="workspace.courses"
+        :models="workspace.mode === 'local' ? directory?.models || [] : []"
+        :model="modelId" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
         @open="navigate('homework', $event)" />
       <PresentationChat v-else-if="active?.type === 'presentation' && profile && workspace" :key="profile.id + '/' + active.id" :chat="active"
-        :models="availableModels" :deck="activeDeck" :turn="presentationTurns.get(active.id)" :send="presentations.turn"
-        :save="presentations.update" @select-model="chooseModel" />
+        :profile="profile" :models="directory?.models" :model-id="modelId" @select-model="chooseModel" :deck="activeDeck" :turn="presentationTurns.get(active.id)" :send="presentations.turn"
+        :save="presentations.update" @login="navigate('account')" />
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
-        :profile="profile" :apply-calendar="applyCalendarChanges"
-        :day="workspaceDay" :mode="workspace.mode" :model-label="modelLabel" :models="availableModels"
-        :courses="workspace.courses" :request="request" @select-model="chooseModel" @open-homework="navigate('homework', $event)">
+        :profile="profile" :directory="directory" @select-model="chooseModel" :apply-calendar="applyCalendarChanges"
+        :day="workspaceDay"
+        :courses="workspace.courses" :request="request" @login="navigate('account')" @open-homework="navigate('homework', $event)">
         <template #presentations="{ compact: compactLibrary }">
-          <PresentationLibrary v-if="profile" :key="profile.id" :owner="profile.id" :models="availableModels" :compact="compactLibrary"
-            :model-id="active.modelId || directory.defaultId" :subjects="subjects" :subject-id="active.subjectId"
-            :server-decks="serverDecks" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
+          <PresentationLibrary :guest="profile.guest" :key="profile.id" :owner="profile.id" :demo="profile.demo" :compact="compactLibrary"
+            :models="directory?.models" :model-id="modelId" :subjects="subjects" :subject-id="active.subjectId"
+            :server-decks="serverDecks" @login="navigate('account')" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
         </template>
       </ChatPanel>
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
@@ -501,7 +501,7 @@ onUnmounted(() => {
         :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
         :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"
         :save-lesson="saveCalendarLesson" :delete-lesson="deleteCalendarLesson"
-        :profile="profile" :model="active?.modelId" :request="request" :apply-calendar="applyCalendarChanges"
+        :profile="profile" :model-id="modelId" :request="request" :apply-calendar="applyCalendarChanges"
         @retry="calendar.retry" @close="closeCalendar" />
     </dialog>
     <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="subjects" :submit="submitHistoryAction"

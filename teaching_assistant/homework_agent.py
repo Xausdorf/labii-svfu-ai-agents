@@ -14,7 +14,12 @@ from .local_model import LocalModelError, is_presentation_request
 CREATE = re.compile(r"(?:подготов|состав|созда|сдела|придума|сгенерир|сохран)\w*.*(?:задани|практик|домашн|\bдз\b)", re.I | re.S)
 PUBLISH = re.compile(r"\bопублику\w*|\bпубликаци\w*", re.I)
 GROUP = re.compile(r"\b[а-яёa-z]+-\d+\b", re.I)
-FILE_FORMATS = re.compile(r"\b(?:sql-файл|\.?(?:sql|pdf|csv|docx))\b", re.I)
+FILE_FORMATS = re.compile(
+    r"\b(sql)-файл|\.(sql|pdf|csv|docx)\b|\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))\s+(sql|pdf|csv|docx)\b",
+    re.I,
+)
+DEADLINE = re.compile(r"(?:срок(?:\s+сдачи)?|дедлайн|сдать\s+до|до\s+)(?:\s*[:—-]?\s*(?:на\s+|до\s+)?)", re.I)
+SQL_DATA = re.compile(r"/\*[\s\S]*?\*/|--[^\n]*|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
 JOIN_SOURCE = "db/practicum#practice-4"
 JOIN_CRITERIA = [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]
 
@@ -61,8 +66,9 @@ def _demo_draft(lesson, sources):
     if "analytics/guide#topic-4" in source_ids and "join" in lesson["topic"].casefold():
         return {"title": "Тема 4. SQL JOIN", "body": "Объедините две таблицы с помощью SQL JOIN.",
                 "format": "CSV с результатом объединения", "criteria": []}
+    formats = sorted(set().union(*(_submission_formats(source["text"]) for source in sources)))
     return {"title": lesson["topic"], "body": "\n\n".join(source["text"] for source in sources)[:8000],
-            "format": "", "criteria": []}
+            "format": ", ".join(value.upper() for value in formats), "criteria": []}
 
 
 def _plan(lesson):
@@ -79,7 +85,8 @@ def _plan(lesson):
 
 
 def requested_due(question):
-    match = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\s*(?:г\.?\s*)?(?:в\s*)?(\d{1,2}):(\d{2})\b", question)
+    match = re.search(DEADLINE.pattern + r"(\d{1,2})\.(\d{1,2})\.(\d{4})\s*(?:г\.?\s*)?(?:в\s*)?(\d{1,2}):(\d{2})\b",
+                      question, re.I)
     if not match:
         return None
     day, month, year, hour, minute = map(int, match.groups())
@@ -87,6 +94,10 @@ def requested_due(question):
         return datetime(year, month, day, hour, minute, tzinfo=YAKUTSK).isoformat()
     except ValueError:
         raise AccountError("Проверьте дату и время сдачи.") from None
+
+
+def _submission_formats(content):
+    return {name.casefold() for groups in FILE_FORMATS.findall(content) for name in groups if name}
 
 
 def draft_reply(catalog, payload, model, day, save):
@@ -124,11 +135,8 @@ def draft_reply(catalog, payload, model, day, save):
         sources = [source for source in sources if source["source_id"] == chosen]
         if not sources:
             return _reply("Этот источник больше недоступен. Запросите задание заново.")
-    formats = {source["source_id"]: {value.casefold().strip(".").removesuffix("-файл")
-                                   for value in FILE_FORMATS.findall(source["text"])}
-               for source in sources}
-    known = {frozenset(value) for value in formats.values() if value}
-    if len(known) > 1:
+    known = [value for source in sources if (value := _submission_formats(source["text"]))]
+    if len(known) > 1 and not set.intersection(*known):
         return _reply("В материалах различается формат сдачи. Выберите источник для задания.", sources=sources,
                       options=[{"lesson": lesson["id"], "source": source["source_id"],
                                 "label": f"{source['document']} · {source['section']}"} for source in sources])
@@ -162,26 +170,15 @@ def draft_reply(catalog, payload, model, day, save):
 def _demo_review(lines, assignment):
     if assignment["criteria"] != JOIN_CRITERIA or JOIN_SOURCE not in assignment["sourceIds"]:
         return [{"comment": "", "score": None, "lines": []} for _ in assignment["criteria"]]
-    inner, left, comparison = [], [], []
-    block_comment = False
-    for index, line in enumerate(lines, start=1):
-        content = ""
-        for part in re.split(r"(/\*|\*/|--)", line):
-            if part == "/*":
-                block_comment = True
-            elif part == "*/":
-                block_comment = False
-            elif part == "--" and not block_comment:
-                break
-            elif not block_comment:
-                content += part
-        if re.search(r"\binner\s+join\b", content, re.I):
-            inner.append(index)
-        if re.search(r"\bleft\s+(?:outer\s+)?join\b", content, re.I):
-            left.append(index)
-        if ("--" in line or block_comment) and re.search(r"строк|сохраня|различ|результат", line, re.I):
-            comparison.append(index)
+    submission = "\n".join(lines)
+    sql = SQL_DATA.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), submission)
+    inner = [sql.count("\n", 0, match.start()) + 1 for match in re.finditer(r"\binner\s+join\b", sql, re.I)]
+    left = [sql.count("\n", 0, match.start()) + 1 for match in re.finditer(r"\bleft\s+(?:outer\s+)?join\b", sql, re.I)]
+    comparison = [submission.count("\n", 0, match.start()) + 1 for match in SQL_DATA.finditer(submission)
+                  if match.group().startswith(("--", "/*")) and re.search(r"строк|сохраня|различ|результат", match.group(), re.I)]
     remarks = []
+    if inner and not left:
+        remarks.append("В работе найден INNER JOIN.")
     if not inner:
         remarks.append("Добавьте запрос с INNER JOIN.")
     if not left:

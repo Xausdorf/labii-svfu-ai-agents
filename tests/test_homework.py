@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+from teaching_assistant.db import connect
 from web_fixture import WebWorkflowTestCase
 
 
@@ -10,9 +11,20 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.owner = self.profile()
         self.other = self.profile()
 
-    def profile(self):
+    def profile(self, *, registered=True):
         _, state, headers = self.call("/api/account")
-        return {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": state["profile"]["id"]}
+        owner = state["profile"]["id"]
+        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": owner}
+        if registered:
+            status, state, headers = self.call("/api/account/register",
+                                               {"login": "test-" + uuid4().hex, "password": "test fixture password",
+                                                "displayName": "Преподаватель"}, session)
+            self.assertEqual(status, 200, state)
+            session["Cookie"] = headers["Set-Cookie"].split(";")[0]
+            with connect(self.dsn) as db:
+                db.execute("INSERT INTO catalog_course_access(course_id, profile_id) VALUES ('db', %s), ('analytics', %s)",
+                           (owner, owner))
+        return session
 
     def post(self, action, data, status=200, session=None):
         code, result, _ = self.call("/api/" + action, data, session or self.owner)
@@ -81,3 +93,26 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         choice = self.post("ask", {"question": "Подготовь задание по JOIN", "model": "demo", "day": "2026-12-02"})
         self.assertEqual(choice["choices"], ["ИС-21", "ПИ-22"])
         self.assertNotIn("homeworkId", choice)
+
+    def test_guest_and_conflict_with_methodical_source(self):
+        self.post("homework/list", {}, 401, self.profile(registered=False))
+        with connect(self.dsn) as db:
+            document = db.execute("SELECT id FROM catalog_documents WHERE course_id='db'").fetchone()["id"]
+            db.execute("INSERT INTO catalog_sections(source_id, document_id, heading, content) VALUES (%s,%s,%s,%s)",
+                       ("db/practicum#pdf", document, "Версия PDF", "SQL JOIN. Сдайте работу в формате PDF."))
+        prompt = {"question": "Подготовь практику по JOIN для ИС-21 на 02.12.2026 в 09:00",
+                  "model": "demo", "day": "2026-12-02"}
+        pending = self.post("ask", prompt)
+        self.assertNotIn("homeworkId", pending)
+        self.assertEqual(len(pending["sources"]), 2)
+        saved = self.post("ask", {**prompt, "homeworkSource": "db/practicum#practice-4"})
+        draft = self.post("homework/detail", {"id": saved["homeworkId"]})["assignment"]
+        self.assertIsNone(draft["dueAt"])
+        change = self.post("ask", {
+            "question": "Назначь срок сдачи 06.12.2026 в 18:00 и опубликуй задание",
+            "model": "demo", "homeworkId": draft["id"],
+        })
+        self.assertEqual(change["homeworkId"], draft["id"])
+        draft = self.post("homework/detail", {"id": draft["id"]})["assignment"]
+        self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
+        self.assertIsNone(draft["publicationId"])

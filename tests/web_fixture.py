@@ -14,7 +14,7 @@ from teaching_assistant.web import Handler
 
 class WebWorkflowTestCase(unittest.TestCase):
     def setUp(self):
-        dsn = isolated_database(self)
+        dsn = self.dsn = isolated_database(self)
         migrate(dsn)
         seed_demo(dsn)
         for module in ("web", "account_http"):

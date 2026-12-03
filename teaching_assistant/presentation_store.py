@@ -7,11 +7,12 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .chat_records import chat_record, cover_title, owned_chat, presentation_record
+from .contest_model import CHAT_MODELS
 from .memory import memory_subject
 from .presentations import INVALID_TEXT, MAX_BRIEF, valid_text
 
 
-def _uuid(value):
+def presentation_uuid(value):
     try:
         return str(UUID(value))
     except (ValueError, TypeError, AttributeError):
@@ -26,7 +27,7 @@ def _subject(db, owner, value):
 
 
 def _row(db, owner, data):
-    row = owned_chat(db, owner, _uuid(data.get("chatId")))
+    row = owned_chat(db, owner, presentation_uuid(data.get("chatId")))
     if not row or row["brief"] is None:
         raise AccountError("Чат презентации недоступен.", 404, "chat_unavailable")
     return row
@@ -45,15 +46,15 @@ def _check_revision(row, expected, *, deck=False):
 
 
 def _create(db, owner, data):
-    chat_id = _uuid(data.get("chatId"))
+    chat_id = presentation_uuid(data.get("chatId"))
     brief, model = data.get("brief"), data.get("model")
     if not valid_text(brief, MAX_BRIEF) or not valid_text(model, 200):
-        raise AccountError("Выберите модель и укажите тему презентации.")
+        raise AccountError("Укажите тему презентации.")
     subject = _subject(db, owner, data.get("subjectId"))
     brief = brief.strip()
     existing = owned_chat(db, owner, chat_id)
     if existing:
-        if (existing["brief"], existing["model_id"], existing["subject_id"]) == (brief, model, subject):
+        if (existing["brief"], existing["subject_id"]) == (brief, subject):
             return _state(existing)
         raise AccountError("Такой чат уже существует.", 409, "chat_conflict")
     if db.execute("SELECT 1 FROM deleted_chats WHERE owner=%s AND id=%s", (owner, chat_id)).fetchone():
@@ -75,7 +76,7 @@ def checked_editor_slides(slides):
     for slide in slides:
         if not isinstance(slide, dict) or set(slide) != {"id", "title", "body"}:
             raise AccountError("Проверьте поля слайда.")
-        key = _uuid(slide["id"])
+        key = presentation_uuid(slide["id"])
         if key in ids or not all(isinstance(s, str) and not INVALID_TEXT.search(s)
                                 and "\ufffe" not in s and "\uffff" not in s for s in (slide["title"], slide["body"])):
             raise AccountError("Проверьте содержимое слайда.")
@@ -124,13 +125,16 @@ def _move(db, owner, data):
 
 def _turn_state(db, owner, data):
     row = _row(db, owner, data)
-    key = _uuid(data.get("requestId"))
+    key = presentation_uuid(data.get("requestId"))
     question, model = data.get("question"), data.get("model")
     if not valid_text(question, MAX_BRIEF) or not valid_text(model, 200):
-        raise AccountError("Введите сообщение и выберите модель.")
+        raise AccountError("Введите сообщение для ассистента.")
     for message in row["messages"]:
         if message.get("requestId") == key:
-            if (message["text"], message["model"]) != (question.strip(), model):
+            saved_model = message.get("model")
+            model_changed = (data.get("explicitModel", True) and saved_model in CHAT_MODELS
+                             and model in CHAT_MODELS and model != saved_model)
+            if message["text"] != question.strip() or model_changed:
                 raise AccountError("Такой запрос уже выполнен с другими параметрами.", 409)
             return row, True
     _check_revision(row, data.get("expectedRevision"))
@@ -149,7 +153,7 @@ def _finish(db, owner, data):
     if done:
         return _state(row)
     slides, answer = data["slides"], data["answer"]
-    user = {"role": "user", "text": data["question"].strip(), "requestId": _uuid(data["requestId"]), "model": data["model"]}
+    user = {"role": "user", "text": data["question"].strip(), "requestId": presentation_uuid(data["requestId"]), "model": data["model"]}
     reply = {"role": "assistant", "text": answer}
     if slides is not None:
         _save_slides(db, row, slides)

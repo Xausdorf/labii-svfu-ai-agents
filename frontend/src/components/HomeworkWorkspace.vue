@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import HomeworkReview from "./HomeworkReview.vue";
 import "./homework.css";
@@ -29,6 +29,7 @@ const preview = ref(null);
 const previewDialog = ref(null);
 const previewControl = ref(null);
 const editor = ref(null);
+const reviewEditor = ref(null);
 const baseline = ref("");
 const previewError = ref("");
 let loadVersion = 0;
@@ -43,6 +44,18 @@ const filteredRows = computed(() => rows.value.filter(row => !filter.value || ro
 const groups = computed(() => [...new Set(rows.value.map(row => row.group))]);
 const fieldTotal = computed(() => draft.value?.criteria.reduce((sum, criterion) => sum + (Number(criterion.max) || 0), 0) || 0);
 const changed = computed(() => draft.value && JSON.stringify(draft.value) !== baseline.value);
+const unsaved = computed(() => Boolean(changed.value || reviewEditor.value?.changed));
+function canLeave() { return !unsaved.value || window.confirm("Выйти без сохранения правок?"); }
+defineExpose({ canLeave });
+function beforeUnload(event) {
+  event.preventDefault();
+  event.returnValue = "";
+}
+watch(unsaved, value => {
+  if (value) window.addEventListener("beforeunload", beforeUnload);
+  else window.removeEventListener("beforeunload", beforeUnload);
+});
+onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 
 function recipient(course) { return JSON.stringify([course.id, course.group]); }
 function sourceUrl(id) { return "/api/materials?source=" + encodeURIComponent(id); }
@@ -143,7 +156,6 @@ async function run(action, operation) {
 }
 
 function openList() {
-  if (changed.value && !window.confirm("Выйти из редактора без сохранения правок?")) return;
   emit("open", "");
 }
 
@@ -199,21 +211,23 @@ function openPreview() {
   });
 }
 
-async function closePreview() {
+function closePreview() {
   previewDialog.value?.close();
   preview.value = null;
-  await nextTick();
-  previewControl.value?.focus({ preventScroll: true });
 }
 
-function cancelPreview() {
-  return run("cancel", async () => {
+async function cancelPreview() {
+  await run("cancel", async () => {
     const { assignment, token } = preview.value;
     const result = await props.call("cancel", { id: assignment.id, version: assignment.version, token });
     if (result.assignment.publicationId) readAssignment(result.assignment);
-    await closePreview();
+    closePreview();
     if (props.selected === "new" && draft.value.version) emit("open", draft.value.id);
   });
+  if (!preview.value) {
+    await nextTick();
+    previewControl.value?.focus({ preventScroll: true });
+  }
 }
 
 function publish() {
@@ -227,7 +241,7 @@ function publish() {
       if (!problem.status || problem.status >= 500) {
         previewError.value = "Проверяем статус публикации…";
         result = await props.call("detail", { id: assignment.id }).catch(() => null);
-        if (!result?.assignment.publicationId) {
+        if (!result?.assignment.publicationId || result.assignment.version !== assignment.version) {
           previewError.value = "Статус пока не подтверждён. Повторите подтверждение.";
           return;
         }
@@ -237,11 +251,16 @@ function publish() {
       }
     }
     readAssignment(result.assignment);
-    await closePreview();
+    closePreview();
     if (props.selected === "new") emit("open", result.assignment.id);
     await nextTick();
     notice.value = "Задание опубликовано для " + result.assignment.group + ".";
+    document.getElementById("homework-heading")?.focus({ preventScroll: true });
   });
+}
+
+function showAssignment() {
+  if (stage.value !== "assignment" && canLeave()) stage.value = "assignment";
 }
 
 function openReviews() {
@@ -328,12 +347,12 @@ function copyPublication() {
 
       <template v-if="selected && draft && !loading">
         <nav v-if="draft.version" class="hw-tabs" aria-label="Разделы задания">
-          <button type="button" :aria-current="stage === 'assignment' ? 'page' : undefined" @click="stage = 'assignment'">Задание</button>
+          <button type="button" :aria-current="stage === 'assignment' ? 'page' : undefined" @click="showAssignment">Задание</button>
           <button type="button" :aria-current="stage === 'review' ? 'page' : undefined" @click="openReviews">Проверить работу</button>
         </nav>
 
-        <HomeworkReview v-if="stage === 'review'" :assignment="draft" :reviews="reviews" :key="draft.id"
-          :models="models" :model="model" :call="call" @edit="stage = 'assignment'" @saved="refreshReviews" />
+        <HomeworkReview v-if="stage === 'review'" ref="reviewEditor" :assignment="draft" :reviews="reviews" :key="draft.id"
+          :models="models" :model="model" :call="call" @edit="showAssignment" @saved="refreshReviews" />
 
         <template v-else-if="draft.publicationId">
           <div class="hw-editor-grid">

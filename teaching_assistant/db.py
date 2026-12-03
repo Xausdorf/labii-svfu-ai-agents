@@ -39,4 +39,9 @@ def migrate(dsn: str) -> None:
 
 
 if __name__ == "__main__":
-    migrate(database_url())
+    from .provision_demo import PASSWORD_ENV, provision_demo
+
+    dsn = database_url()
+    migrate(dsn)
+    if password := os.environ.get(PASSWORD_ENV):
+        provision_demo(dsn, password)

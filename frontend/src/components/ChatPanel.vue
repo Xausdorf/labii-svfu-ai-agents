@@ -5,6 +5,7 @@ const inFlight = new WeakMap();
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { selectedModel, routeModel } from "../chat-models.js";
 import { assistantMessage, emptyAnswer } from "../chat-messages.js";
 import { encodeFile } from "../calendar-proposal.js";
 import AssistantReply from "./AssistantReply.vue";
@@ -17,15 +18,14 @@ const props = defineProps({
   request: { type: Function, required: true },
   persist: { type: Function, required: true },
   chat: { type: Object, required: true },
-  models: { type: Array, default: () => [] },
   day: String,
-  mode: String,
-  modelLabel: String,
+  directory: Object,
   courses: { type: Array, default: () => [] },
   profile: Object,
   applyCalendar: Function,
 });
-const emit = defineEmits(["select-model", "open-homework"]);
+const emit = defineEmits(["login", "select-model", "open-homework"]);
+const modelId = computed(() => selectedModel(props.directory, props.chat.modelId));
 const messages = computed(() => props.chat.messages);
 const busy = computed(() => props.chat.busy);
 const scroll = ref();
@@ -79,12 +79,11 @@ async function ask(text, selectedGroup, homeworkOption) {
   const chat = props.chat;
   const choice = selectedGroup || homeworkOption;
   const file = !choice && chat.draftFile;
-  if (chat.busy || (!text.trim() && !file)) return;
+  if (props.profile?.guest || chat.busy || (!text.trim() && !file)) return;
   if (choice) composer.value?.focus?.();
-  const model = chat.modelId;
-  const local = model ? model !== "demo" : props.mode === "local";
   const last = chat.messages.at(-1);
-  if (!file && !choice && last?.stopped && last.request?.model === model
+  if (!file && !choice && last?.stopped && last.request
+    && selectedModel(props.directory, last.request.model) === modelId.value
     && (!last.request.attachmentName || chat.retryFile)
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();
@@ -92,7 +91,7 @@ async function ask(text, selectedGroup, homeworkOption) {
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
   const group = !file && !attachmentId && !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
-    || (local && last?.question && matchingCourse?.group));
+    || (!props.profile?.demo && last?.question && matchingCourse?.group));
   const question = ((group || homeworkOption) && typeof last?.question === "string" && last.question) || text;
   const day = ((group || homeworkOption || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
@@ -101,10 +100,11 @@ async function ask(text, selectedGroup, homeworkOption) {
       role, content: text.slice(0, slides && i === all.length - 1 && role === "assistant" ? 1500 : 500),
     }));
 
-  const payload = { question, group: group || undefined, day, model, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
+  if (modelId.value) chat.modelId = modelId.value;
+  const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
     homeworkRequestId: crypto.randomUUID(), homeworkId: chat.messages.findLast(message => message.homeworkId)?.homeworkId,
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
-    chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) };
+    chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) }, props.directory, chat.modelId);
   chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });
   chat.retryFile = file || null;
   if (!choice) { chat.draft = ""; chat.draftFile = null; }
@@ -115,14 +115,15 @@ async function ask(text, selectedGroup, homeworkOption) {
 function retry() {
   const chat = props.chat;
   const last = chat.messages.at(-1);
-  if (chat.busy || last?.role !== "service" || typeof last.request?.question !== "string"
+  if (props.profile?.guest || chat.busy || last?.role !== "service" || typeof last.request?.question !== "string"
       || (last.request.attachmentName && !chat.retryFile)) return;
   composer.value?.focus?.();
   if (last.stopped && chat.draft === chat.messages.at(-2)?.text) chat.draft = "";
   // Preserve the context of a legacy request on all subsequent attempts.
-  if (last.request.subjectId === undefined) last.request.subjectId = chat.subjectId ?? null;
-  if (last.request.sentAt === undefined) last.request.sentAt = Date.now();
-  return send(chat, last.request, chat.messages.length - 1);
+  const payload = routeModel(last.request, props.directory, chat.modelId);
+  if (payload.subjectId === undefined) payload.subjectId = chat.subjectId ?? null;
+  if (payload.sentAt === undefined) payload.sentAt = Date.now();
+  return send(chat, payload, chat.messages.length - 1);
 }
 
 function stop() {
@@ -174,7 +175,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     <slot name="presentations" :compact="Boolean(messages.length)" />
     <div id="chat-log" ref="scroll" class="chat-scroll">
       <div v-if="!messages.length" id="chat-welcome" class="chat-welcome">
-        <h1>Чем помочь с занятием?</h1>
+        <h1>{{ profile?.guest ? "Войдите, чтобы начать чат" : "Чем помочь с занятием?" }}</h1>
       </div>
       <h1 v-else class="sr-only">Чат с ассистентом</h1>
       <div :class="{ messages: messages.length > 0 }" role="log" aria-label="Сообщения">
@@ -182,7 +183,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           v-show="!(busy && message.role === 'service' && index === messages.length - 1)">
           <template v-if="message.role === 'service'">
             <p :class="message.stopped ? 'request-status' : 'request-error'">{{ message.text }}</p>
-            <button v-if="index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)" type="button"
+            <button v-if="!profile?.guest && index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)" type="button"
               class="choice-button retry-button" :disabled="busy" @click="retry">Повторить вопрос</button>
             <p v-else-if="index === messages.length - 1 && message.request?.attachmentName" class="request-status">Прикрепите файл «{{ message.request.attachmentName }}» повторно.</p>
           </template>
@@ -207,17 +208,17 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
                 target="_blank" rel="noopener">Открыть раздел<span class="sr-only"> «{{ source.section || source.document }}» в новой вкладке</span></a>
             </details>
           </div>
-          <div v-if="message.homeworkOptions?.length && index === messages.length - 1" class="message-choices">
+          <div v-if="!profile?.guest && message.homeworkOptions?.length && index === messages.length - 1" class="message-choices">
             <button v-for="option in message.homeworkOptions" :key="option.source || option.lesson" type="button"
               class="choice-button" :disabled="busy" @click="ask(option.label, option.group, option)">{{ option.label }}</button>
           </div>
-          <div v-else-if="message.choices?.length && index === messages.length - 1" class="message-choices">
+          <div v-else-if="!profile?.guest && message.choices?.length && index === messages.length - 1" class="message-choices">
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"
               @click="ask(group, group)">{{ group }}</button>
           </div>
-          <button v-if="message.homeworkId" type="button" class="choice-button presentation-download"
+          <button v-if="!profile?.guest && message.homeworkId" type="button" class="choice-button presentation-download"
             @click="emit('open-homework', message.homeworkId)"><Icon name="file" />Открыть задание</button>
-          <button v-if="profile && message.calendarChanges?.length" class="choice-button" type="button"
+          <button v-if="profile && !profile.guest && message.calendarChanges?.length" class="choice-button" type="button"
             aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
         </article>
@@ -225,13 +226,14 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
       </div>
     </div>
     <div class="composer-dock">
-      <Composer ref="composer" :disabled="busy" :model-label="modelLabel" :show-example="!messages.length"
-        :models="models" :model-id="chat.modelId" :draft="chat.draft" @update:draft="chat.draft = $event"
+      <button v-if="profile?.guest" type="button" class="chat-sign-in" @click="emit('login')">{{ messages.length ? "Войти, чтобы продолжить" : "Войти" }}</button>
+      <Composer v-else ref="composer" :disabled="busy" :show-example="!messages.length" :demo="profile?.demo"
+        :models="directory?.models" :model-id="modelId" @select-model="emit('select-model', $event)" :draft="chat.draft" @update:draft="chat.draft = $event"
         :attachment="chat.draftFile" @update:attachment="chat.draftFile = $event"
-        @select-model="emit('select-model', $event)" @send="ask" @stop="stop" />
+        @send="ask" @stop="stop" />
     </div>
     <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
-      :model="chat.modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
+      :model-id="modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
   </section>
 </template>
 

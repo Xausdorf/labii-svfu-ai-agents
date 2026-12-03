@@ -1,16 +1,19 @@
 import unittest
 from datetime import date
 from email.message import Message
+from functools import cached_property
+from secrets import token_urlsafe
 from unittest.mock import patch
 
 import psycopg
 
 from pg_fixture import isolated_database
-from teaching_assistant.accounts import session_key
+from teaching_assistant.accounts import AccountStore, session_key
 from teaching_assistant.catalog_db import PostgresCatalog, seed_demo
 from teaching_assistant.courses import Catalog
 from teaching_assistant.db import connect, migrate
 from teaching_assistant.demo import DATA_DIR
+from teaching_assistant.provision_demo import provision_demo
 from teaching_assistant.web import Handler, ask, workspace
 
 
@@ -18,32 +21,40 @@ class PostgresCatalogTests(unittest.TestCase):
     def setUp(self):
         self.dsn = isolated_database(self)
         migrate(self.dsn)
-        self.public = PostgresCatalog(self.dsn)
+
+    @cached_property
+    def jury(self):
+        password = token_urlsafe(16)
+        provision_demo(self.dsn, password)
+        accounts = AccountStore(self.dsn)
+        _, token = accounts.request("account")
+        _, token = accounts.request("login", token, {"login": "demo", "password": password})
+        return PostgresCatalog(self.dsn, token)
 
     def test_seed_preserves_provenance_and_manual_edits_on_rerun(self):
         seed_demo(self.dsn)
         fixture = Catalog(DATA_DIR, {"analytics", "db"})
-        self.assertCountEqual(self.public.list_courses(), fixture.list_courses())
-        self.assertCountEqual(self.public.list_materials(), fixture.list_materials())
+        self.assertCountEqual(self.jury.list_courses(), fixture.list_courses())
+        self.assertCountEqual(self.jury.list_materials(), fixture.list_materials())
         for selection in ({"day": "2026-11-30", "days": 7}, {"day": "2026-12-02", "group": "пи-22"}):
-            rows = self.public.get_schedule(**selection)
+            rows = self.jury.get_schedule(**selection)
             for row in rows:
                 self.assertRegex(row.pop("id"), r"^catalog:\d+$")
                 self.assertEqual(row.pop("revision"), 0)
             self.assertEqual(rows, fixture.get_schedule(**selection))
         for course in ("analytics", "db"):
-            self.assertEqual(self.public.search_course(course_id=course, query="sql JOIN"),
+            self.assertEqual(self.jury.search_course(course_id=course, query="sql JOIN"),
                              fixture.search_course(course_id=course, query="sql JOIN"))
-        answer = ask(self.public, {"question": "Что нужно сдать группе ИС-21 по SQL JOIN?"})
+        answer = ask(self.jury, {"question": "Что нужно сдать группе ИС-21 по SQL JOIN?"})
         self.assertIn(".sql", answer["answer"])
         self.assertEqual([source["source_id"] for source in answer["sources"]], ["db/practicum#practice-4"])
         with connect(self.dsn) as db:
             db.execute("UPDATE catalog_sections SET content='Обновлённое описание' WHERE source_id='db/practicum#practice-4'")
             db.execute("UPDATE catalog_lessons SET room='А-301' WHERE course_id='db'")
         seed_demo(self.dsn)
-        self.assertEqual(len(self.public.list_materials()), 2)
-        self.assertEqual(self.public.search_course(course_id="db", query="описание")[0]["text"], "Обновлённое описание")
-        lessons = self.public.get_schedule(day="2026-11-30", days=7)
+        self.assertEqual(len(self.jury.list_materials()), 2)
+        self.assertEqual(self.jury.search_course(course_id="db", query="описание")[0]["text"], "Обновлённое описание")
+        lessons = self.jury.get_schedule(day="2026-11-30", days=7)
         self.assertEqual(len(lessons), 3)
         self.assertTrue(all(row["room"] == "А-301" for row in lessons if row["course_id"] == "db"))
 
@@ -92,7 +103,7 @@ class PostgresCatalogTests(unittest.TestCase):
         with connect(self.dsn) as db:
             db.execute("INSERT INTO catalog_courses(id,name) VALUES ('db','Рабочий курс')")
         seed_demo(self.dsn)
-        self.assertEqual([c["id"] for c in self.public.list_courses()], ["analytics"])
+        self.assertEqual([c["id"] for c in self.jury.list_courses()], ["analytics"])
         with connect(self.dsn) as db:
             self.assertEqual(db.execute("SELECT name,public_demo FROM catalog_courses WHERE id='db'").fetchone(),
                              {"name": "Рабочий курс", "public_demo": False})
@@ -107,11 +118,11 @@ class PostgresCatalogTests(unittest.TestCase):
             for end in ["2026-12-07T00:00+09:00", "2026-12-07T00:15+09:00"]:
                 db.execute(insert, ("ИС-21", "2026-12-06T14:45Z", end, end))
         monday = date(2026, 12, 7)
-        overnight, = self.public.schedule_between(monday, monday)
+        overnight, = self.jury.schedule_between(monday, monday)
         self.assertEqual((overnight["start"], overnight["end"]), ("2026-12-06T23:45:00+09:00", "2026-12-07T00:15:00+09:00"))
-        self.assertEqual(self.public.get_schedule(day=monday.isoformat()), [overnight])
-        self.assertEqual(len(self.public.get_next_lesson(after="2026-12-06T14:45Z", course_id="db")), 2)
-        self.assertEqual(self.public.schedule_between(date.max, date.max), [])
+        self.assertEqual(self.jury.get_schedule(day=monday.isoformat()), [overnight])
+        self.assertEqual(len(self.jury.get_next_lesson(after="2026-12-06T14:45Z", course_id="db")), 2)
+        self.assertEqual(self.jury.schedule_between(date.max, date.max), [])
         with self.assertRaises(psycopg.errors.ForeignKeyViolation), connect(self.dsn) as db:
             db.execute(insert, ("ПИ-22", "2026-12-06T14:45Z", "2026-12-07T00:15+09:00", "Группа другого курса"))
         with self.assertRaises(psycopg.errors.CheckViolation), connect(self.dsn) as db:

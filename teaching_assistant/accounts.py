@@ -26,6 +26,7 @@ from .presentation_store import PRESENTATION_ACTIONS
 SESSION_LIFETIME = 30 * 24 * 60 * 60
 MAX_CHAT_BYTES = 512 * 1024
 LEGACY_PASSWORD_ROUNDS = 600_000
+DEMO_LOGIN = "demo"
 _PASSWORDS = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 _HASH_SLOTS = BoundedSemaphore(2)
 
@@ -87,12 +88,14 @@ def _new_guest(db):
 
 
 def _snapshot(db, owner):
-    profile = db.execute("SELECT id, login, display_name FROM profiles WHERE id = %s FOR SHARE", (owner,)).fetchone()
+    profile = db.execute("""SELECT id, login, display_name,
+        EXISTS (SELECT 1 FROM demo_accounts d WHERE d.profile_id=p.id) AS demo
+        FROM profiles p WHERE id=%s FOR SHARE""", (owner,)).fetchone()
     subjects = db.execute("SELECT id::text, name FROM subjects WHERE owner = %s ORDER BY position", (owner,))
     rows = db.execute(CHAT_ROWS + " WHERE c.owner = %s ORDER BY c.updated_at DESC, c.id", (owner,)).fetchall()
     return {
         "profile": {"id": profile["id"], "login": profile["login"], "displayName": profile["display_name"],
-                    "guest": profile["login"] is None},
+                    "guest": profile["login"] is None, "demo": profile["demo"]},
         "subjects": [dict(row) for row in subjects],
         "chats": [_chat(row) for row in rows],
         "presentations": [presentation_record(row) for row in rows if row["slides"]],
@@ -291,7 +294,9 @@ class AccountStore:
                     raise AccountError("Сессия завершена. Загрузите профиль.", 401, "session_expired")
                 if action in _OWNED_ACTIONS:
                     # Separate browser sessions for one owner must agree on revision and tombstones.
-                    db.execute("SELECT id FROM profiles WHERE id=%s FOR UPDATE", (owner,))
+                    profile = db.execute("SELECT login FROM profiles WHERE id=%s FOR UPDATE", (owner,)).fetchone()
+                    if action in HOMEWORK_ACTIONS and profile["login"] is None:
+                        raise AccountError("Войдите в аккаунт, чтобы открыть задания.", 401, "login_required")
                     return _OWNED_ACTIONS[action](db, owner, data), None
                 if action == "profile":
                     name = _text(data.get("displayName"), "Имя", 80)
@@ -347,6 +352,8 @@ class AccountStore:
                 if stored.startswith("pbkdf2_sha256$") or _PASSWORDS.check_needs_rehash(stored):
                     db.execute("UPDATE profiles SET password_hash=%s WHERE id=%s", (_PASSWORDS.hash(password), row["id"]))
             return row["id"]
+        if login == DEMO_LOGIN:
+            raise AccountError("Этот логин уже используется.", 409, "login_taken")
         if db.execute("SELECT login FROM profiles WHERE id=%s FOR UPDATE", (owner,)).fetchone()["login"] is not None:
             raise AccountError("Для регистрации выйдите из действующей учётной записи.", 409)
         name = _text(data.get("displayName"), "Имя", 80)

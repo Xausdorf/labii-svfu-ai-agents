@@ -5,6 +5,10 @@ import { renderToString } from "vue/server-renderer";
 import { createServer } from "vite";
 import { restoreMessages } from "../src/chat-messages.js";
 
+const small = "GigaChat/GigaChat-4-37B-A3";
+const large = "GigaChat/GigaChat-4-708B-A41";
+const models = { defaultId: small, models: [{ id: small, label: "GigaChat 4 · 37B" }, { id: large, label: "GigaChat 4 · 708B" }] };
+
 test("восстановленный ответ показывает формулы, таблицу, код и источник в одном сообщении", async t => {
   const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
   t.after(() => vite.close());
@@ -17,7 +21,7 @@ test("восстановленный ответ показывает форму�
   const messages = restoreMessages([{ role: "assistant", text,
     sources: [{ document: "Практикум", section: "Среднее", text: "Два наблюдения.", source_id: "sample" }] }]);
   const html = await renderToString(h(ChatPanel, {
-    chat: { id: "sample", modelId: "demo", messages, draft: "" }, request() {}, persist() {}, models: [],
+    chat: { id: "sample", modelId: "demo", messages, draft: "" }, request() {}, persist() {},
   }));
   assert.match(html, /<h2>Среднее значение<\/h2>/);
   assert.equal((html.match(/<math\b/g) || []).length, 3);
@@ -26,6 +30,25 @@ test("восстановленный ответ показывает форму�
   assert.match(html, /<pre data-language="python"><code>label = &#39;\$n\$&#39;<\/code>/);
   assert.ok(html.includes("Практикум") && html.includes("Скопировать ответ"));
   assert.ok(html.includes('href="/api/materials?source=sample"'));
+});
+
+test("гостю доступен вход, жюри — примеры, преподавателю — обычный чат", async t => {
+  const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
+  t.after(() => vite.close());
+  const { default: ChatPanel } = await vite.ssrLoadModule("/src/components/ChatPanel.vue");
+  const chat = { id: "sample", messages: [], draft: "", modelId: "demo" };
+  const page = profile => renderToString(h(ChatPanel, { chat, profile, directory: models, request() {}, persist() {} }));
+  const guest = await page({ guest: true });
+  assert.match(guest, /Войдите, чтобы начать чат/);
+  assert.doesNotMatch(guest, /id="chat-form"|Примеры вопросов/);
+  const jury = await page({ demo: true });
+  assert.match(jury, /Примеры вопросов/);
+  assert.match(jury, /Расписание пар/);
+  const teacher = await page({ guest: false, demo: false });
+  assert.match(teacher, /id="chat-form"/);
+  assert.doesNotMatch(teacher, /Примеры вопросов/);
+  assert.ok(teacher.includes(large) && teacher.includes(small));
+  for (const html of [guest, jury]) assert.doesNotMatch(html, /Модель ответа|GigaChat 4/);
 });
 
 test("восстановление оставляет источники, уточнения и параметры прерванной отправки", () => {
@@ -68,7 +91,7 @@ async function chatFixture(t) {
   const requests = [];
   function mount(chat, owner, courses = []) {
     const app = renderer.createApp({ ...ChatPanel, render: () => null }, {
-      chat, profile: { id: owner }, day: "2026-12-02", courses,
+      chat, profile: { id: owner }, directory: models, day: "2026-12-02", courses,
       request: (_url, options) => new Promise((resolve, reject) => requests.push({ ...options, resolve, reject })),
       persist: target => writes.push([target.id, target.busy, target.messages.at(-1).role]),
     });
@@ -79,15 +102,15 @@ async function chatFixture(t) {
   return { mount, requests, writes };
 }
 
-test("после смены чата и предмета повтор сохраняет исходную модель, профиль и область памяти", async t => {
+test("после смены чата и предмета повтор сохраняет выбранную модель, профиль и область памяти", async t => {
   const { mount, requests, writes } = await chatFixture(t);
-  const a = reactive({ id: "one", subjectId: "math", modelId: "model-a", draft: "Первый вопрос", messages: [], busy: false });
+  const a = reactive({ id: "one", subjectId: "math", modelId: large, draft: "Первый вопрос", messages: [], busy: false });
   const b = reactive({ id: "two", modelId: "demo", draft: "Другой вопрос", messages: [], busy: false });
   const first = mount(a, "teacher-a");
   const pending = first.ask(a.draft);
   assert.equal(a.busy, true);
   first.unmount();
-  a.modelId = "model-b";
+  a.modelId = small;
   const second = mount(b, "teacher-b");
   const other = second.ask(b.draft);
   requests[1].resolve({ answer: "Ответ для второго чата" });
@@ -96,14 +119,14 @@ test("после смены чата и предмета повтор сохра
   await pending;
   assert.deepEqual(writes, [["one", true, "user"], ["two", true, "user"], ["two", false, "assistant"], ["one", false, "service"]]);
   assert.equal(b.messages.at(-1).text, "Ответ для второго чата");
-  assert.equal(JSON.parse(requests[0].body).model, "model-a");
+  assert.equal(JSON.parse(requests[0].body).model, large);
   assert.equal(JSON.parse(requests[0].body).subjectId, "math");
   assert.ok(Number.isSafeInteger(JSON.parse(requests[0].body).sentAt));
   assert.equal(requests[0].headers["X-Account-Id"], "teacher-a");
   assert.equal(JSON.parse(requests[1].body).subjectId, null);
   assert.equal(requests[1].headers["X-Account-Id"], "teacher-b");
   assert.deepEqual(JSON.parse(requests[0].body).history, []);
-  assert.equal(JSON.parse(requests[1].body).model, "demo");
+  assert.equal(JSON.parse(requests[1].body).model, small);
   assert.deepEqual(JSON.parse(requests[1].body).history, []);
 
   second.unmount();
@@ -130,11 +153,13 @@ test("повтор старого запроса сохраняет его об�
   const { mount, requests } = await chatFixture(t);
   const question = "Объясни JOIN на примере.";
   const chat = reactive({ id: "one", subjectId: "db", modelId: "local", draft: "", messages: [
-    { role: "user", text: question }, { role: "service", text: "Нет связи", request: { question } },
+    { role: "user", text: question }, { role: "service", text: "Нет связи", request: { question, model: "local", modelId: "demo" } },
   ] });
   const panel = mount(chat, "teacher");
   t.after(panel.unmount);
   const legacy = panel.retry();
+  assert.equal(JSON.parse(requests[0].body).model, small);
+  assert.ok(!("modelId" in JSON.parse(requests[0].body)));
   assert.equal(JSON.parse(requests[0].body).subjectId, "db");
   assert.ok(Number.isSafeInteger(JSON.parse(requests[0].body).sentAt));
   requests[0].reject(new Error("Нет связи"));
