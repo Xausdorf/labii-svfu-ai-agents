@@ -90,4 +90,20 @@ jobs:
           curl --fail --silent --show-error --retry 3 --max-time 15 \
             https://assistant.dimkolya.ru/ --output "$dir/served.html"
           cmp "$dir/expected.html" "$dir/served.html"
+          # A valid HTML shell can still reference a truncated frontend bundle.
+          for extension in js css; do
+            paths=$(grep -oE "(src|href)=\"/assets/[A-Za-z0-9._-]+\\.${extension}\"" "$dir/expected.html" | cut -d '"' -f2 | sort -u) || {
+              echo "::error::Release HTML has no .$extension entry asset."
+              exit 1
+            }
+            for asset in $paths; do
+              tar -xOzf "$archive" "teaching_assistant/static/dist$asset" > "$dir/expected.asset"
+              curl --fail --silent --show-error --retry 3 --max-time 30 \
+                "https://assistant.dimkolya.ru$asset" --output "$dir/served.asset"
+              cmp "$dir/expected.asset" "$dir/served.asset" || {
+                echo "::error::Public asset differs from the release: $asset"
+                exit 1
+              }
+            done
+          done
           echo "Published \`$RELEASE_SHA\` to https://assistant.dimkolya.ru." >> "$GITHUB_STEP_SUMMARY"
