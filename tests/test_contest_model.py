@@ -55,8 +55,12 @@ class ContestModelTests(unittest.TestCase):
         self.response.status = 429
         self.response.read.return_value = b"private upstream detail"
         report = Mock()
-        with self.assertRaises(ContestHTTPError) as caught:
-            ContestModel(MODEL_ID, on_completion=report).complete([], [])
+        with (self.assertRaises(ContestHTTPError) as caught,
+              self.assertLogs("teaching_assistant.contest_model", level="WARNING") as logs):
+            ContestModel(DEFAULT_CHAT_MODEL, on_completion=report).complete(
+                [{"role": "user", "content": "private request text"}], [])
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         [f"Contest API returned HTTP 429 for model {DEFAULT_CHAT_MODEL}"])
         self.assertEqual(str(caught.exception), "http_429")
         report.assert_called_with("http_429", {})
         self.connection.return_value.close.assert_called_once()

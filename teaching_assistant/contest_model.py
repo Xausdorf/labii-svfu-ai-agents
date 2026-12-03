@@ -1,6 +1,7 @@
 """Contest gateway transport for the project's Chat Completions client."""
 
 import json
+import logging
 import os
 from http.client import HTTPException, HTTPSConnection
 from time import monotonic
@@ -17,6 +18,7 @@ CHAT_MODELS = {
 }
 GATEWAY = "https://contest.ctai.dev/v1"
 TOKEN_ENV = "CTAI_API_KEY"
+logger = logging.getLogger(__name__)
 
 
 class ContestUnavailable(LocalModelError):
@@ -56,6 +58,9 @@ class ContestModel(LocalModel):
                                                        json_mode=json_mode, require_tool=require_tool)
             if status != 200:
                 status_code = f"http_{status}"
+                # The web model IDs are fixed. Evaluation runs can supply an arbitrary CLI value.
+                log_model = self.identifier if self.identifier in CHAT_MODELS or self.identifier == MODEL_ID else "custom"
+                logger.warning("Contest API returned HTTP %d for model %s", status, log_model)
                 raise ContestHTTPError(status)
             result = json.loads(content)
             received = result.get("usage")

@@ -3,7 +3,7 @@
 import json
 import re
 
-from .contest_model import AccountModels
+from .contest_model import AccountModels, ContestModel
 from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError, ModelDirectory
 from .memory_prompt import memory_context, with_memory
 
@@ -162,7 +162,8 @@ def generate_presentation(payload: object, models: AccountModels | ModelDirector
         if original_brief and brief != original_brief:
             brief = f"Исходное задание: {original_brief}\n\nТекущая просьба преподавателя: {brief}"
         brief = subject_brief(brief, subject_name)
-        messages = [{"role": "system", "content": INSTRUCTIONS}, *CALENDAR_TOOL_EXAMPLE,
+        examples = [] if isinstance(model, ContestModel) else CALENDAR_TOOL_EXAMPLE
+        messages = [{"role": "system", "content": INSTRUCTIONS}, *examples,
                     {"role": "user", "content": brief}]
         message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
         try:
