@@ -1,4 +1,5 @@
 import os
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -525,6 +526,29 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(change["homeworkPreviewVersion"], draft["version"])
         self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
         self.assertIsNone(draft["publicationId"])
+
+    def test_selecting_the_uploaded_join_material_sets_pdf_and_preserves_its_heading(self):
+        body = "# Вариант практики по JOIN\n\nСравните результаты двух запросов. Сохраните результат в PDF."
+        upload = self.post("course-materials/upload", {
+            "courseId": "db", "filename": "Практика.md", "content": b64encode(body.encode()).decode(),
+        })["material"]
+        pdf_id = upload["id"] + "#1"
+        prompt = {"question": "Подготовь практику по JOIN для ИС-21 на 02.12.2026 в 09:00",
+                  "model": ClassroomFixtureModel.identifier, "day": "2026-12-02"}
+        pending = self.post("ask", prompt)
+        self.assertNotIn("homeworkId", pending)
+        choices = {option["source"]: option for option in pending["homeworkOptions"]}
+        self.assertEqual(set(choices), {"db/practicum#practice-4", pdf_id})
+        submitted_format = "Отчёт в формате PDF, до двух страниц"
+        model = model_draft({"title": "Сравнение JOIN", "body": "Выполните два запроса и сравните результаты.",
+                             "format": submitted_format, "criteria": []})
+        with patch.object(LocalModel, "complete", side_effect=model):
+            saved = self.post("ask", {**prompt, "homeworkLesson": choices[pdf_id]["lesson"], "homeworkSource": pdf_id})
+        detail = self.post("homework/detail", {"id": saved["homeworkId"]})
+        self.assertEqual(detail["assignment"]["format"], submitted_format)
+        self.assertEqual(detail["sources"], [
+            {"id": pdf_id, "document": "Практика.md", "section": "Вариант практики по JOIN"},
+        ])
 
     def test_partial_deadline_survives_manual_edits_and_a_separate_publication_request(self):
         draft = self.post("ask", {"model": ClassroomFixtureModel.identifier, "day": "2026-12-02",

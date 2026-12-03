@@ -84,7 +84,7 @@ class MemoryPromptTests(unittest.TestCase):
         export = Tool(ToolSpec("export_presentation", "PPTX", {"type": "object"}), lambda: {"ok": True})
         names = []
 
-        def complete(messages, tools):
+        def complete(messages, tools, **options):
             name, = [tool["function"]["name"] for tool in tools]
             names.append(name)
             self.assertEqual("Python" in str(messages), name == "export_presentation")
