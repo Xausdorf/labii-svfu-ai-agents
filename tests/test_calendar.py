@@ -63,7 +63,9 @@ class CalendarTests(unittest.TestCase):
     def test_rejects_invalid_or_ambiguous_ranges(self):
         for query in ["", "start=", "start=2026-02-29", "start=20261202", "start=2026-W49-3",
                       "start=9999-12-26&days=7", "start=2026-12-02&start=2026-12-03",
-                      "start=2026-12-02&days=2", "start=2026-12-02&days=", "start=2026-12-02&days=1&days=7"]:
+                      "start=2026-12-02&days=0", "start=2026-12-02&days=367", "start=2026-12-02&days=",
+                      "start=2026-12-02&end=2026-12-01", "start=2026-12-02&end=2026-12-05&days=3",
+                      "start=2026-12-02&end=2026-12-04&end=2026-12-07", "start=2026-12-02&days=1&days=7"]:
             with self.subTest(query=query):
                 status, error = self.get(query)
                 self.assertEqual(status, 400)
@@ -89,6 +91,15 @@ class CalendarTests(unittest.TestCase):
         for filters in ["group=", "course_id=db&course_id=analytics"]:
             with self.subTest(filters=filters):
                 self.assertEqual(self.get("start=2026-11-30&" + filters)[0], 400)
+
+    def test_inclusive_range_with_course_and_group(self):
+        prefix = "start=2026-12-02&course_id=db&group=ИС-21&"
+        status, result = self.get(prefix + "end=2026-12-04")
+        self.assertEqual(status, 200)
+        self.assertEqual((result["start"], result["end"], result["days"]), ("2026-12-02", "2026-12-04", 3))
+        self.assertEqual([row["start"][:10] for row in result["lessons"]], ["2026-12-02", "2026-12-04"])
+        self.assertEqual(self.get(prefix + "days=3"), (status, result))
+        self.assertEqual(self.get("start=2026-12-03&end=2026-12-03&course_id=db")[1]["lessons"], [])
 
     def test_unavailable_schedule_is_reported(self):
         with patch.object(self.catalog, "_load", side_effect=OSError):

@@ -12,29 +12,30 @@
   --opal-tail: light-dark(#d18d79, #e1a79a);
 }
 .opal-field {
-  --lilac: light-dark(#9e78c494, #8063b29c);
-  --apricot: light-dark(#f0a27cb5, #c0827cb0);
-  --pearl: light-dark(#fffbe2d6, #d6bdad86);
+  --lilac: light-dark(#a89fce5c, #8063b29c);
+  --edge-glow: light-dark(#b6bedd70, #c0827cb0);
+  --pearl: light-dark(#ffffff7a, #d6bdad86);
+  --reading-area: light-dark(transparent, black);
   position: absolute;
   inset: 0;
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background-color: light-dark(#f6f3f5, #1a1921);
+  background-color: light-dark(#f8f7f9, #1a1921);
 }
 .opal-field > i {
   position: absolute;
   inset: -7.5%;
   opacity: .92;
   transform-origin: 97% 29%;
-  mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent),
+  mask-image: linear-gradient(90deg, transparent, var(--reading-area) 6% 44%, black 82% 94%, transparent),
               linear-gradient(0deg, transparent, black 6%, black 94%, transparent);
   mask-composite: intersect;
 }
 .opal-field > :first-child {
   --arrival: translate(4%, -3%) scale(.75);
   background: radial-gradient(ellipse 52% 64% at 89% 31%, var(--lilac), transparent 79%),
-              radial-gradient(ellipse 53% 34% at 33% 108%, light-dark(#cfa7ad6e, #754f7559), transparent 92%);
+              radial-gradient(ellipse 53% 34% at 33% 108%, light-dark(transparent, #754f7559), transparent 92%);
 }
 .opal-field > :nth-child(2) {
   --arrival: translate(8%, -6%) rotate(-7deg) scale(.71);
@@ -42,7 +43,7 @@
 }
 .opal-field > :last-child {
   --arrival: translate(3%, -4%) scale(.85);
-  background: radial-gradient(ellipse 31% 18% at 95% 44%, var(--apricot), transparent 94%),
+  background: radial-gradient(ellipse 31% 18% at 95% 44%, var(--edge-glow), transparent 94%),
               radial-gradient(ellipse 15% 36% at 96% 29%, var(--pearl), transparent 82%);
 }
 @keyframes opal-arrive {

@@ -142,9 +142,9 @@ watch(busy, async (pending, previous) => {
   if (reply) pane.scrollTop += reply.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
 });
 
-async function ask(text, selectedGroup, homeworkOption, materialOption, announcementOption) {
+async function ask(text, selectedGroup, homeworkOption, materialOption, announcementOption, scheduleOption) {
   const chat = props.chat;
-  const choice = selectedGroup || homeworkOption || materialOption || announcementOption;
+  const choice = selectedGroup || homeworkOption || materialOption || announcementOption || scheduleOption;
   const file = !choice && chat.draftFile;
   if (props.profile?.guest || chat.busy || (!text.trim() && !file)) return;
   if (choice) composer.value?.focus?.();
@@ -155,6 +155,12 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();
   const reply = normalized(text);
+  let scheduleMatches = [];
+  if (!file && !choice && last?.scheduleOptions?.length) {
+    scheduleMatches = last.scheduleOptions.filter((option, i) => [option.label, ...(option.aliases || []), String(i + 1)]
+      .some(label => normalized(label) === reply));
+    if (scheduleMatches.length === 1) scheduleOption = scheduleMatches[0];
+  }
   if (!choice && !file && last?.materialOptions?.length) {
     const sources = last.materialOptions.filter(option => option.source
       && [option.label, ...(option.formats || [])].some(label => normalized(label) === reply));
@@ -162,10 +168,11 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   }
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
-  const group = !file && !attachmentId && !last?.calendarClarification && !last?.materialOptions?.length && !last?.materialContext && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+  const group = !file && !attachmentId && !last?.calendarClarification && !last?.scheduleOptions?.length && !last?.materialOptions?.length && !last?.materialContext && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
     || (last?.question && matchingCourse?.group));
-  const question = materialOption?.question || ((group || homeworkOption || materialOption) && last?.question) || text;
-  const day = ((group || homeworkOption || materialOption || last?.calendarClarification) && last?.day) || props.day;
+  const scheduleFollowup = scheduleOption || scheduleMatches.length;
+  const question = materialOption?.question || ((group || homeworkOption || materialOption || scheduleFollowup) && last?.question) || text;
+  const day = ((group || homeworkOption || materialOption || scheduleFollowup || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
   const history = chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
     .slice(-6).map(({ role, text }, i, all) => ({
@@ -178,6 +185,7 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
     homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
     ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
+    ...(scheduleOption ? { scheduleChoice: { courseId: scheduleOption.courseId, lessonId: scheduleOption.lessonId } } : {}),
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
     ...(materialOption ? { materialCourse: materialOption.id, materialSource: materialOption.source } : {}),
     ...(!file && !choice && last?.materialContext ? { materialContext: last.materialContext } : {}),
@@ -333,6 +341,10 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           <div v-else-if="!profile?.guest && message.materialOptions?.length && index === messages.length - 1" class="message-choices">
             <button v-for="option in message.materialOptions" :key="option.source || option.id" type="button" class="choice-button"
               :disabled="busy" @click="ask(option.label, null, null, option)">{{ option.label }}</button>
+          </div>
+          <div v-else-if="!profile?.guest && message.scheduleOptions?.length && index === messages.length - 1" class="message-choices">
+            <button v-for="option in message.scheduleOptions" :key="option.lessonId || option.courseId" type="button" class="choice-button"
+              :disabled="busy" @click="ask(option.label, null, null, null, null, option)">{{ option.label }}</button>
           </div>
           <div v-else-if="!profile?.guest && message.choices?.length && index === messages.length - 1" class="message-choices">
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"

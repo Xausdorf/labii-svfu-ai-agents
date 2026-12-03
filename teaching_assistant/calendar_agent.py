@@ -7,6 +7,7 @@ from datetime import date, datetime, time
 from .calendar_dates import CalendarDateQuestion, calendar_date
 from .courses import YAKUTSK, reference_time
 from .local_model import LocalModelError
+from .tool_journal import ToolTrace
 from .schedule_chat import course_filter
 
 
@@ -48,8 +49,10 @@ def _operation(text):
 
 
 def _reply(answer, *, changes=None, tools=(), clarification=False):
-    result = {"answer": answer, "sources": [], "choices": [],
-              "trace": [{"tool": name, "status": "ok"} for name in tools]}
+    trace = ToolTrace()
+    for name in tools:
+        trace.append({"tool": name, "status": "ok"})
+    result = {"answer": answer, "sources": [], "choices": [], "trace": trace}
     if changes:
         result["calendarChanges"] = changes
     if clarification:

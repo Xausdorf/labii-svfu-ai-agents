@@ -1,16 +1,16 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import { weekStart } from "./calendar.js";
 
-function useLessonWeek(start, request) {
+function useScheduleRequest(query, request) {
   const state = shallowRef({ lessons: [], loading: false, error: "" });
   const attempt = ref(0);
-  watch([start, attempt], async ([week], _, onCleanup) => {
+  watch([query, attempt], async ([params], _, onCleanup) => {
     let current = true;
     onCleanup(() => { current = false; });
-    state.value = { lessons: [], loading: Boolean(week), error: "" };
-    if (!week) return;
+    state.value = { lessons: [], loading: Boolean(params), error: "" };
+    if (!params) return;
     try {
-      const result = await request("/api/calendar?start=" + week + "&days=7");
+      const result = await request("/api/calendar?" + params);
       if (current) state.value = { lessons: result.lessons, loading: false, error: "" };
     } catch (cause) {
       if (current) state.value = { lessons: [], loading: false, error: cause.message };
@@ -22,34 +22,38 @@ function useLessonWeek(start, request) {
 export function useCalendar(request, today) {
   const opened = ref(false);
   const day = ref("");
+  const courseId = ref("");
+  const range = ref(null);
   const hiddenGroups = ref([]);
   watch(today, (next, previous) => {
-    if (opened.value && next && day.value === previous) day.value = next;
+    if (opened.value && !range.value && next && day.value === previous) day.value = next;
   }, { flush: "sync" });
-  const thisWeek = computed(() => today.value ? weekStart(today.value) : "");
-  const otherWeek = computed(() => {
+  const thisWeek = computed(() => today.value ? new URLSearchParams({ start: weekStart(today.value), days: 7 }).toString() : "");
+  const selectedQuery = computed(() => {
     if (!opened.value || !day.value) return "";
-    const week = weekStart(day.value);
-    return week === thisWeek.value ? "" : week;
+    const params = new URLSearchParams(range.value || { start: weekStart(day.value), days: 7 });
+    if (courseId.value) params.set("course_id", courseId.value);
+    const query = params.toString();
+    return query === thisWeek.value ? "" : query;
   });
-  const preview = useLessonWeek(thisWeek, request);
-  const away = useLessonWeek(otherWeek, request);
-  const result = computed(() => (otherWeek.value ? away : preview).state.value);
+  const preview = useScheduleRequest(thisWeek, request);
+  const filtered = useScheduleRequest(selectedQuery, request);
+  const result = computed(() => (selectedQuery.value ? filtered : preview).state.value);
   const previewLessons = computed(() => preview.state.value.lessons.filter(
     lesson => !hiddenGroups.value.includes(lesson.group || "")
   ));
 
   function open() {
     if (!today.value) return;
-    day.value = today.value;
+    day.value = range.value?.start || today.value;
     opened.value = true;
     if (preview.state.value.error) preview.retry();
   }
 
-  return { opened, day, hiddenGroups, open, result, previewLessons, previewState: preview.state, retryPreview: preview.retry,
+  return { opened, day, courseId, range, hiddenGroups, open, result, previewLessons, previewState: preview.state, retryPreview: preview.retry,
     refresh() {
       preview.retry();
-      if (otherWeek.value) away.retry();
+      if (selectedQuery.value) filtered.retry();
     },
-    retry() { (otherWeek.value ? away : preview).retry(); } };
+    retry() { (selectedQuery.value ? filtered : preview).retry(); } };
 }

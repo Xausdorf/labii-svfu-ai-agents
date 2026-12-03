@@ -9,6 +9,7 @@ from .harness import Tool, ToolSpec
 
 
 YAKUTSK = timezone(timedelta(hours=9))
+MAX_SCHEDULE_DAYS = 366
 
 
 def reference_time(day: date, now: datetime | None = None) -> datetime:
@@ -20,8 +21,8 @@ def reference_time(day: date, now: datetime | None = None) -> datetime:
 
 
 def schedule_end(start: date, days: int) -> date:
-    if type(days) is not int or days not in (1, 7):
-        raise ValueError("Выберите период в 1 или 7 дней.")
+    if type(days) is not int or not 1 <= days <= MAX_SCHEDULE_DAYS:
+        raise ValueError(f"Выберите период от 1 до {MAX_SCHEDULE_DAYS} дней.")
     try:
         return start + timedelta(days=days - 1)
     except OverflowError:
@@ -249,12 +250,13 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
     }
     schedule = ToolSpec(
         name="get_schedule",
-        description="Расписание с выбранной даты на день или семь дней по времени Якутска.",
+        description="Расписание за выбранный период по времени Якутска.",
         parameters={
             "type": "object",
             "properties": {
                 "day": {"type": "string", "format": "date", "description": "Дата ГГГГ-ММ-ДД."},
-                "days": {"type": "integer", "enum": [1, 7], "description": "По умолчанию один день."},
+                "days": {"type": "integer", "minimum": 1, "maximum": MAX_SCHEDULE_DAYS,
+                         "description": "Число дней, включая начальную и конечную даты. По умолчанию один день."},
                 **filters,
             },
             "required": ["day"],
@@ -267,7 +269,10 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
         parameters={
             "type": "object",
             "properties": {"after": {"type": "string", "format": "date-time",
-                                     "description": "Опорная дата и время со смещением UTC."}, **filters},
+                                     "description": "Опорная дата и время со смещением UTC."},
+                           "until": {"type": "string", "format": "date-time",
+                                     "description": "Последний допустимый момент начала, если запрос ограничен периодом."},
+                           **filters},
             "required": ["after"],
             "additionalProperties": False,
         },
@@ -296,13 +301,17 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
         selected = set(selected_groups(groups, arguments))
         return [row for row in catalog.get_schedule(**arguments) if (row["group"] or "").casefold() in selected]
 
-    def get_next_lesson(*, groups=None, **arguments):
+    def get_next_lesson(*, groups=None, until=None, **arguments):
+        bound = _lesson_time(until) if until else None
         if groups is None:
-            return catalog.get_next_lesson(**arguments)
-        candidates = [
-            row for group in selected_groups(groups, arguments)
-            for row in catalog.get_next_lesson(group=group, **arguments)
-        ]
+            candidates = catalog.get_next_lesson(**arguments)
+        else:
+            candidates = [
+                row for group in selected_groups(groups, arguments)
+                for row in catalog.get_next_lesson(group=group, **arguments)
+            ]
+        if bound is not None:
+            candidates = [row for row in candidates if _lesson_time(row["start"]) <= bound]
         earliest = min((row["start"] for row in candidates), default=None)
         return [row for row in candidates if row["start"] == earliest]
 

@@ -16,6 +16,15 @@ export function daysFrom(start, count) {
   return Array.from({ length: count }, (_, index) => shiftDay(start, index));
 }
 
+export function rangeLength(start, end) {
+  return Math.round((asUtcDate(end) - asUtcDate(start)) / dayLength) + 1;
+}
+
+export function isWeekend(day) {
+  const weekday = asUtcDate(day).getUTCDay();
+  return weekday === 0 || weekday === 6;
+}
+
 export function formatDay(day, options) {
   return asUtcDate(day).toLocaleDateString("ru-RU", { ...options, timeZone: "UTC" });
 }

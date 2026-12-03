@@ -45,6 +45,16 @@ class HomeworkLessonDates(unittest.TestCase):
         return draft_reply(self.catalog, {"question": question, **selection}, ClassroomFixtureModel(), "2026-12-02", save,
                            now=datetime.fromisoformat(now))
 
+    def test_requests_for_homework_drafts_and_existing_coursework_take_different_routes(self):
+        for question in ("Дай мне домашнее задание по нормализации", "Пожалуйста, предложи ДЗ с критериями",
+                         "Нужен черновик домашнего задания для Э-12"):
+            with self.subTest(question=question):
+                self.assertTrue(homework_intent(question))
+        for question in ("Какое ДЗ у группы Э-12?", "Что нужно сдать по домашнему заданию?",
+                         "Дай мне критерии домашнего задания", "Покажи домашнее задание по нормализации"):
+            with self.subTest(question=question):
+                self.assertFalse(homework_intent(question))
+
     def test_future_lesson_without_a_deadline_keeps_the_due_date_empty(self):
         reply = self.reply("Составь план занятия по теме «Нормализация» для Э-12 на 6 декабря и сохрани задание.")
 
@@ -90,11 +100,13 @@ class HomeworkLessonDates(unittest.TestCase):
         class InvalidFirstDraft(ClassroomFixtureModel):
             def complete(self, messages, tools, **kwargs):
                 reply = super().complete(messages, tools, **kwargs)
+                if kwargs.get("json_mode"):
+                    return reply
                 function = reply["tool_calls"][0]["function"]
                 if function["name"] == "save_draft" and len(messages) == 6:
                     args = json.loads(function["arguments"])
                     args["criteria"] = [{"title": "Проверка", "max": 8.0}]
-                    args["plan"][0]["activity"] += "\x00"
+                    args["body"] += "\x00"
                     function["arguments"] = json.dumps(args)
                 return reply
         def save(data):
@@ -115,7 +127,7 @@ class HomeworkLessonDates(unittest.TestCase):
         self.assertIn("Опишите зависимости", reply["answer"])
         self.assertIn("PDF", reply["answer"])
         self.assertNotIn("JOIN", reply["answer"])
-        self.assertEqual(assignment["criteria"], [])
+        self.assertEqual(assignment["criteria"], [{"title": "Обоснование решения", "max": 4}])
         self.assertEqual(reply["trace"][-1]["source_ids"], ["design/workbook#normalization"])
         self.assertFalse(homework_intent("Что сдавать по заданию?"))
 
@@ -157,7 +169,8 @@ class HomeworkLessonDates(unittest.TestCase):
         self.assertEqual(assignment["dueAt"], "2026-12-09T13:15:00+09:00")
         self.assertIn("Источник срока", chosen["answer"])
         self.assertIn("Источник критериев", chosen["answer"])
-        self.assertEqual(assignment["learningOutcomes"], ["Решить упражнение по теме «Нормализация» и объяснить результат"])
+        self.assertFalse(assignment.get("learningOutcomes"))
+        self.assertFalse(assignment.get("plan"))
 
     def test_explicit_delivery_date_is_separate_from_lesson_date(self):
         self.reply("Срок сдачи 10 декабря 2026 года в 18:00. Составь план и подготовь задание "
