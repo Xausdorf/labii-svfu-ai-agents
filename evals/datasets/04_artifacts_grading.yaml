@@ -53,7 +53,13 @@
       type: review
       submission: inner_only.sql
       source_ids: [db/practicum#practice-4]
-      criteria: {inner_join: met, left_join: missing, comparison: missing}
+      criteria:
+        - {status: met, pattern: '\bINNER\s+JOIN\b', quote: true}
+        - {status: missing, pattern: '\b(?:LEFT\s+(?:OUTER\s+)?JOIN|лев\w*\s+(?:внешн\w*\s+)?соедин\w*)\b'}
+        - {status: missing, pattern: '\b(?:сравн\w*|сопостав\w*|различ\w*|compar\w*|differ\w*)\b'}
+      rubric:
+        - {pattern: 'корректн|правильн|запрос|correct|quer', max: 6}
+        - {pattern: 'сравн|сопостав|различ|compar|differ', max: 4}
   judge_rubric:
     - Привязан настоящий фрагмент INNER JOIN, а LEFT JOIN и сравнение явно отмечены как пропуски.
     - Даны конкретные советы и корректно применена шкала 6 + 4 по Практике 4.

@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from read_model_fixture import ReadModel
-from teaching_assistant.courses import Catalog
+from teaching_assistant.courses import Catalog, fragment_matches, search_terms
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
 from teaching_assistant.local_model import LocalModelError
 from teaching_assistant.web import ask
@@ -17,6 +17,14 @@ class MaterialRequestTests(unittest.TestCase):
 
     def add_source(self, identifier, content):
         self.sources.append({"document": "Методичка", "section": identifier, "source_id": identifier, "text": content})
+
+    def test_search_accepts_inflected_topic_words_without_dropping_qualifiers(self):
+        proof = {"document": "Методичка", "section": "Деревья и графы", "text": "Матрица смежности. CSV."}
+        self.assertTrue(fragment_matches(proof, search_terms("по графам")))
+        self.assertTrue(fragment_matches(proof, search_terms("матрицу смежности")))
+        self.assertFalse(fragment_matches(proof, search_terms("графам и гиперболам")))
+        self.assertFalse(fragment_matches(proof, search_terms("графам SQL")))
+        self.assertFalse(fragment_matches(proof, search_terms("графика")))
 
     def ask(self, question, model=None, **options):
         return ask(self.catalog, {"question": question, "day": DEMO_DAY, "materialCourse": "db", **options}, model or ReadModel())
@@ -85,3 +93,19 @@ class MaterialRequestTests(unittest.TestCase):
         result = ask(self.catalog, {"question": "Какие правила по графам?", "day": DEMO_DAY, "materialCourse": "db"}, model)
         self.assertCountEqual([o["source"] for o in result["materialOptions"]], ["solo", "pair"])
         self.assertIn("Какой источник использовать?", result["answer"])
+
+    def test_conflicting_submission_formats_reach_the_model_with_both_sources(self):
+        self.add_source("alpha", "Сдайте работу в формате PDF.")
+        self.add_source("beta", "Сдайте работу в формате CSV.")
+        model = ReadModel()
+        search = {"tool_calls": [{"id": "read", "function": {"name": "search_course",
+                  "arguments": json.dumps({"course_id": "db", "query": "Графы"})}}]}
+        explanation = "В первом разделе просят PDF, во втором — CSV."
+        model.complete = Mock(side_effect=[search, {"content": json.dumps({
+            "status": "conflict", "answer": explanation, "source_ids": ["alpha", "beta"],
+        })}])
+        result = self.ask("Что сдавать по графам?", model=model)
+        self.assertIn(explanation, result["answer"])
+        self.assertEqual({o["source"] for o in result["materialOptions"]}, {"alpha", "beta"})
+        request = json.loads(model.complete.call_args.args[0][-1]["content"])
+        self.assertEqual(request["verified_conflicts"], {"формат сдачи": ["alpha", "beta"]})

@@ -5,7 +5,7 @@ import re
 from datetime import date, timedelta
 from uuid import uuid4
 
-from teaching_assistant.draft_tools import MATERIALS_URL
+from .draft_tools import MATERIALS_URL
 from teaching_assistant.local_model import LocalModel
 
 
@@ -126,14 +126,14 @@ class DryModel(LocalModel):
             if submission:
                 uploaded = observations["read_submission"]
                 draft.update(text="INNER JOIN корректен, LEFT JOIN и сравнение пропущены.",
-                             submission=uploaded["filename"], rubric_max={"correctness": 6, "comparison": 4},
+                             submission=uploaded["filename"], rubric_max={"Корректность запросов": 6, "Сравнение результатов": 4},
                              criteria=[
-                                 {"id": "inner_join", "status": "met",
+                                 {"title": "Первый запрос", "status": "met",
                                   "evidence": next(line for line in uploaded["sql_text"].splitlines()
                                                    if "INNER JOIN" in line), "suggestion": ""},
-                                 {"id": "left_join", "status": "missing",
+                                 {"title": "Второй запрос", "status": "missing",
                                   "evidence": "Запрос отсутствует.", "suggestion": "Добавьте LEFT JOIN."},
-                                 {"id": "comparison", "status": "missing",
+                                 {"title": "Сопоставление результатов", "status": "missing",
                                   "evidence": "Сравнение отсутствует.", "suggestion": "Сравните результаты."},
                              ])
             return _call("save_draft", **draft)

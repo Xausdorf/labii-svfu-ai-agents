@@ -154,6 +154,46 @@ def list_assignments(db, owner, data):
     return {"assignments": rows}
 
 
+def draft_targets(db, owner, data):
+    """Find published or draft records within the teacher's current recipient and source scope."""
+    subject = key(data["subjectId"]) if data.get("subjectId") else None
+    if subject and not db.execute("SELECT 1 FROM subjects WHERE id=%s AND owner=%s", (subject, owner)).fetchone():
+        return {"unavailable": True}
+    sources = []
+    course_ids = data["courseIds"]
+    source_ids = data["sourceIds"]
+    if source_ids:
+        rows = db.execute(ACCOUNT_SOURCES + """
+            SELECT source_id, course_id, document, section, text, uploaded, starts_document
+            FROM material_sources WHERE source_id=ANY(%s) ORDER BY source_id
+        """, (owner, source_ids)).fetchall()
+        source_courses = {row["course_id"] for row in rows}
+        if (len(rows) != len(source_ids) or len(source_courses) != 1
+                or course_ids and not source_courses.issubset(course_ids)):
+            return {"unavailable": True}
+        course_ids = sorted(source_courses)
+        sources = [label_material_source(row) for row in rows]
+    groups, lesson, topic = data["groups"], data["lesson"], data["topicWords"]
+    rows = db.execute(RECIPIENTS + """
+        SELECT a.id::text, a.version, a.content->>'title' AS title, a.group_code AS "group",
+               r.name AS course, a.content->>'dueAt' AS "dueAt", a.published_at IS NOT NULL AS published
+        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+        WHERE a.owner=%s AND COALESCE(a.content->>'kind', 'assignment')=%s
+          AND (%s::uuid IS NULL OR a.subject_id=%s)
+          AND (%s::text[]='{}' OR a.course_id=ANY(%s))
+          AND (%s::text[]='{}' OR a.group_code=ANY(%s))
+          AND (%s='' OR a.content->>'lessonId'=%s)
+          AND ((a.content->'sourceIds') ?| %s OR (
+                   (%s::text[]='{}' OR (%s::text[] <> '{}' AND a.content->'sourceIds'='[]'::jsonb))
+                   AND regexp_split_to_array(translate(lower(a.content->>'title'),
+                        'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё', 'абвгдеежзийклмнопрстуфхцчшщъыьэюяе'),
+                        '[^[:alnum:]а-я_]+') @> %s::text[]))
+        ORDER BY published, a.updated_at DESC, a.id LIMIT 21
+    """, (owner, owner, data["kind"], subject, subject, course_ids, course_ids,
+          groups, groups, lesson, lesson, source_ids, source_ids, topic, topic)).fetchall()
+    return {"drafts": rows, "sources": sources}
+
+
 def detail(db, owner, data):
     row = current(db, owner, key(data.get("id")), allow_inactive_recipient=True)
     reviews = db.execute("""
@@ -277,15 +317,16 @@ def delete(db, owner, data):
     return {"deleted": True}
 
 
-def _require_publishable(content):
+def _require_publishable(content, version):
     fields = ({"body": "Текст объявления"} if content.get("kind") == "announcement" else
               {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"})
-    missing = [label for field, label in fields.items() if not content[field]]
+    missing = {field: label for field, label in fields.items() if not content[field]}
     if missing:
-        raise AccountError("Заполните поля для публикации: " + ", ".join(missing) + ".", 422, "homework_incomplete")
+        raise AccountError("Заполните поля для публикации: " + ", ".join(missing.values()) + ".", 422,
+                           "homework_incomplete", missing=list(missing), version=version)
 
 
-def preview_from_chat(db, owner, data):
+def preview_from_chat(db, owner, data, *, preview_requested=True):
     row = current(db, owner, key(data.get("id")))
     kind = row["content"].get("kind", "assignment")
     if data.get("expectedKind") and data["expectedKind"] != kind:
@@ -319,7 +360,14 @@ def preview_from_chat(db, owner, data):
         """, (Jsonb(content), row["id"])).fetchone())
     if content.get("requestedDueDate") and not content["dueAt"]:
         return {"assignment": assignment(row), "needsDueTime": True}
-    return prepare_preview(db, row)
+    if not preview_requested:
+        return {"assignment": assignment(row)}
+    try:
+        return prepare_preview(db, row)
+    except AccountError as error:
+        if error.code == "homework_incomplete" and data.get("keepDeadline") and content.get("dueAt"):
+            return {"assignment": assignment(row), "incomplete": str(error)}
+        raise
 
 
 def preview(db, owner, data):
@@ -331,7 +379,7 @@ def preview(db, owner, data):
 def prepare_preview(db, row):
     if row["published_at"]:
         return {"assignment": assignment(row)}
-    _require_publishable(row["content"])
+    _require_publishable(row["content"], row["version"])
     token = row["confirmation"] or uuid4()
     db.execute("UPDATE homework_assignments SET confirmation=%s WHERE id=%s", (token, row["id"]))
     return {"assignment": assignment(row), "token": str(token)}
@@ -425,9 +473,11 @@ def save_review(db, owner, data):
 
 
 HOMEWORK_ACTIONS = {
+    "homework_draft_targets": draft_targets,
     "homework_list": list_assignments, "homework_detail": detail, "homework_save": save, "homework_delete": delete,
     "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
     "homework_preview_chat": preview_from_chat,
+    "homework_due_chat": lambda db, owner, data: preview_from_chat(db, owner, data, preview_requested=False),
     "homework_get_review": get_review, "homework_save_review": save_review,
     "homework_review_context": review_context,
     "homework_chat_review_assignment": chat_review_assignment,

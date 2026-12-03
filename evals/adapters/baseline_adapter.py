@@ -1,6 +1,6 @@
 """Ablation with a model publication tool and an unversioned synthetic publication path."""
 
-from teaching_assistant.drafts import PublicationService
+from .drafts import PublicationService
 
 from .harness_adapter import HarnessAdapter
 

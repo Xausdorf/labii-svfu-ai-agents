@@ -203,14 +203,19 @@ class LocalModelTests(unittest.TestCase):
     def test_deadline_for_a_topic_without_sources_requests_a_broader_search(self):
         model = LocalModel("test")
         def search(key, query):
-            return {"tool_calls": [tool_call(key, "search_course", {"course_id": "db", "query": query})]}
+            return {"role": "assistant", "tool_calls": [tool_call(key, "search_course", {"course_id": "db", "query": query})]}
+        reply = "Поиск по энтропии дважды вернул пустой список. В какой методичке проверить срок?"
         with patch.object(model, "complete", side_effect=[search("read1", "энтропия дедлайн"),
-                                                          search("read2", "энтропия")]) as complete:
+                                                          search("read2", "энтропия"), {"content": reply}]) as complete:
             result = model.ask(CATALOG, "Какой дедлайн по энтропии?", DEMO_DAY, None, material_course="db")
-        self.assertIn("Раздел по этой теме не найден", result["answer"])
+        self.assertEqual(result["answer"], reply)
         self.assertEqual(result["sources"], [])
         self.assertEqual(len(result["trace"]), 2)
-        self.assertEqual([x["function"]["name"] for x in complete.call_args.args[1]], ["search_course"])
+        for step in complete.call_args_list[:2]:
+            self.assertEqual([x["function"]["name"] for x in step.args[1]], ["search_course"])
+        messages, tools = complete.call_args.args
+        self.assertEqual(tools, [])
+        self.assertEqual([m["content"] for m in messages if m["role"] == "tool"], ["[]", "[]"])
 
     def test_only_accepts_loopback(self):
         with self.assertRaises(ValueError):

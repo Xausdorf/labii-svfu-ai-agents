@@ -122,7 +122,7 @@ def _model_fields(model, action, question, fixed, proposed, editable):
     """Let the model extract only literal fields; validate all grounded references server-side."""
     name = "propose_calendar_" + action
     if model is None:
-        return proposed
+        raise LocalModelError("Для подготовки изменения календаря подключите языковую модель.")
     properties = {key: {"type": "string", "enum": [value]} for key, value in fixed.items()}
     for key in editable:
         properties[key] = {"type": "string", "description": "Дословное значение из запроса преподавателя."}

@@ -3,7 +3,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from teaching_assistant.drafts import DraftStore, PublicationService
+from evals.adapters.drafts import DraftStore, PublicationService
 
 
 class PublicationTests(unittest.TestCase):

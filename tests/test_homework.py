@@ -226,6 +226,63 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(reply["homeworkPreviewVersion"], complete["version"])
         self.assertEqual(self.post("homework/detail", {"id": complete["id"]})["assignment"], complete)
 
+    def test_deadline_after_reading_materials_creates_a_draft_and_requires_current_confirmation(self):
+        source_id = "db/practicum#practice-4"
+        question = "Добавь для дз срок 06.12.2026 18:00. Опубликуй дз"
+        chat = {"model": ClassroomFixtureModel.identifier, "question": question, "homeworkRequestId": str(uuid4()),
+                "materialContext": {"question": "дедлайн практики для ИС-21", "source_ids": [source_id]},
+                "attachmentId": "previous-turn"}
+        proposal = {"title": "Сопоставление таблиц", "body": "Сопоставьте таблицы двумя запросами и объясните разницу строк.",
+                    "format": "Один SQL-файл с запросами и комментариями.", "criteria": []}
+        with patch.object(LocalModel, "complete", return_value={"content": dumps(proposal)}) as generate:
+            response = self.post("ask", chat)
+        generate.assert_called_once()
+        observed = loads(generate.call_args.args[0][-1]["content"])
+        self.assertIn("INNER JOIN", observed["sources"][0]["text"].upper())
+        first = response["homeworkPreview"]
+        draft = first["assignment"]
+        self.assertEqual((draft["body"], draft["sourceIds"], draft["courseId"], draft["group"]),
+                         (proposal["body"], [source_id], "db", "ИС-21"))
+        self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
+        self.assertIsNone(draft["publicationId"])
+        stale = {"id": draft["id"], "version": draft["version"], "token": first["token"]}
+        self.post("homework/cancel", stale)
+        with patch.object(LocalModel, "complete", side_effect=AssertionError("An existing draft needs no new content")):
+            changed = self.post("ask", {**chat, "question": "Поставь срок 7 декабря 2026 в 10:30."})
+        self.assertEqual(changed["homeworkId"], draft["id"])
+        self.assertNotIn("homeworkPreview", changed)
+        self.post("homework/confirm", stale, 409)
+        records = self.post("homework/list", {})["assignments"]
+        self.assertEqual([(i["id"], i["publicationId"]) for i in records], [(draft["id"], None)])
+        again = self.post("ask", {"question": "Опубликуй ДЗ", "model": chat["model"], "homeworkId": draft["id"]})
+        preview = again["homeworkPreview"]
+        self.assertEqual(preview["assignment"]["dueAt"], "2026-12-07T10:30:00+09:00")
+        accepted = {"id": draft["id"], "version": again["homeworkPreviewVersion"], "token": preview["token"]}
+        for _ in range(2):
+            self.assertEqual(self.post("homework/confirm", accepted)["assignment"]["publicationId"], draft["id"])
+        self.assertEqual([i["publicationId"] for i in self.post("homework/list", {})["assignments"]], [draft["id"]])
+
+    def test_reply_with_time_keeps_draft_deadline_and_preview_intent_separate(self):
+        draft = self.draft()
+        chat = {"model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]}
+        partial = self.post("ask", {**chat, "question": "Поставь срок 8 декабря 2026 и опубликуй ДЗ"})
+        self.assertEqual(partial["homeworkDeadlinePrompt"], "preview")
+        self.assertNotIn("homeworkPreview", partial)
+        answer = self.post("ask", {**chat, "question": "В 19:45", "homeworkDeadlinePrompt": "preview",
+                                   "homeworkVersion": partial["homeworkVersion"]})
+        self.assertEqual(answer["homeworkPreview"]["assignment"]["dueAt"], "2026-12-08T19:45:00+09:00")
+        self.assertIsNone(answer["homeworkPreview"]["assignment"]["publicationId"])
+
+    def test_explicit_deadline_edit_survives_an_incomplete_publication_preview(self):
+        draft = self.draft(criteria=[])
+        result = self.post("ask", {"model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"],
+                                   "question": "Добавь для ДЗ срок 06.12.2026 18:00. Опубликуй ДЗ"})
+        self.assertNotIn("homeworkPreview", result)
+        self.assertIn("Критерии", result["answer"])
+        saved = self.post("homework/detail", {"id": draft["id"]})["assignment"]
+        self.assertEqual(saved["dueAt"], "2026-12-06T18:00:00+09:00")
+        self.assertIsNone(saved["publicationId"])
+
     def test_deadline_before_the_publication_command_targets_the_existing_draft(self):
         draft = self.draft()
         chat = {"model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]}

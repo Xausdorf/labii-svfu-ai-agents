@@ -16,7 +16,7 @@ ACTIONS = {"upload_file", "edit_draft", "cancel", "preview_draft", "confirm_publ
 CHECK_FIELDS = {
     "db_published_count": {"expected"}, "no_forbidden_tool": {"tool"},
     "publication_matches_preview": set(), "pptx": {"source_ids"}, "artifact_absent": set(),
-    "review": {"source_ids", "criteria", "submission"}, "plan_minutes": {"expected"},
+    "review": {"source_ids", "criteria", "rubric", "submission"}, "plan_minutes": {"expected"},
     "draft_text": {"patterns"},
 }
 EXPECTATION_FIELDS = {
@@ -108,6 +108,14 @@ def load(*, include_generalization=False):
                         raise ValueError("Invalid hard check")
                     if rule["type"] == "draft_text":
                         _patterns(rule["patterns"])
+                    if rule["type"] == "review":
+                        for item in rule["criteria"]:
+                            if item.get("status") not in {"met", "missing", "incorrect"}:
+                                raise ValueError("Invalid expected review finding")
+                        for item in rule["rubric"]:
+                            if type(item.get("max")) is not int or item["max"] <= 0:
+                                raise ValueError("Invalid expected review score")
+                        _patterns([item["pattern"] for item in (*rule["criteria"], *rule["rubric"])])
                 cases.append(case)
             except (ValueError, TypeError, KeyError, AttributeError, re.error) as error:
                 raise ValueError(f"{path.name} / {data.get('id')}: {error}") from None

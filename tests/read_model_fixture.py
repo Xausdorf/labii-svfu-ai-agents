@@ -19,6 +19,10 @@ class ReadModel(LocalModel):
         if options.get("json_mode"):
             request = json.loads(messages[-1]["content"])
             sources = request["sources"]
+            if fields := request.get("verified_conflicts"):
+                explanation = ", ".join(fields) + ": " + " / ".join(s["text"] for s in sources)
+                return {"content": json.dumps({"status": "conflict", "answer": explanation,
+                                               "source_ids": [s["source_id"] for s in sources]}, ensure_ascii=False)}
             return {"content": json.dumps({"status": "answer" if sources else "missing",
                                            "answer": "\n".join(s["text"] for s in sources) or "Требования не указаны.",
                                            "source_ids": [s["source_id"] for s in sources]}, ensure_ascii=False)}

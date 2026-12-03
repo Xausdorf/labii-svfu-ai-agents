@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
 
-from .courses import YAKUTSK
+from teaching_assistant.courses import YAKUTSK
 
 
 class DraftStore:

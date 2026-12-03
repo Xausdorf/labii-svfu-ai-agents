@@ -89,8 +89,11 @@ def submission_formats(content):
     return {name.casefold() for groups in FILE_FORMATS.findall(requirements) for name in groups if name}
 
 
+_CASE_ENDING = re.compile(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$")
+
+
 def name_words(text: str) -> list[str]:
-    return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
+    return [_CASE_ENDING.sub("", word)
             for word in re.findall(r"\w+", text.casefold())]
 
 
@@ -105,9 +108,18 @@ def search_terms(query: str) -> set[str]:
     return keywords or terms
 
 
+def _search_form(word):
+    if not re.fullmatch(r"[а-яё]{4,}", word):
+        return word
+    stem = _CASE_ENDING.sub("", word)
+    return stem if len(stem) >= 3 else word
+
+
 def fragment_matches(fragment, terms: set[str]) -> bool:
     content = " ".join(fragment[key] for key in ("document", "section", "text"))
-    return terms.issubset(re.findall(r"\w+", content.casefold()))
+    words = set(re.findall(r"\w+", content.casefold()))
+    missing = terms - words
+    return not missing or {_search_form(term) for term in missing}.issubset(_search_form(word) for word in words)
 
 
 FACT_TERMS = re.compile(r"(?:требовани\w*|дедлайн\w*|срок(?:и|а|ов|ам|у)?|критери\w*|оценивани\w*|"
@@ -241,7 +253,7 @@ class Catalog(CourseCatalog):
 
 def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
     filters = {
-        "group": {"type": "string", "description": "Шифр группы, например ИС-21."},
+        "group": {"type": "string", "description": "Шифр группы из запроса преподавателя или выбранного курса."},
         "groups": {
             "type": "array", "items": {"type": "string"}, "minItems": 2, "uniqueItems": True,
             "description": "Явно перечисленные группы. Используй вместо group.",
@@ -284,7 +296,7 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
             "type": "object",
             "properties": {
                 "course_id": {"type": "string", "description": "Идентификатор курса из расписания или активного предмета."},
-                "query": {"type": "string", "description": "Короткий запрос с терминами темы, например JOIN."},
+                "query": {"type": "string", "description": "Короткий запрос с терминами темы из вопроса преподавателя."},
             },
             "required": ["course_id", "query"],
             "additionalProperties": False,

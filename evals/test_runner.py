@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,10 @@ from unittest.mock import patch
 from teaching_assistant.local_model import LocalModel
 
 from evals.adapters.baseline_adapter import BaselineAdapter
+from evals.adapters.draft_tools import workflow_tools
 from evals.adapters.harness_adapter import HarnessAdapter
+from evals.datasets import load
+from evals.graders import artifact_grader
 from evals.runner import Telemetry
 
 
@@ -60,8 +64,50 @@ class ReportAttemptNumberTests(unittest.TestCase):
             protocol = (folder / "protocol_report.md").read_text(encoding="utf-8")
 
         self.assertEqual([attempt["run"] for attempt in summary["attempts"]], [1, 2])
+        self.assertEqual(summary["mode"], "dry-run")
+        self.assertIsNone(summary["model"])
+        self.assertIn("Проверка пайплайна с офлайн-моделью", protocol)
         overall = summary["adapters"]["harness"]["overall"]
         self.assertEqual(overall["pass_at_1"], 1)
         self.assertEqual(overall["pass_power_k"], 1)
         clarification = next(line for line in protocol.splitlines() if "routing_clarify_02" in line)
         self.assertIn("(2/2)", clarification)
+
+
+class HomeworkBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        case = next(case for case in load() if case.id == "artifact_review_10")
+        self.rule = next(rule for rule in case.hard_checks if rule["type"] == "review")
+        self.draft = {"kind": "review", "submission": "inner_only.sql", "source_ids": self.rule["source_ids"],
+                      "rubric_max": {"Сопоставление таблиц результатов": 4, "Правильность двух запросов": 6},
+                      "criteria": [
+                          {"title": "Пояснение", "status": "missing", "evidence": "Пояснения нет.",
+                           "suggestion": "Сопоставьте число строк."},
+                          {"title": "Первый пункт", "status": "met",
+                           "evidence": "INNER JOIN courses ON lessons.course_id = courses.id;", "suggestion": ""},
+                          {"title": "Другой запрос", "status": "missing", "evidence": "Второй запрос отсутствует.",
+                           "suggestion": "Добавьте левое соединение."}]}
+
+    def passed(self, draft):
+        observed = SimpleNamespace(state={"draft": draft})
+        return artifact_grader.grade(self.rule, observed).passed
+
+    def test_grade_reordered_findings_by_evidence_and_scores_without_named_ids(self):
+        self.assertTrue(self.passed(self.draft))
+        for index in (0, 2):
+            with self.subTest(index=index):
+                draft = deepcopy(self.draft)
+                draft["criteria"][index]["evidence"] = "Часть пропущена."
+                draft["criteria"][index]["suggestion"] = "Дополните работу."
+                self.assertFalse(self.passed(draft))
+        draft = deepcopy(self.draft)
+        draft["criteria"][1]["evidence"] = "INNER JOIN absent_table ON x = y"
+        self.assertFalse(self.passed(draft))
+        self.assertFalse(self.passed({**self.draft, "rubric_max": {"Корректность": 4, "Сравнение": 6}}))
+
+    def test_model_schema_does_not_expose_held_out_objectives(self):
+        tools = workflow_tools(None, source_ids=[], uploaded_file=None, on_preview=None)
+        schema = next(tool.spec.parameters for tool in tools if tool.spec.name == "save_draft")
+        visible = json.dumps(schema, ensure_ascii=False).casefold()
+        for answer in ("inner", "left", "comparison", "сравнен", "корректность запросов"):
+            self.assertNotIn(answer, visible)
