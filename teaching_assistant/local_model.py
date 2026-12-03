@@ -18,8 +18,9 @@ from .presentation import (
     PRESENTATION_CLARIFY, PRESENTATION_DRAFT, PRESENTATION_TABLE_REPAIR, SOURCE_LIMIT, explicit_presentation_sources,
     presentation_draft, presentation_fields, presentation_source_excerpts,
 )
-from .schedule_chat import describe_schedule, named_groups
+from .schedule_chat import GROUP_CODE, describe_schedule, lesson_options, named_groups
 from .source_links import material_citation
+from .tool_journal import ToolTrace
 
 
 DEFAULT_URL = "http://127.0.0.1:1234/v1"
@@ -36,7 +37,7 @@ def is_presentation_request(question: str) -> bool:
 
 def _single_group(text: str) -> str | None:
     words = text.casefold().replace("–", "-").replace("‑", "-")
-    groups = set(re.findall(r"\b[а-яёa-z]+-\d+\b", words))
+    groups = set(GROUP_CODE.findall(words))
     return next(iter(groups)).upper() if len(groups) == 1 else None
 
 
@@ -138,7 +139,7 @@ class LocalModel:
         dialogue: list[dict[str, str]] | None = None, *, schedule: Call | None = None, now: datetime | None = None,
         tools: tuple[Tool, ...] | None = None, instructions: str = "", guarded: bool = True,
         on_trace: Callable[[dict[str, str]], None] | None = None, memories=(), material_course: str | None = None,
-        lesson_draft: dict | None = None,
+        lesson_draft: dict | None = None, schedule_choice: dict | None = None,
     ) -> dict:
         clock = reference_time(date.fromisoformat(day), now)
         system = (
@@ -182,13 +183,17 @@ class LocalModel:
         if schedule:
             scope = json.dumps(schedule.arguments, ensure_ascii=False)
             user_text += f"\nПодтверждённые параметры периода и фильтров: {scope}. Прочитай расписание инструментом."
+            system += ("\nДля каждого найденного занятия укажи дату, местное время, курс, вид занятия, группу и аудиторию, "
+                       "если они указаны источником. Сохрани предложенные варианты при неоднозначности. "
+                       "Если занятий за этот период нет, скажи об этом прямо.")
         messages = [{"role": "system", "content": system + instructions}, *(dialogue or []),
                     {"role": "user", "content": user_text}]
         request_index = len(messages) - 1
         pending = deque()
         last_id = None
-        sources, groups, trace = {}, [], []
+        sources, groups, trace = {}, [], ToolTrace()
         schedule_lesson = None
+        schedule_options = []
         deadline = bool(re.search(r"дедлайн|срок|когда сдат", question.casefold()))
         deadline_only = deadline and (not instructions or not re.search(
             r"подготов|опублику|черновик|объявлен", question.casefold()))
@@ -311,10 +316,20 @@ class LocalModel:
             if schedule and history:
                 if history[-1].error:
                     raise LocalModelError("Не удалось получить расписание.")
-                display, choices = describe_schedule(history[-1].call, history[-1].value)
-                if len(last.value) == 1 and isinstance(last.value[0].get("id"), str) and last.value[0]["id"]:
-                    lesson = last.value[0]
+                lessons = last.value
+                if schedule_choice:
+                    selected = [lesson for lesson in lessons if lesson.get("id") == schedule_choice["lessonId"]
+                                and lesson["course_id"] == schedule_choice["courseId"]]
+                    if not selected:
+                        schedule_options.extend(lesson_options(lessons))
+                        return "Выбранного занятия уже нет среди результатов. Повторите поиск расписания."
+                    lessons = selected
+                display, choices = describe_schedule(last.call, lessons)
+                if len(lessons) == 1 and isinstance(lessons[0].get("id"), str) and lessons[0]["id"]:
+                    lesson = lessons[0]
                     schedule_lesson = {"id": lesson["id"], "day": lesson["start"][:10]}
+                if last.call.name == "get_next_lesson" and len(lessons) > 1 and not last.call.arguments.get("groups"):
+                    schedule_options.extend(lesson_options(lessons))
                 groups.extend(choices)
                 messages.append({"role": "tool", "tool_call_id": last_id,
                                  "content": json.dumps({"schedule": display}, ensure_ascii=False)})
@@ -563,6 +578,8 @@ class LocalModel:
         choices = []
         if schedule:
             result = {"answer": answer, "sources": [], "trace": trace, "choices": groups}
+            if schedule_options:
+                result["scheduleOptions"] = schedule_options
             if schedule_lesson:
                 result["scheduleLesson"] = schedule_lesson
             return result

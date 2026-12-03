@@ -320,7 +320,6 @@ async function refreshReviews() {
           <button v-if="selected" type="button" class="hw-text-action hw-back" :disabled="Boolean(pending)" @click="openList">
             <Icon name="chevron-right" />К списку
           </button>
-          <p v-else-if="subject && !allSubjects" class="hw-muted hw-scope">{{ subject.name }}</p>
           <h1 id="homework-heading" tabindex="-1">{{ selected ? (draft?.title || (announcement ? "Новое объявление" : "Новое задание")) : "Задания и объявления" }}</h1>
           <p v-if="draft?.group" class="hw-meta">{{ recipients.find(r => r.id === draft.courseId && r.group === draft.group)?.name || draft.course }} <span>{{ draft.group }}</span></p>
         </div>

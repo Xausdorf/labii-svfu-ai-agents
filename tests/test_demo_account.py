@@ -6,6 +6,7 @@ from teaching_assistant.accounts import AccountError, AccountStore
 from teaching_assistant.catalog_db import PostgresCatalog
 from teaching_assistant.db import connect, migrate
 from teaching_assistant.provision_demo import provision_demo
+from teaching_assistant.web import workspace
 
 
 class DemoAccountTests(unittest.TestCase):
@@ -28,7 +29,17 @@ class DemoAccountTests(unittest.TestCase):
         self.assertFalse(profile["guest"])
         self.assertEqual(jury["chats"], [])
         catalog = PostgresCatalog(self.dsn, token)
+        self.assertEqual(workspace(catalog, clock_mode="demo")["now"], "2026-12-02T08:00:00+09:00")
+        week = catalog.get_schedule(day="2026-11-30", days=7)
+        self.assertEqual([(r["course"], r["group"], r["topic"], r["kind"], r["room"], r["start"], r["end"][11:16])
+                          for r in week], [
+            ("Базы данных", "ИС-21", "SQL JOIN", "практика", "А-305", "2026-12-02T09:00:00+09:00", "10:30"),
+            ("Анализ данных", "ПИ-22", "SQL JOIN", "практика", "Б-204", "2026-12-02T11:00:00+09:00", "12:30"),
+            ("Базы данных", "ИС-21", "Агрегация", "практика", "А-305", "2026-12-04T14:00:00+09:00", "15:30"),
+        ])
         with connect(self.dsn) as db:
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM homework_assignments WHERE owner=%s AND published_at IS NOT NULL",
+                                        (profile["id"],)).fetchone()["n"], 0)
             db.execute("INSERT INTO catalog_courses(id,name) VALUES ('private','Рабочий курс')")
             db.execute("INSERT INTO catalog_course_access VALUES (%s, 'private')", (profile["id"],))
         self.assertEqual({course["id"] for course in catalog.list_courses()}, {"db", "analytics"})

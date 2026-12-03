@@ -164,6 +164,31 @@ test("выбор курса по теме переживает обновлен�
   await done;
 });
 
+test("выбор конкретной пары после перезагрузки сохраняет дату, исходный вопрос и ID", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const question = "Какая ближайшая пара?";
+  const options = [
+    { courseId: "db", lessonId: "lesson-1", label: "Базы данных · А-305", aliases: ["А-305", "ИС-21"] },
+    { courseId: "db", lessonId: "lesson-2", label: "Базы данных · Б-204", aliases: ["Б-204", "ИС-21"] },
+  ];
+  for (const [index, typed] of ["Б-204", "2", "ИС-21", "Новый вопрос", null].entries()) {
+    const chat = reactive({ id: "test", draft: "", messages: restoreMessages([
+      { role: "assistant", question, day: "2026-12-05", text: "Какое занятие?", choices: ["ИС-21"], scheduleOptions: options },
+    ]) });
+    const mounted = mount(chat, "teacher", [{ group: "ИС-21" }]);
+    t.after(mounted.unmount);
+    const done = typed ? mounted.ask(typed) : mounted.ask(options[1].label, null, null, null, null, options[1]);
+    const body = JSON.parse(requests[index].body);
+    assert.equal(body.question, typed === "Новый вопрос" ? typed : question);
+    assert.equal(body.day, typed === "Новый вопрос" ? "2026-12-02" : "2026-12-05");
+    assert.equal(body.group, undefined);
+    assert.deepEqual(body.scheduleChoice, typed === "ИС-21" || typed === "Новый вопрос"
+      ? undefined : { courseId: "db", lessonId: "lesson-2" });
+    requests[index].resolve({ answer: "Проверено" });
+    await done;
+  }
+});
+
 test("кнопка методички и ответ «PDF» после перезагрузки сохраняют первоначальный вопрос и выбранный курс", async t => {
   const { mount, requests } = await chatFixture(t);
   const question = "Что сдавать по JOIN?";

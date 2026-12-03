@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pptx import Presentation
 
+from read_model_fixture import ReadModel
 from teaching_assistant.account_http import https_origin
 from teaching_assistant.accounts import AccountError
 from teaching_assistant.contest_model import (
@@ -83,6 +84,33 @@ class HostedWebTests(unittest.TestCase):
                 self.assertIn(message, reply["error"])
                 expected_code = "provider_unavailable" if upstream in (404, 500, 503) else None
                 self.assertEqual(reply.get("code"), expected_code)
+
+    def test_schedule_tool_is_logged_once_before_the_next_model_response(self):
+        self.profile()
+        question = "Что у меня сегодня? Маркер только для теста."
+        for fail in (True, False):
+            with self.subTest(fail=fail), patch.object(self.handler, "log_message") as journal:
+                reader = ReadModel()
+                def complete(messages, tools, **options):
+                    if messages[-1]["role"] == "tool":
+                        self.assertEqual(journal.call_count, 1)
+                        if fail:
+                            raise ContestHTTPError(502)
+                    return reader.complete(messages, tools, **options)
+
+                with patch.object(ContestModel, "complete", side_effect=complete):
+                    status, _, reply = self.request("/api/ask", self.good, {"question": question})
+                self.assertEqual(status, 503 if fail else 200)
+                events = [entry.args[1:] for entry in journal.call_args_list
+                          if entry.args[0] == "request_id=%s trace_id=%s tool=%s status=%s"]
+                self.assertEqual(len(events), 1)
+                request_id, trace_id, tool, outcome = events[0]
+                self.assertRegex(request_id + trace_id, r"^[0-9a-f]{64}$")
+                self.assertEqual((tool, outcome), ("get_schedule", "ok"))
+                self.assertNotIn(question, repr(journal.call_args_list))
+                if not fail:
+                    self.assertEqual(reply["trace"], [{"request_id": request_id, "trace_id": trace_id,
+                                                       "tool": tool, "status": outcome}])
 
     def test_health_workspace_and_private_model_directory(self):
         self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})

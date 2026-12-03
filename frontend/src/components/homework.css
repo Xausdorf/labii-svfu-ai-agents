@@ -25,7 +25,7 @@
 }
 .hw-head h1 { font-size: 2rem; font-weight: 650; letter-spacing: -.035em; line-height: 1.15; }
 .hw-head > div { min-width: 0; }
-.hw-meta, .hw-scope { margin-block-start: .25rem; }
+.hw-meta { margin-block-start: .25rem; }
 .hw-meta, .hw-muted, .hw-record small { color: var(--secondary); }
 .hw-meta span, .hw-record small span { margin-inline-start: .35rem; padding-inline-start: .55rem; border-inline-start: 1px solid var(--hw-rule); }
 .hw-muted { font-size: .92rem; }

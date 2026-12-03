@@ -37,6 +37,7 @@ from .homework_agent import (PUBLISH, analyze, draft_reply, due_time_question, h
                              publication_command_text, requested_due, wants_draft_publication, wants_publication)
 from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, LocalModelTimeout, is_presentation_request
+from .tool_journal import journal_tool_calls
 from .memory_extraction import extract_memories
 from .material_requests import conflict_reply, submission_requirements
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
@@ -44,7 +45,7 @@ from .source_links import render_source_links
 from .presentation_agent import presentation_turn
 from .presentation_store import presentation_uuid
 from .presentations import PresentationFormatError, generate_presentation
-from .schedule_chat import CalendarDateQuestion, named_groups, schedule_call
+from .schedule_chat import CalendarDateQuestion, ScheduleChoiceRequired, named_groups, schedule_call
 from .schedule_import import import_schedule, read_attachment
 
 
@@ -139,10 +140,16 @@ def calendar(catalog: CourseCatalog, query: dict[str, list[str]]) -> dict:
     if len(starts) != 1 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", starts[0]):
         raise ValueError("Укажите одну начальную дату в формате ГГГГ-ММ-ДД.")
     start = selected_day(starts[0])
-    durations = query.get("days", ["7"])
-    if durations not in (["1"], ["7"]):
-        raise ValueError("Выберите период в 1 или 7 дней.")
-    days = int(durations[0])
+    if "end" in query:
+        ends = query["end"]
+        if "days" in query or len(ends) != 1 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", ends[0]):
+            raise ValueError("Укажите одну конечную дату вместо количества дней.")
+        days = (selected_day(ends[0]) - start).days + 1
+    else:
+        durations = query.get("days", ["7"])
+        if len(durations) != 1 or not re.fullmatch(r"[0-9]{1,3}", durations[0]):
+            raise ValueError("Укажите число дней в периоде.")
+        days = int(durations[0])
     end = schedule_end(start, days)
     filters = {}
     for key in ("course_id", "group"):
@@ -151,7 +158,7 @@ def calendar(catalog: CourseCatalog, query: dict[str, list[str]]) -> dict:
             if len(values) != 1 or not values[0].strip():
                 raise ValueError(f"Укажите одно непустое значение {key}.")
             filters[key] = values[0].strip()
-    return {"start": start.isoformat(), "days": days, "timezone": "Asia/Yakutsk",
+    return {"start": start.isoformat(), "end": end.isoformat(), "days": days, "timezone": "Asia/Yakutsk",
             "lessons": catalog.schedule_between(start, end, **filters)}
 
 
@@ -181,6 +188,11 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     if group is not None and (not isinstance(group, str) or not group.strip()):
         raise ValueError("Укажите группу или оставьте выбор пустым.")
     question = question.strip()
+    choice = payload.get("scheduleChoice")
+    if choice is not None and (not isinstance(choice, dict) or set(choice) - {"courseId", "lessonId"}
+            or "courseId" not in choice or any(not isinstance(value, str) or not value.strip() or len(value) > 256
+                                              for value in choice.values())):
+        raise ValueError("Выберите вариант расписания из списка.")
     words = question.casefold().replace("‑", "-").replace("–", "-")
     now = server_time(clock_mode)
     day = selected_day(payload.get("day", now.date().isoformat()))
@@ -204,9 +216,15 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
     slides = is_presentation_request(words)
     try:
-        schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor, history=history)
+        schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor,
+                                                                             history=history, choice=choice)
+    except ScheduleChoiceRequired as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "scheduleOptions": exc.options}
     except CalendarDateQuestion as exc:
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
+    except OSError:
+        return {"answer": "Источник расписания сейчас недоступен. Повторите запрос позже.",
+                "sources": [], "trace": [], "choices": []}
     if select_model is not None:
         model = select_model()
     if model is None:
@@ -214,6 +232,8 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
     if not slides or save_presentation is None:
         context = {}
+        if schedule and choice and choice.get("lessonId"):
+            context["schedule_choice"] = choice
         if load_material_course and (material or deadline) and not group and not schedule and payload.get("subjectId"):
             material_course = load_material_course(payload["subjectId"])
             if material_course:
@@ -420,8 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             return ()
 
     def observe_turn(self, payload, model, received_at):
-        if payload.get("group"):
-            # A group choice resends the previous question to continue a tool lookup.
+        if payload.get("group") or payload.get("scheduleChoice"):
+            # A schedule choice resends the previous question to continue a tool lookup.
             return
         observed_at = observation_time(payload.get("sentAt"), received_at)
         if observed_at is None:
@@ -538,15 +558,6 @@ class Handler(BaseHTTPRequestHandler):
         write_response(self, content)
 
     def json_reply(self, status: int, data: dict) -> None:
-        trace = data.get("trace")
-        if self.ask_started is not None and trace:
-            request_id = trace[0].get("request_id") or uuid4().hex
-            trace_id = trace[0].get("trace_id") or uuid4().hex
-            for event in trace:
-                event.setdefault("request_id", request_id)
-                event.setdefault("trace_id", trace_id)
-                self.log_message("request_id=%s trace_id=%s tool=%s status=%s",
-                                 event["request_id"], event["trace_id"], event["tool"], event["status"])
         self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")
 
@@ -648,6 +659,13 @@ class Handler(BaseHTTPRequestHandler):
         self.json_reply(404, {"error": "Страница не найдена."})
 
     def do_POST(self) -> None:
+        if self.ask_started is not None:
+            with journal_tool_calls(self.log_message):
+                self._dispatch_post()
+        else:
+            self._dispatch_post()
+
+    def _dispatch_post(self) -> None:
         if handle_account_request(self, public_origin=self.public_origin, presentation_model=self.assign_model):
             return
         path = urlsplit(self.path).path

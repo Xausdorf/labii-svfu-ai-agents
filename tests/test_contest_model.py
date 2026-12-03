@@ -23,6 +23,7 @@ class ContestModelTests(unittest.TestCase):
         }).encode()
 
     def test_gateway_body_tools_authorization_and_usage(self):
+        self.enterContext(patch("teaching_assistant.contest_model.monotonic", return_value=0))
         report = Mock()
         model = ContestModel(MODEL_ID, on_completion=report)
         messages = [{"role": "user", "content": "тест"}]

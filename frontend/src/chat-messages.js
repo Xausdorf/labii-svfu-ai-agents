@@ -16,6 +16,10 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     question, day,
     sources: Array.isArray(sources) ? sources.filter(s => s && ["document", "section", "text"].every(k => typeof s[k] === "string")) : [],
     choices: Array.isArray(choices) ? choices.filter(c => typeof c === "string" && c.trim()) : [],
+    ...(Array.isArray(calendar.scheduleOptions) ? { scheduleOptions: calendar.scheduleOptions.filter(option =>
+      option && typeof option.courseId === "string" && typeof option.label === "string" && option.label.trim()
+      && (option.lessonId === undefined || typeof option.lessonId === "string")
+      && (option.aliases === undefined || (Array.isArray(option.aliases) && option.aliases.every(a => typeof a === "string")))) } : {}),
     ...(typeof calendar.materialContext?.question === "string" && typeof calendar.materialContext?.topic === "string"
       ? { materialContext: calendar.materialContext } : {}),
     ...(Array.isArray(calendar.materialOptions) ? { materialOptions: calendar.materialOptions.filter(option =>

@@ -16,9 +16,18 @@ from teaching_assistant.local_model import LocalModel, ModelDirectory
 from web_fixture import WebWorkflowTestCase
 
 
-def model_draft(content, *, include_lesson_plan=True, rejected_versions=()):
+def model_draft(content, *, include_lesson_plan=True, rejected_versions=(), invalid_plan=None):
     """Emulate tool selection and read actual tool results returned by the HTTP handler."""
     def complete(messages, tools, **kwargs):
+        if kwargs.get("json_mode"):
+            assert include_lesson_plan
+            context = loads(messages[-1]["content"])
+            minutes = context["duration_minutes"]
+            plan = [{"title": "Разбор примера", "activity": "Сопоставить результаты с примером.", "minutes": 15},
+                    {"title": "Практика", "activity": "Обсудить решения в группе.", "minutes": minutes - 15}]
+            if invalid_plan and "correction" not in context:
+                plan = invalid_plan
+            return {"content": dumps({"learningOutcomes": ["объяснить результат упражнения"], "plan": plan})}
         assert kwargs["require_tool"]
         assert {t["function"]["name"] for t in tools} == {"get_schedule", "search_course", "save_draft"}
         results = [loads(m["content"]) for m in messages if m["role"] == "tool"]
@@ -33,19 +42,12 @@ def model_draft(content, *, include_lesson_plan=True, rejected_versions=()):
             assert isinstance(results[1]["sources"], list)
             fields = next(tool["function"]["parameters"]["properties"] for tool in tools
                           if tool["function"]["name"] == "save_draft")
-            assert ("duration_minutes" in lesson) == include_lesson_plan
-            assert ("plan" in fields) == ("learningOutcomes" in fields) == include_lesson_plan
+            assert "duration_minutes" not in lesson
+            assert "plan" not in fields and "learningOutcomes" not in fields
             name, args = "save_draft", {**content, "lesson_id": lesson["id"]}
             failures = sum("error" in result for result in results)
             if failures < len(rejected_versions):
                 args.update(rejected_versions[failures])
-            if include_lesson_plan:
-                minutes = lesson["duration_minutes"]
-                args.update(
-                    learningOutcomes=["объяснить результат упражнения"],
-                    plan=[{"title": "Разбор примера", "activity": "Сопоставить результаты с примером.", "minutes": 15},
-                          {"title": "Практика", "activity": "Обсудить решения в группе.", "minutes": minutes - 15}],
-                )
         return {"role": "assistant", "content": None, "tool_calls": [{"id": f"step-{len(results)}", "type": "function",
                 "function": {"name": name, "arguments": dumps(args, ensure_ascii=False)}}]}
     return complete
@@ -341,12 +343,12 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             self.assertEqual(self.post("ask", question)["homeworkId"], result["homeworkId"])
         assignment = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
         self.assertIsNone(assignment["publicationId"])
-        self.assertEqual(generation.call_count, 6)
+        self.assertEqual(generation.call_count, 8)
         self.assertEqual(assignment["learningOutcomes"], ["объяснить результат упражнения"])
         self.assertEqual(sum(stage["minutes"] for stage in assignment["plan"]), 90)
         self.assertEqual([item["max"] for item in assignment["criteria"]], [6, 4])
         self.assertEqual(assignment["sourceIds"], ["db/practicum#practice-4"])
-        for expected in ("09:00–10:30", "0–15 мин", "15–90 мин", "два запроса", "INNER JOIN", "LEFT JOIN",
+        for expected in ("09:00–10:30", "15 мин · Разбор примера", "75 мин · Практика", "два запроса", "INNER JOIN", "LEFT JOIN",
                          "SQL-файле", "поясните", "Корректность запросов — 6", "Сравнение результатов — 4",
                          "[Практикум по базам данных, Практика 4](/api/materials?source=db%2Fpracticum%23practice-4)"):
             self.assertIn(expected, result["answer"])
@@ -402,7 +404,9 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         source_rubric = [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]
         for group, body, file_format, invalid, rubric in (
             ("ИС-21", sql_body, ".sql", [{"body": sql_body + unofficial_rubric},
-                                        {"format": "SQL-файл (.sql) + текстовый отчёт до 200 слов."}], source_rubric),
+                                        {"format": "SQL-файл (.sql) + текстовый отчёт до 200 слов."},
+                                        {"format": "SQL-файл с запросами и отдельным текстовым пояснением (до 1 страницы)."}],
+             source_rubric),
             ("ПИ-22", csv_body, "CSV", [{"body": csv_body + " Отдельно приложите запрос в файле query.txt."},
                                        {"body": csv_body + " Сдайте CSV и приложите исходный файл raw.xlsx."}], proposed),
         ):
@@ -420,6 +424,8 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                 self.assertEqual(draft["body"], body)
                 self.assertEqual(draft["criteria"], rubric)
                 self.assertIn(file_format.casefold(), draft["format"].casefold())
+                if group == "ИС-21":
+                    self.assertEqual(draft["format"], "Сдайте оба запроса в одном SQL-файле (.sql).")
                 for forbidden in ("4 балла, left join", "текстовый отчёт", "query.txt"):
                     self.assertNotIn(forbidden, reply["answer"].casefold())
                     self.assertNotIn(forbidden, draft["format"].casefold())
@@ -434,6 +440,14 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
         self.assertIn("90 минут", result["answer"])
         self.assertEqual([criterion["max"] for criterion in draft["criteria"]], [6, 4])
+        self.assertIn("## План занятия (90 минут)", result["answer"])
+        self.assertIn("**Тема:** SQL JOIN", result["answer"])
+        self.assertIn("**Этапы и работа студентов**", result["answer"])
+        self.assertIn("## Черновик домашнего задания", result["answer"])
+        self.assertIn("**Условие · предложение преподавателю**", result["answer"])
+        self.assertIn("Источник критериев и формата сдачи — [", result["answer"])
+        self.assertIn("максимум 10 б.", result["answer"])
+        self.assertTrue(result["answer"].endswith("К какой дате и времени студентам нужно сдать работу?"))
         self.assertEqual(draft["sourceIds"], ["db/practicum#practice-4"])
         source = "SELECT * FROM a INNER JOIN b ON a.id=b.id;"
         review = self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
@@ -449,6 +463,24 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                          [saved["id"]])
         self.assertEqual(self.post("homework/get-review", {"assignmentId": draft["id"], "id": saved["id"]})["review"],
                          saved)
+
+    def test_class_time_cannot_be_allocated_to_homework_done_after_class(self):
+        condition = {"title": "Сопоставление", "body": "Выполните два запроса и сравните строки.",
+                     "format": ".sql", "criteria": []}
+        home_stage = {"title": "Выполнить задание вне аудитории", "activity": "Самостоятельно написать запросы.",
+                      "minutes": 90}
+        in_class = {"body": "Что сделать на занятии (работа в паре): выполните два запроса и сравните результаты."}
+        with patch.object(LocalModel, "complete", side_effect=model_draft(
+                condition, invalid_plan=[home_stage], rejected_versions=[in_class])):
+            reply = self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21",
+                                      "model": ClassroomFixtureModel.identifier, "day": "2026-12-02"})
+        self.assertEqual([step["status"] for step in reply["trace"] if step["tool"] == "save_draft"],
+                         ["invalid_arguments", "ok"])
+        record = self.post("homework/detail", {"id": reply["homeworkId"]})["assignment"]
+        self.assertEqual(sum(stage["minutes"] for stage in record["plan"]), 90)
+        self.assertNotIn(home_stage, record["plan"])
+        self.assertEqual(record["body"], condition["body"])
+        self.assertIn("Обсудить решения в группе", reply["answer"])
 
     def test_chat_finds_group_lesson_outside_selected_day(self):
         now = datetime.fromisoformat("2026-12-03T17:28:53+09:00")
@@ -504,7 +536,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "course": "Базы данных", "group": "ИС-21", "topic": "Нормализация",
             "start": "2026-12-07T10:00:00+09:00", "end": "2026-12-07T11:05:00+09:00"})
         condition = {"title": "Нормализация", "body": "Разложите таблицу на две и укажите ключи.",
-                     "format": "", "criteria": [{"title": "Определены ключи таблиц", "max": 3}]}
+                     "format": "Схема таблиц с пояснением", "criteria": [{"title": "Определены ключи таблиц", "max": 3}]}
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
             LocalModel, "complete", side_effect=model_draft(condition),
         ):
@@ -555,7 +587,15 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         condition = {"title": "Сопоставление", "body": "Выполните два запроса и сравните наборы строк.",
                      "format": ".sql", "criteria": []}
         generate = model_draft(condition)
+        attempted_minutes = []
         def attempts(messages, tools, **kwargs):
+            if kwargs.get("json_mode"):
+                response = generate(messages, tools, **kwargs)
+                generated = loads(response["content"])
+                if not attempted_minutes:
+                    generated["plan"][0]["minutes"] += 1
+                attempted_minutes.append(sum(stage["minutes"] for stage in generated["plan"]))
+                return {"content": dumps(generated)}
             results = [loads(m["content"]) for m in messages if m["role"] == "tool"]
             if not results:
                 return {"role": "assistant", "tool_calls": [{"id": "early", "type": "function",
@@ -567,8 +607,6 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             args = loads(fn["arguments"])
             if len(results) == 2:
                 args["course_id"] = "analytics"
-            if len(results) == 4:
-                args["plan"][0]["minutes"] += 1
             fn["arguments"] = dumps(args, ensure_ascii=False)
             return response
         models = ModelDirectory(default_id="fixture", discover=False)
@@ -577,7 +615,8 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                                        "model": "fixture", "day": "2026-12-02"})
         self.assertEqual([(e["tool"], e["status"]) for e in result["trace"]], [
             ("search_course", "invalid_arguments"), ("get_schedule", "ok"), ("search_course", "invalid_arguments"),
-            ("search_course", "ok"), ("save_draft", "invalid_arguments"), ("save_draft", "ok")])
+            ("search_course", "ok"), ("save_draft", "ok")])
+        self.assertEqual(attempted_minutes, [91, 90])
         self.assertEqual(len(self.post("homework/list", {})["assignments"]), 1)
 
     def test_live_plain_text_claim_cannot_create_a_draft(self):
