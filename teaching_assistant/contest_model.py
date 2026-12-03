@@ -12,6 +12,7 @@ from .local_model import DEFAULT_URL, LocalModel, LocalModelError
 
 MODEL_ID = "ai-sage/GigaChat3-10B-A1.8B"
 DEFAULT_CHAT_MODEL = "GigaChat/GigaChat-4-37B-A3"
+WORKSTATION_MODEL = "local:workstation"
 CHAT_MODELS = {
     DEFAULT_CHAT_MODEL: "GigaChat 4 · 37B",
     "GigaChat/GigaChat-4-708B-A41": "GigaChat 4 · 708B",
@@ -90,13 +91,36 @@ class ContestModel(LocalModel):
 class AccountModels:
     """The web allowlist is separate from the model used by evaluation runs."""
 
-    def __init__(self, local_id=None, *, local_base_url=DEFAULT_URL):
+    def __init__(self, local_id=None, *, local_base_url=DEFAULT_URL, hosted_mode=None, local_label=None):
         self.local = LocalModel(local_id, local_base_url) if local_id is not None else None
         if self.local and (len(self.local.identifier) > 200 or self.local.identifier == "demo"):
             raise ValueError("Укажите действительный идентификатор языковой модели.")
-        self.mode = "local" if self.local else "contest"
-        self.default_id = self.local.identifier if self.local else DEFAULT_CHAT_MODEL
-        self.labels = {self.default_id: self.default_id} if self.local else CHAT_MODELS
+        if self.local:
+            self.default_id = WORKSTATION_MODEL if hosted_mode else self.local.identifier
+            self.mode = hosted_mode or "local"
+            self.labels = {self.default_id: local_label or self.local.identifier}
+            if self.mode == "mixed":
+                self.labels.update({key: f"{label} · конкурсный API" for key, label in CHAT_MODELS.items()})
+        else:
+            self.default_id, self.mode, self.labels = DEFAULT_CHAT_MODEL, "contest", CHAT_MODELS
+
+    @classmethod
+    def configured(cls, local_id=None, local_base_url=DEFAULT_URL):
+        mode = os.environ.get("TA_INFERENCE_MODE")
+        if mode is None:
+            if any(name in os.environ for name in ("TA_LOCAL_MODEL", "TA_LOCAL_BASE_URL", "TA_LOCAL_MODEL_LABEL")):
+                raise ValueError("Укажите TA_INFERENCE_MODE для настроенной локальной модели.")
+            return cls(local_id, local_base_url=local_base_url)
+        if mode == "contest":
+            return cls()
+        if mode not in ("local", "mixed"):
+            raise ValueError("TA_INFERENCE_MODE должен быть local, mixed или contest.")
+        identifier = os.environ.get("TA_LOCAL_MODEL", "").strip()
+        if not identifier:
+            raise ValueError("Для выбранного режима укажите TA_LOCAL_MODEL.")
+        label = os.environ.get("TA_LOCAL_MODEL_LABEL", "").strip() or f"{identifier} · на ПК"
+        return cls(identifier, local_base_url=os.environ.get("TA_LOCAL_BASE_URL", DEFAULT_URL),
+                   hosted_mode=mode, local_label=label)
 
     def options(self, mode):
         labels = self.labels
@@ -111,6 +135,8 @@ class AccountModels:
         # A chat saved with an old LM Studio instance or "demo" resumes using the default.
         if requested is not None and not isinstance(requested, str):
             raise ValueError("Проверьте идентификатор модели.")
+        if requested == WORKSTATION_MODEL and not self.local:
+            raise ContestUnavailable("Локальная модель на ПК отключена. Выберите другую модель для отправки.")
         return requested if requested in self.labels else self.default_id
 
     def select(self, identifier):
@@ -119,4 +145,6 @@ class AccountModels:
         if identifier not in self.labels:
             raise ValueError("Неизвестная языковая модель.")
         # A contest deadline belongs to one generation, never to the lifetime of the server.
-        return self.local or ContestModel(identifier)
+        if self.local and identifier == self.default_id:
+            return self.local
+        return ContestModel(identifier)

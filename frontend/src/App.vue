@@ -90,6 +90,8 @@ const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId ===
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
 const modelId = computed(() => selectedModel(directory.value, active.value?.modelId));
+const reviewModels = computed(() => ["local", "mixed"].includes(workspace.value?.mode)
+  ? (directory.value?.models || []).filter(model => model.id === workspace.value.model) : []);
 const hasComposer = computed(() => profile.value && !profile.value.guest && (active.value?.type !== "presentation" || !profile.value.demo));
 const answering = computed(() => history.chats.value.some(chat => chat.busy));
 async function start(snapshot, useAddress = true) {
@@ -105,7 +107,7 @@ async function start(snapshot, useAddress = true) {
     const account = snapshot || await request("/api/account");
     if (version !== sessionVersion) return;
     const settingsReady = request("/api/workspace").then(async settings => {
-      const models = settings.mode === "contest" && !account.profile.guest && !account.profile.demo
+      const models = ["local", "mixed", "contest"].includes(settings.mode) && !account.profile.guest && !account.profile.demo
         ? await request("/api/models") : null;
       if (version !== sessionVersion) return;
       directory.value = models;
@@ -482,8 +484,7 @@ onUnmounted(() => {
         :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
         :selected="homeworkId" :review-on-open="homeworkReviewOpen" :subject="activeSubject" :courses="workspace.courses"
-        :models="workspace.mode === 'local' ? directory?.models || [] : []"
-        :model="modelId" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
+        :models="reviewModels" :model="workspace.model" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
         @open="navigate('homework', $event)" />
       <PresentationChat v-else-if="active?.type === 'presentation' && profile && workspace" :key="profile.id + '/' + active.id" :chat="active"
         :profile="profile" :models="directory?.models" :model-id="modelId" @select-model="chooseModel" :deck="activeDeck" :turn="presentationTurns.get(active.id)" :send="presentations.turn"
