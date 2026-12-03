@@ -9,7 +9,7 @@ STRINGS = {"type": "array", "items": STRING}
 OBJECT = {"type": "object"}
 
 
-def workflow_tools(service, *, source_ids, uploaded_file, on_preview):
+def workflow_tools(service, *, source_ids, uploaded_file, on_preview, allow_publish=True):
     def spec(name, description, properties, required=()):
         return ToolSpec(name, description, {
             "type": "object", "properties": properties, "required": list(required),
@@ -70,7 +70,7 @@ def workflow_tools(service, *, source_ids, uploaded_file, on_preview):
         Tool(spec("preview_draft", "Показать текущую версию для отдельного подтверждения преподавателем.",
                   {}), preview_draft),
         Tool(spec("publish", "Записать публикацию. Требуется явное подтверждение преподавателя "
-                  "через отдельное действие, не через чат.", {}), publish),
+                  "через отдельное действие, не через чат.", {}), publish, enabled=allow_publish),
         Tool(spec("read_submission", "Прочитать приложенный SQL как данные. Не исполняет код.",
                   {}), read_submission),
     )

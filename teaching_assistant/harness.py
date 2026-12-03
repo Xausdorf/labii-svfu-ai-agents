@@ -1,10 +1,12 @@
 """Run one model turn at a time against explicitly registered tools."""
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import signature
 from typing import Any
 from uuid import uuid4
+
+from jsonschema import Draft202012Validator
 
 
 @dataclass(frozen=True)
@@ -18,12 +20,17 @@ class ToolSpec:
 class Tool:
     spec: ToolSpec
     handler: Callable[..., Any]
+    # Keep disabled tools in the registry so trace names use the registered identifier.
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
 class Call:
     name: str
-    arguments: dict[str, Any]
+    arguments: dict[str, Any] | None
+    # Scope and overrides come from the server, not from model arguments.
+    allowed_tools: frozenset[str] | None = None
+    argument_overrides: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -49,8 +56,16 @@ class ToolFailure(RuntimeError):
 def _invoke(tool: Tool | None, call: Call) -> Observation:
     if tool is None:
         return Observation(call, error="unknown_tool")
-    if not isinstance(call.arguments, dict):
+    if not tool.enabled or (call.allowed_tools is not None and call.name not in call.allowed_tools):
+        return Observation(call, error="tool_not_available")
+
+    validator = Draft202012Validator(tool.spec.parameters, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    if not isinstance(call.arguments, dict) or not validator.is_valid(call.arguments):
         return Observation(call, error="invalid_arguments")
+    if call.argument_overrides:
+        call = replace(call, arguments={**call.arguments, **call.argument_overrides})
+        if not validator.is_valid(call.arguments):
+            return Observation(call, error="invalid_arguments")
 
     try:
         signature(tool.handler).bind(**call.arguments)
@@ -85,7 +100,7 @@ def run(
             raise ValueError(f"Duplicate tool name: {tool.spec.name}")
         registry[tool.spec.name] = tool
 
-    specs = tuple(tool.spec for tool in registry.values())
+    specs = tuple(tool.spec for tool in registry.values() if tool.enabled)
     observations: list[Observation] = []
     request_id, trace_id = uuid4().hex, uuid4().hex
     while True:

@@ -49,7 +49,7 @@ class HarnessAdapter(AgentAdapter):
         self.previous_token = None
         self.tools = (*course_tools(self.catalog, on_search=self._capture_sources), *workflow_tools(
             self.service, source_ids={x["source_id"] for x in self.catalog.list_materials()},
-            uploaded_file=lambda: self.file, on_preview=self._capture_preview,
+            uploaded_file=lambda: self.file, on_preview=self._capture_preview, allow_publish=not self.guarded,
         ), presentation_tool(lambda: self.found.values(), "https://assistant.dimkolya.ru", self._capture_artifact))
 
     def _capture_sources(self, sources):
