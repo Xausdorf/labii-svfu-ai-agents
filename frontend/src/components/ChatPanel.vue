@@ -82,6 +82,7 @@ async function ask(text, selectedGroup) {
   if (selectedGroup) composer.value?.focus?.();
   const last = chat.messages.at(-1);
   if (!file && !selectedGroup && last?.stopped && last.request
+    && selectedModel(props.directory, last.request.model) === modelId.value
     && (!last.request.attachmentName || chat.retryFile)
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();

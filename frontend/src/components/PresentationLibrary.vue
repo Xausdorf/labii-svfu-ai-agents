@@ -10,7 +10,7 @@ import PresentationShelf from "./PresentationShelf.vue";
 
 const props = defineProps({
   owner: { type: String, required: true },
-  demo: Boolean, models: Array, modelId: String,
+  demo: Boolean, guest: Boolean, models: Array, modelId: String,
   subjects: { type: Array, required: true },
   subjectId: { type: String, default: null },
   serverDecks: { type: Array, required: true },
@@ -19,7 +19,7 @@ const props = defineProps({
   compact: Boolean,
 });
 const decks = ref([]), editing = ref(null), error = ref("");
-const emit = defineEmits(["open-chat"]);
+const emit = defineEmits(["open-chat", "login"]);
 const visibleDecks = computed(() => presentationsForSubject([...props.serverDecks, ...decks.value], props.subjectId)
   .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")) || a.title.localeCompare(b.title, "ru")));
 const composing = ref(false);
@@ -53,6 +53,7 @@ async function closeLibrary() {
 }
 
 function open(deck = null) {
+  if (!deck && props.guest) { emit("login"); return; }
   if (deck?.chatId) {
     emit("open-chat", deck.chatId);
     return;
@@ -122,7 +123,7 @@ async function save(deck) {
 </script>
 
 <template>
-  <div class="presentation-library" :class="{ 'is-compact': compact }">
+  <div v-if="!guest || visibleDecks.length" class="presentation-library" :class="{ 'is-compact': compact }">
     <button ref="entry" type="button" class="library-entry deck-action" aria-haspopup="dialog" @click="browse">
       <span>Презентации</span><i aria-hidden="true" />
     </button>

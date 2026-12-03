@@ -461,9 +461,9 @@ onUnmounted(() => {
         :day="workspaceDay"
         :courses="workspace.courses" :request="request" @login="navigate('account')">
         <template #presentations="{ compact: compactLibrary }">
-          <PresentationLibrary v-if="!profile.guest" :key="profile.id" :owner="profile.id" :demo="profile.demo" :compact="compactLibrary"
+          <PresentationLibrary :guest="profile.guest" :key="profile.id" :owner="profile.id" :demo="profile.demo" :compact="compactLibrary"
             :models="directory?.models" :model-id="modelId" :subjects="subjects" :subject-id="active.subjectId"
-            :server-decks="serverDecks" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
+            :server-decks="serverDecks" @login="navigate('account')" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
         </template>
       </ChatPanel>
       <p v-else-if="!loadError" class="workspace-loading" role="status">Открываем чат…</p>
