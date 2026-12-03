@@ -5,7 +5,7 @@ const inFlight = new WeakMap();
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { selectedModel, routeModel } from "../chat-models.js";
+import { selectedModel, routeModel, workstationModel } from "../chat-models.js";
 import { assistantMessage, emptyAnswer } from "../chat-messages.js";
 import { encodeFile } from "../calendar-proposal.js";
 import AssistantReply from "./AssistantReply.vue";
@@ -28,7 +28,29 @@ const props = defineProps({
 const emit = defineEmits(["login", "select-model", "open-homework", "review-homework"]);
 const modelId = computed(() => selectedModel(props.directory, props.chat.modelId));
 const messages = computed(() => props.chat.messages);
+const canRetryOnPc = computed(() => {
+  const last = messages.value.at(-1);
+  const failedModel = last?.request?.model;
+  const options = props.directory?.models || [];
+  return last?.role === "service" && last.code === "provider_unavailable" && !last.stopped
+    && failedModel !== workstationModel && options.some(model => model.id === failedModel)
+    && options.some(model => model.id === workstationModel);
+});
 const busy = computed(() => props.chat.busy);
+const waitingFor = ref("");
+watch([() => props.chat, busy], ([chat, pending], _, onCleanup) => {
+  waitingFor.value = "";
+  const attempt = inFlight.get(chat);
+  if (!pending || !attempt) return;
+  const label = props.directory?.models?.find(option => option.id === attempt.model)?.label;
+  const showWait = () => { waitingFor.value = label ? `Ожидаем ответ · ${label}` : "Ожидаем ответ"; };
+  const remaining = attempt.startedAt + 10000 - Date.now();
+  if (remaining <= 0) showWait();
+  else {
+    const timer = setTimeout(showWait, remaining);
+    onCleanup(() => clearTimeout(timer));
+  }
+}, { immediate: true });
 const scroll = ref();
 const composer = ref(null);
 const proposal = ref(null);
@@ -68,7 +90,8 @@ function homeworkCall(action, data) {
 
 function published(assignment, message = publication.value?.message) {
   delete message.homeworkPreviewVersion;
-  message.text = "Задание опубликовано для " + assignment.group + ".";
+  message.text = (assignment.kind === "announcement" ? "Объявление" : "Задание") + " опубликовано для " + assignment.group
+    + ".\n\nID публикации: " + assignment.publicationId;
   props.persist(props.chat);
   publication.value = null;
   nextTick(() => composer.value?.focus?.());
@@ -84,7 +107,11 @@ async function showHomeworkPreview(message) {
   previewError.value = null;
   previewLoading.value = true;
   try {
-    const preview = await homeworkCall("preview", { id: message.homeworkId, version: message.homeworkPreviewVersion });
+    const preview = await homeworkCall("preview", { id: message.homeworkId, version: message.homeworkPreviewVersion }).catch(problem => {
+      const current = problem.data?.assignment;
+      if (problem.code !== "homework_conflict" || current?.id !== message.homeworkId) throw problem;
+      return homeworkCall("preview", { id: current.id, version: current.version });
+    });
     if (preview.token) publication.value = { preview, message };
     else published(preview.assignment, message);
   } catch (problem) {
@@ -114,9 +141,9 @@ watch(busy, async (pending, previous) => {
   if (reply) pane.scrollTop += reply.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
 });
 
-async function ask(text, selectedGroup, homeworkOption) {
+async function ask(text, selectedGroup, homeworkOption, materialOption, announcementOption) {
   const chat = props.chat;
-  const choice = selectedGroup || homeworkOption;
+  const choice = selectedGroup || homeworkOption || materialOption || announcementOption;
   const file = !choice && chat.draftFile;
   if (props.profile?.guest || chat.busy || (!text.trim() && !file)) return;
   if (choice) composer.value?.focus?.();
@@ -127,12 +154,17 @@ async function ask(text, selectedGroup, homeworkOption) {
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();
   const reply = normalized(text);
+  if (!choice && !file && last?.materialOptions?.length) {
+    const sources = last.materialOptions.filter(option => option.source
+      && [option.label, ...(option.formats || [])].some(label => normalized(label) === reply));
+    if (sources.length === 1) materialOption = sources[0];
+  }
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
-  const group = !file && !attachmentId && !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+  const group = !file && !attachmentId && !last?.calendarClarification && !last?.materialOptions?.length && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
     || (!props.profile?.demo && last?.question && matchingCourse?.group));
-  const question = ((group || homeworkOption) && typeof last?.question === "string" && last.question) || text;
-  const day = ((group || homeworkOption || last?.calendarClarification) && last?.day) || props.day;
+  const question = materialOption?.question || ((group || homeworkOption || materialOption) && last?.question) || text;
+  const day = ((group || homeworkOption || materialOption || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
   const history = chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
     .slice(-6).map(({ role, text }, i, all) => ({
@@ -140,9 +172,13 @@ async function ask(text, selectedGroup, homeworkOption) {
     }));
 
   if (modelId.value) chat.modelId = modelId.value;
+  const lastHomework = chat.messages.findLast(message => message.homeworkId || Array.isArray(message.homeworkOptions)
+    || Array.isArray(message.announcementOptions));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
-    homeworkRequestId: crypto.randomUUID(), homeworkId: chat.messages.findLast(message => message.homeworkId)?.homeworkId,
+    homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
+    ...(materialOption ? { materialCourse: materialOption.id, materialSource: materialOption.source } : {}),
+    ...(announcementOption ? { announcementCourse: announcementOption.courseId } : {}),
     chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) }, props.directory, chat.modelId);
   chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });
   chat.retryFile = file || null;
@@ -151,34 +187,44 @@ async function ask(text, selectedGroup, homeworkOption) {
   await send(chat, payload);
 }
 
-function retry() {
+function retry(onPc = false) {
   const chat = props.chat;
   const last = chat.messages.at(-1);
   if (props.profile?.guest || chat.busy || last?.role !== "service" || typeof last.request?.question !== "string"
-      || (last.request.attachmentName && !chat.retryFile)) return;
+      || (last.request.attachmentName && !chat.retryFile) || (onPc && !canRetryOnPc.value)) return;
   composer.value?.focus?.();
   if (last.stopped && chat.draft === chat.messages.at(-2)?.text) chat.draft = "";
   // Preserve the context of a legacy request on all subsequent attempts.
-  const payload = routeModel(last.request, props.directory, chat.modelId);
+  const original = onPc ? { ...last.request, model: workstationModel } : last.request;
+  const payload = routeModel(original, props.directory, chat.modelId);
   if (payload.subjectId === undefined) payload.subjectId = chat.subjectId ?? null;
   if (payload.sentAt === undefined) payload.sentAt = Date.now();
-  return send(chat, payload, chat.messages.length - 1);
+  const replaceAt = chat.messages.length - 1;
+  if (canRetryOnPc.value) {
+    chat.modelId = payload.model;
+    const user = chat.messages[replaceAt - 1];
+    if (user?.role === "user") {
+      user.pending = payload;
+      chat.messages.pop();
+    }
+  }
+  return send(chat, payload, replaceAt);
 }
 
 function stop() {
   composer.value?.focus?.();
-  inFlight.get(props.chat)?.abort();
+  inFlight.get(props.chat)?.controller.abort();
 }
 
 async function send(chat, payload, replaceAt = chat.messages.length) {
   const { persist, request } = props;
   const controller = new AbortController();
-  inFlight.set(chat, controller);
+  inFlight.set(chat, { controller, model: payload.model, startedAt: Date.now() });
   chat.busy = true;
   persist(chat);
   const userMessage = chat.messages[replaceAt - 1];
   function finish(message) {
-    if (inFlight.get(chat) !== controller) return;
+    if (inFlight.get(chat)?.controller !== controller) return;
     inFlight.delete(chat);
     if (userMessage?.role === "user") delete userMessage.pending;
     chat.messages.splice(replaceAt, 1, message);
@@ -202,8 +248,15 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     if (controller.signal.aborted) return;
     chat.retryFile = null;
     finish(assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result));
+    // Keep the confirmation token in this open dialog only. Saved chats retain the version for reopening.
+    const preview = result.homeworkPreview;
+    if (chat === props.chat && scroll.value?.isConnected && !publication.value && preview?.token
+      && preview.assignment?.id === result.homeworkId && preview.assignment.version === result.homeworkPreviewVersion) {
+      publication.value = { preview, message: chat.messages[replaceAt] };
+    }
   } catch (error) {
     finish({ role: "service", text: error?.message || "Не удалось получить ответ.",
+      ...(typeof error?.code === "string" ? { code: error.code } : {}),
       ...(error?.code === "attachment_expired" ? {} : { request: payload }) });
   }
 }
@@ -222,8 +275,11 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           v-show="!(busy && message.role === 'service' && index === messages.length - 1)">
           <template v-if="message.role === 'service'">
             <p :class="message.stopped ? 'request-status' : 'request-error'">{{ message.text }}</p>
-            <button v-if="!profile?.guest && index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)" type="button"
-              class="choice-button retry-button" :disabled="busy" @click="retry">Повторить вопрос</button>
+            <div v-if="!profile?.guest && index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)"
+              class="message-choices">
+              <button v-if="canRetryOnPc" type="button" class="choice-button" :disabled="busy" @click="retry(true)">Ответить на ПК</button>
+              <button type="button" class="choice-button" :disabled="busy" @click="retry(false)">{{ canRetryOnPc ? "Повторить через конкурсный API" : "Повторить вопрос" }}</button>
+            </div>
             <p v-else-if="index === messages.length - 1 && message.request?.attachmentName" class="request-status">Прикрепите файл «{{ message.request.attachmentName }}» повторно.</p>
           </template>
           <template v-else>
@@ -251,6 +307,14 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <button v-for="option in message.homeworkOptions" :key="option.source || option.lesson" type="button"
               class="choice-button" :disabled="busy" @click="ask(option.label, option.group, option)">{{ option.label }}</button>
           </div>
+          <div v-else-if="!profile?.guest && message.announcementOptions?.length && index === messages.length - 1" class="message-choices">
+            <button v-for="option in message.announcementOptions" :key="JSON.stringify([option.courseId, option.group])" type="button"
+              class="choice-button" :disabled="busy" @click="ask(option.label, option.group, null, null, option)">{{ option.label }}</button>
+          </div>
+          <div v-else-if="!profile?.guest && message.materialOptions?.length && index === messages.length - 1" class="message-choices">
+            <button v-for="option in message.materialOptions" :key="option.source || option.id" type="button" class="choice-button"
+              :disabled="busy" @click="ask(option.label, null, null, option)">{{ option.label }}</button>
+          </div>
           <div v-else-if="!profile?.guest && message.choices?.length && index === messages.length - 1" class="message-choices">
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"
               @click="ask(group, group)">{{ group }}</button>
@@ -258,15 +322,18 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           <div v-if="!profile?.guest && message.homeworkId" class="message-choices">
             <button v-if="message.homeworkPreviewVersion" type="button" class="choice-button"
               aria-haspopup="dialog" :disabled="busy || previewLoading" @click="showHomeworkPreview(message)">Предпросмотр публикации</button>
-            <button type="button" class="choice-button" @click="emit('open-homework', message.homeworkId)">Открыть задание</button>
-            <button type="button" class="choice-button" @click="emit('review-homework', message.homeworkId)">Проверить работу</button>
+            <button type="button" class="choice-button" @click="emit('open-homework', message.homeworkId)">{{ message.homeworkKind === "announcement" ? "Открыть объявление" : "Открыть задание" }}</button>
+            <button v-if="message.homeworkKind !== 'announcement'" type="button" class="choice-button" @click="emit('review-homework', message.homeworkId)">Проверить работу</button>
           </div>
           <p v-if="previewError?.message === message" class="request-error" role="alert">{{ previewError.text }}</p>
           <button v-if="profile && !profile.guest && message.calendarChanges?.length" class="choice-button" type="button"
             aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
         </article>
-        <p v-if="busy" class="chat-pending">Готовлю ответ…</p>
+        <p v-if="busy" class="chat-pending" role="status">
+          {{ waitingFor || "Готовлю ответ…" }}
+          <span v-if="waitingFor" class="wait-hint">Можно перейти в другой чат и вернуться за ответом.</span>
+        </p>
       </div>
     </div>
     <div class="composer-dock">
@@ -286,8 +353,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
 <style scoped>
 .request-error { color: var(--error); }
 .request-status { color: var(--secondary); }
+.wait-hint { display: block; margin-block-start: .25rem; }
 .source-link { display: inline-block; padding-block: .35rem; color: var(--accent); text-underline-offset: .15em; }
-.retry-button { margin-block-start: .45rem; }
 .sent-file { display: flex; align-items: center; gap: .45rem; font-size: .9rem; overflow-wrap: anywhere; }
 .sent-file .icon { width: 1rem; height: 1rem; flex: none; }
 .sent-file + .message-body { margin-block-start: .35rem; }

@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from pptx import Presentation
@@ -162,6 +162,37 @@ class HostedWebTests(unittest.TestCase):
                     self.assertEqual(self.request("/api/models", headers)[2]["models"], [])
                     self.profile()
         self.gateway.assert_not_called()
+
+    def test_local_socket_timeout_has_a_distinct_public_response_and_duration(self):
+        self.profile()
+        with (patch.dict(os.environ, {"TA_INFERENCE_MODE": "mixed", "TA_LOCAL_MODEL": "workstation-37b"}),
+              patch.object(self.handler, "models", AccountModels.configured()),
+              patch("teaching_assistant.local_model.HTTPConnection") as tunnel,
+              patch.object(self.handler, "log_message") as access_log):
+            tunnel.return_value.getresponse.side_effect = TimeoutError("private transport detail")
+            status, _, reply = self.request("/api/ask", self.good, {"question": "Сколько будет восемь плюс девять?"})
+            self.assertEqual((status, reply["code"]), (504, "model_timeout"))
+            self.assertIn("Локальная модель на ПК", reply["error"])
+            self.assertNotIn("private transport detail", reply["error"])
+            entry, = access_log.call_args_list
+            self.assertRegex(entry.args[0] % entry.args[1:], r'^"POST /api/ask HTTP/1\.1" 504 - duration_ms=\d+$')
+            self.gateway.assert_not_called()
+
+    def test_only_client_disconnects_are_handled_when_writing_the_response(self):
+        for stage, error in (("headers", BrokenPipeError()), ("body", ConnectionAbortedError()),
+                             ("body", ConnectionResetError())):
+            with self.subTest(stage=stage, error=type(error).__name__):
+                handler = Mock(close_connection=False)
+                target = handler.end_headers if stage == "headers" else handler.wfile.write
+                target.side_effect = error
+                Handler.reply(handler, 200, b"reply", "text/plain")
+                target.assert_called_once()
+                self.assertTrue(handler.close_connection)
+                handler.send_response.assert_called_once_with(200)
+        handler = Mock()
+        handler.wfile.write.side_effect = OSError("unexpected response writer failure")
+        with self.assertRaisesRegex(OSError, "unexpected response writer failure"):
+            Handler.reply(handler, 200, b"reply", "text/plain")
 
     def test_closed_pc_tunnel_returns_an_error_without_using_the_contest_key(self):
         self.profile()

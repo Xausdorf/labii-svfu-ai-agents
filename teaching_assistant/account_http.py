@@ -92,6 +92,14 @@ def _payload(handler, action):
     return data
 
 
+def write_response(handler, content):
+    try:
+        handler.end_headers()
+        handler.wfile.write(content)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        handler.close_connection = True
+
+
 def handle_account_request(handler, *, public_origin: str | None = None, presentation_model=None):
     action = ACTIONS.get(urlsplit(handler.path).path)
     if action is None:
@@ -124,6 +132,5 @@ def handle_account_request(handler, *, public_origin: str | None = None, present
         secure = "; Secure" if public_origin or isinstance(handler.connection, ssl.SSLSocket) else ""
         handler.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/api; HttpOnly; SameSite=Strict; "
                                          f"Max-Age={SESSION_LIFETIME}{secure}")
-    handler.end_headers()
-    handler.wfile.write(content)
+    write_response(handler, content)
     return True

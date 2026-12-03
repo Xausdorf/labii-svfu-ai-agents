@@ -24,6 +24,7 @@ const sources = ref([]);
 const draft = ref(null);
 const allSubjects = ref(false);
 const filter = ref("");
+const publishedOnly = ref(false);
 const stage = ref("assignment");
 const choosingReview = ref(false);
 const incomingWork = ref(null);
@@ -49,7 +50,9 @@ const recipients = computed(() => {
   for (const course of props.courses) if (course.group) index.set(recipient(course), course);
   return [...index.values()];
 });
-const filteredRows = computed(() => rows.value.filter(row => !filter.value || row.group === filter.value));
+const announcement = computed(() => draft.value?.kind === "announcement");
+const filteredRows = computed(() => rows.value.filter(row => (!filter.value || row.group === filter.value)
+  && (!publishedOnly.value || row.publicationId) && (!choosingReview.value || row.kind !== "announcement")));
 const groups = computed(() => [...new Set(rows.value.map(row => row.group))]);
 const fieldTotal = computed(() => draft.value?.criteria.reduce((sum, criterion) => sum + (Number(criterion.max) || 0), 0) || 0);
 const changed = computed(() => draft.value && JSON.stringify(draft.value) !== baseline.value);
@@ -78,7 +81,9 @@ function publicationLink(id) {
 function readAssignment(assignment) {
   const { id, version, title, body, format, courseId, course, group, subjectId, dueAt, lessonId, aiDraft, publicationId, sourceIds, criteria } = assignment;
   draft.value = { id, version, title, body, format, courseId, course, group, subjectId, lessonId, aiDraft, publicationId,
+    ...(assignment.kind === "announcement" ? { kind: "announcement", announcementDate: assignment.announcementDate || "" } : {}),
     dueAt: dueAt?.slice(0, 16) || "", sourceIds: [...sourceIds], criteria: criteria.map(item => ({ ...item })) };
+  if (announcement.value) stage.value = "assignment";
   baseline.value = JSON.stringify(draft.value);
 }
 
@@ -170,11 +175,11 @@ function openList() {
   emit("open", "");
 }
 
-function startNew(copy = false) {
+function startNew(copy = false, kind = "assignment") {
   if (copy && draft.value) {
     seed = { assignment: { ...draft.value, id: crypto.randomUUID(), version: 0, publicationId: null, dueAt: "" },
       sources: [...sources.value] };
-  }
+  } else if (kind === "announcement") seed = { assignment: { ...blank(), kind }, sources: [] };
   emit("open", "new");
 }
 
@@ -200,7 +205,7 @@ function save() {
 function openPreview() {
   return run("preview", async () => {
     if (!editor.value?.reportValidity()) return;
-    const required = [["body", "Введите условие задания."], ["format", "Укажите формат сдачи."],
+    const required = announcement.value ? [["body", "Введите текст объявления."]] : [["body", "Введите условие задания."], ["format", "Укажите формат сдачи."],
       ["dueAt", "Укажите срок сдачи."], ["criteria", "Добавьте хотя бы один критерий."]];
     const missing = required.find(([key]) => key === "criteria" ? !draft.value.criteria.length : !draft.value[key].trim());
     if (missing) {
@@ -226,7 +231,7 @@ async function finishPreview(assignment, published, cancelError) {
   if (cancelError) error.value = cancelError;
   if (published) {
     await nextTick();
-    notice.value = "Задание опубликовано для " + assignment.group + ".";
+    notice.value = (assignment.kind === "announcement" ? "Объявление" : "Задание") + " опубликовано для " + assignment.group + ".";
     document.getElementById("homework-heading")?.focus({ preventScroll: true });
   }
 }
@@ -311,14 +316,15 @@ async function refreshReviews() {
       <header class="hw-head">
         <div>
           <button v-if="selected" type="button" class="hw-text-action hw-back" :disabled="Boolean(pending)" @click="openList">
-            <Icon name="chevron-right" />К заданиям
+            <Icon name="chevron-right" />К списку
           </button>
           <p v-else-if="subject && !allSubjects" class="hw-muted hw-scope">{{ subject.name }}</p>
-          <h1 id="homework-heading" tabindex="-1">{{ selected ? (draft?.title || "Новое задание") : "Домашние задания" }}</h1>
+          <h1 id="homework-heading" tabindex="-1">{{ selected ? (draft?.title || (announcement ? "Новое объявление" : "Новое задание")) : "Задания и объявления" }}</h1>
           <p v-if="draft?.group" class="hw-meta">{{ recipients.find(r => r.id === draft.courseId && r.group === draft.group)?.name || draft.course }} <span>{{ draft.group }}</span></p>
         </div>
         <div v-if="!selected" class="hw-actions">
           <button type="button" class="hw-button" :aria-pressed="choosingReview" @click="chooseReview">Проверить работу</button>
+          <button type="button" class="hw-button" @click="startNew(false, 'announcement')">Создать объявление</button>
           <button type="button" class="hw-button hw-primary" @click="startNew()"><Icon name="plus" />Создать задание</button>
         </div>
         <div v-else-if="draft" class="hw-actions">
@@ -326,7 +332,7 @@ async function refreshReviews() {
             <Icon :name="draft.publicationId ? 'check' : 'pencil'" />{{ draft.publicationId ? "Опубликовано" : "Черновик" }}
           </span>
           <button v-if="draft.version && stage === 'assignment'" type="button" class="hw-text-action hw-danger"
-            :disabled="loading || Boolean(pending)" @click="deleteDialog?.showModal()">Удалить задание</button>
+            :disabled="loading || Boolean(pending)" @click="deleteDialog?.showModal()">{{ announcement ? "Удалить объявление" : "Удалить задание" }}</button>
         </div>
       </header>
 
@@ -348,6 +354,7 @@ async function refreshReviews() {
           <p v-if="fileError" class="hw-error" role="alert">{{ fileError }}</p>
         </section>
         <div v-if="subject || rows.length" class="hw-filters">
+          <label v-if="rows.length" class="hw-filter"><input v-model="publishedOnly" type="checkbox" /> Только опубликованные</label>
           <div v-if="subject" class="hw-segment" role="group" aria-label="Область списка">
             <button type="button" :aria-pressed="!allSubjects" @click="allSubjects = false">Этот предмет</button>
             <button type="button" :aria-pressed="allSubjects" @click="allSubjects = true">Все задания</button>
@@ -361,8 +368,8 @@ async function refreshReviews() {
           <li v-for="row in filteredRows" :key="row.id">
             <button type="button" class="hw-record hw-assignment-row" :disabled="readingFile" @click="openRow(row.id)">
               <span class="hw-record-icon"><Icon name="file" /></span>
-              <span class="hw-record-main"><strong>{{ row.title }}</strong><small>{{ row.course }} <span>{{ row.group }}</span></small></span>
-              <span class="hw-record-due">{{ dueLabel(row.dueAt) }}<small v-if="row.dueAt">по Якутску</small></span>
+              <span class="hw-record-main"><strong>{{ row.title }}</strong><small>{{ row.kind === "announcement" ? "Объявление · " : "" }}{{ row.course }} <span>{{ row.group }}</span></small></span>
+              <span class="hw-record-due">{{ row.kind === 'announcement' ? row.announcementDate : dueLabel(row.dueAt) }}<small v-if="row.kind !== 'announcement' && row.dueAt">по Якутску</small></span>
               <span class="hw-status" :class="{ 'is-published': row.publicationId }">{{ row.publicationId ? "Опубликовано" : "Черновик" }}</span>
               <Icon name="chevron-right" />
             </button>
@@ -370,34 +377,39 @@ async function refreshReviews() {
         </ul>
         <div v-else class="hw-empty">
           <Icon name="file" />
-          <h2>Заданий пока нет</h2>
-          <p>Создайте задание вручную или попросите ассистента подготовить его по материалам занятия.</p>
+          <h2>{{ publishedOnly ? "Опубликованных записей нет" : rows.length ? "Заданий по этим фильтрам нет" : "Заданий и объявлений пока нет" }}</h2>
+          <p v-if="!rows.length">Создайте черновик здесь или попросите ассистента подготовить его в чате.</p>
         </div>
       </template>
 
       <template v-if="selected && draft && !loading">
-        <nav v-if="draft.version" class="hw-tabs" aria-label="Разделы задания">
+        <nav v-if="draft.version && !announcement" class="hw-tabs" aria-label="Разделы задания">
           <button type="button" :aria-current="stage === 'assignment' ? 'page' : undefined" @click="showAssignment">Задание</button>
           <button v-if="draft.publicationId" type="button" :aria-current="stage === 'submissions' ? 'page' : undefined" @click="showSubmissions">Ссылки и сдача</button>
           <button type="button" :aria-current="stage === 'review' ? 'page' : undefined" @click="openReviews">Проверить работу</button>
         </nav>
 
         <HomeworkReview v-if="stage === 'review'" ref="reviewEditor" :assignment="draft" :reviews="reviews" :key="draft.id"
-          :models="models" :model="model" :call="call" :incoming="incomingWork" @edit="showAssignment" @saved="refreshReviews" />
+          :models="models" :model="model" :sources="sources" :call="call" :incoming="incomingWork" @edit="showAssignment" @saved="refreshReviews" />
         <HomeworkSubmissions v-else-if="stage === 'submissions'" :assignment="draft" :key="draft.id"
           :call="call" @review="reviewSubmission" />
 
         <template v-else-if="draft.publicationId">
           <div class="hw-editor-grid">
             <section class="hw-panel">
-              <h2>Условие задания</h2>
+              <h2>{{ announcement ? "Текст объявления" : "Условие задания" }}</h2>
               <p class="hw-read-text">{{ draft.body }}</p>
+              <div v-if="announcement && sources.length" class="hw-source-list">
+                <h3>Источники</h3>
+                <a v-for="source in sources" :key="source.id" :href="sourceUrl(source.id)" target="_blank" rel="noopener">{{ source.section || source.document }} <small v-if="source.section">{{ source.document }}</small></a>
+              </div>
               <dl class="hw-details">
-                <div><dt>Формат сдачи</dt><dd>{{ draft.format }}</dd></div>
-                <div><dt>Срок сдачи</dt><dd>{{ dueLabel(draft.dueAt) }} по Якутску</dd></div>
+                <div v-if="!announcement"><dt>Формат сдачи</dt><dd>{{ draft.format }}</dd></div>
+                <div v-if="announcement"><dt>Дата или срок</dt><dd>{{ draft.announcementDate || "Не указаны" }}</dd></div>
+                <div v-else><dt>Срок сдачи</dt><dd>{{ dueLabel(draft.dueAt) }} по Якутску</dd></div>
               </dl>
             </section>
-            <section class="hw-panel">
+            <section v-if="!announcement" class="hw-panel">
               <h2>Критерии</h2>
               <dl class="hw-rubric-read">
                 <div v-for="(item, index) in draft.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} балл.</dd></div>
@@ -411,7 +423,7 @@ async function refreshReviews() {
           </div>
           <div class="hw-publication">
             <div><strong>Запись публикации</strong><p><a :href="publicationLink(draft.id)">{{ draft.publicationId }}</a></p></div>
-            <div class="hw-actions"><button type="button" class="hw-button hw-primary" @click="showSubmissions">Выдать ссылку студенту</button>
+            <div class="hw-actions"><button v-if="!announcement" type="button" class="hw-button hw-primary" @click="showSubmissions">Выдать ссылку студенту</button>
               <button type="button" class="hw-button" @click="startNew(true)">Копировать в черновик</button></div>
           </div>
         </template>
@@ -420,26 +432,33 @@ async function refreshReviews() {
           <fieldset class="hw-fields" :disabled="Boolean(pending)">
             <div class="hw-editor-grid">
               <section class="hw-panel hw-editor-main" aria-labelledby="hw-content">
-                <h2 id="hw-content">Условие и сдача</h2>
-                <p v-if="draft.aiDraft" class="hw-muted">Предложение ассистента. Сверьте условие с источниками перед публикацией.</p>
-                <label class="hw-field">Название <input v-model="draft.title" maxlength="180" required placeholder="Например, Практика 4. SQL JOIN" /></label>
+                <h2 id="hw-content">{{ announcement ? "Объявление" : "Условие и сдача" }}</h2>
+                <p v-if="draft.aiDraft && !announcement" class="hw-muted">Предложение ассистента. Сверьте условие с источниками перед публикацией.</p>
+                <label class="hw-field">{{ announcement ? "Тема" : "Название" }} <input v-model="draft.title" maxlength="180" required :placeholder="announcement ? 'Например, Консультация перед зачётом' : 'Например, Практика 4. SQL JOIN'" /></label>
                 <label class="hw-field">Курс и группа
                   <select :value="draft.courseId ? recipient({ id: draft.courseId, group: draft.group }) : ''" required @change="chooseRecipient($event.target.value)">
                     <option value="" disabled>Выберите получателя</option>
                     <option v-for="item in recipients" :key="recipient(item)" :value="recipient(item)">{{ item.name }} · {{ item.group }}</option>
                   </select>
                 </label>
-                <label class="hw-field">Условие задания
-                  <textarea v-model="draft.body" data-homework-field="body" rows="7" maxlength="8000" placeholder="Что нужно сделать?" />
+                <label class="hw-field">{{ announcement ? "Текст объявления" : "Условие задания" }}
+                  <textarea v-model="draft.body" data-homework-field="body" rows="7" maxlength="8000" :placeholder="announcement ? 'Что сообщить группе?' : 'Что нужно сделать?'" />
                 </label>
-                <label class="hw-field">Формат сдачи
+                <label v-if="!announcement" class="hw-field">Формат сдачи
                   <input v-model="draft.format" data-homework-field="format" maxlength="240" placeholder="Например, один файл .sql с комментариями" />
                 </label>
-                <label class="hw-field hw-date">Срок сдачи <span>по Якутску</span>
+                <label v-if="announcement" class="hw-field">Дата или срок <span>необязательно</span>
+                  <input v-model="draft.announcementDate" maxlength="160" placeholder="Например, 9 декабря" />
+                </label>
+                <label v-else class="hw-field hw-date">Срок сдачи <span>по Якутску</span>
                   <input v-model="draft.dueAt" data-homework-field="dueAt" type="datetime-local" min="1900-01-01T00:00" max="9999-12-31T23:59" />
                 </label>
+                <div v-if="announcement && sources.length" class="hw-source-list">
+                  <h3>Источники</h3>
+                  <a v-for="source in sources" :key="source.id" :href="sourceUrl(source.id)" target="_blank" rel="noopener">{{ source.section || source.document }} <small v-if="source.section">{{ source.document }}</small></a>
+                </div>
               </section>
-              <section class="hw-panel hw-editor-side" aria-labelledby="hw-criteria">
+              <section v-if="!announcement" class="hw-panel hw-editor-side" aria-labelledby="hw-criteria">
                 <h2 id="hw-criteria">Критерии</h2>
                 <p v-if="!draft.criteria.length" class="hw-muted">Добавьте критерии и максимальный балл по каждому.</p>
                 <div v-for="(criterion, index) in draft.criteria" :key="index" class="hw-criterion">
@@ -474,9 +493,9 @@ async function refreshReviews() {
 
     <dialog v-if="draft?.version" ref="deleteDialog" class="hw-dialog" aria-labelledby="hw-delete"
       @cancel="pending && $event.preventDefault()">
-      <h2 id="hw-delete">Удалить задание?</h2>
-      <p>«{{ draft.title }}» исчезнет из списка. Связанные работы и отзывы будут удалены.</p>
-      <p v-if="draft.publicationId">Выданные студентам ссылки перестанут работать.</p>
+      <h2 id="hw-delete">{{ announcement ? "Удалить объявление?" : "Удалить задание?" }}</h2>
+      <p>«{{ draft.title }}» исчезнет из списка.<template v-if="!announcement"> Связанные работы и отзывы будут удалены.</template></p>
+      <p v-if="draft.publicationId && !announcement">Выданные студентам ссылки перестанут работать.</p>
       <footer class="hw-actions">
         <button type="button" class="hw-button" autofocus :disabled="Boolean(pending)" @click="deleteDialog.close()">Отмена</button>
         <button type="button" class="hw-button hw-danger" :disabled="Boolean(pending)" @click="removeAssignment">

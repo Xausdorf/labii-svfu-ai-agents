@@ -159,10 +159,10 @@ const groups = computed(() => {
       </div>
     </div>
 
-    <button v-if="showHomework" class="sidebar-row workspace-link homework-link" type="button" aria-label="Домашние задания"
-      :aria-current="isHomework ? 'page' : undefined" :title="collapsed ? 'Домашние задания' : undefined" @click="emit('open-homework')">
+    <button v-if="showHomework" class="sidebar-row workspace-link homework-link" type="button" aria-label="Задания и объявления"
+      :aria-current="isHomework ? 'page' : undefined" :title="collapsed ? 'Задания и объявления' : undefined" @click="emit('open-homework')">
       <span class="sidebar-icon"><Icon name="file" /></span>
-      <span class="rail-label">Домашние задания</span>
+      <span class="rail-label">Задания и объявления</span>
     </button>
 
     <button v-if="showMaterials" class="sidebar-row workspace-link" type="button" aria-label="Материалы курса"

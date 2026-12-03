@@ -20,22 +20,26 @@ from uuid import uuid4
 
 import psycopg
 
-from .account_http import check_origin, handle_account_request, https_origin, session_token
+from .account_http import check_origin, handle_account_request, https_origin, session_token, write_response
 from .accounts import AccountError, AccountStore, _chat_id
+from .announcement_agent import announcement_date, announcement_intent, announcement_reply
 from .calendar_agent import calendar_mutation
 from .chat_attachments import ChatAttachments
 from .catalog_db import PostgresCatalog
 from .contest_model import AccountModels, ContestHTTPError, ContestUnavailable
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import connect, database_url
-from .demo import DEMO_DAY
+from .calendar_dates import calendar_date
+from .demo import DEMO_DAY, lesson_slides
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
-from .homework_agent import PUBLISH, PUBLISH_AFTER_DRAFT, analyze, draft_reply, homework_intent, requested_due
+from .homework_agent import (PUBLISH, analyze, draft_reply, due_time_question, homework_intent,
+                             publication_command_text, requested_due, wants_draft_publication, wants_publication)
 from .homework_submissions import public_submit, public_view
-from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, is_presentation_request
+from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, LocalModelTimeout, is_presentation_request
 from .memory_extraction import extract_memories
+from .material_requests import submission_requirements
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .source_links import render_source_links
 from .presentation_agent import presentation_turn
@@ -165,7 +169,7 @@ def chat_history(value: object) -> list[dict[str, str]]:
 
 def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
         origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None, load_material_course=None,
-        select_model: Callable[[], LocalModel | None] | None = None) -> dict:
+        select_model: Callable[[], LocalModel | None] | None = None, load_assignment=None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("Введите вопрос длиной до 2000 символов.")
@@ -182,6 +186,9 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         group = mentioned_groups[0] if len(mentioned_groups) == 1 else None
     history = chat_history(payload.get("history", []))
     try:
+        requirements = submission_requirements(catalog, payload, question, history, day, origin, load_material_course)
+        if requirements is not None:
+            return requirements
         pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"),
                                     now=anchor, select_model=select_model)
         if pending is not None:
@@ -223,6 +230,21 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         if exports:
             result["presentation"] = exports[-1]
         return result
+    if slides and save_presentation:
+        context = None
+        if re.search(r"\b(?:этой|этому|этого)\s+(?:практик|план|заняти|задани)", words):
+            if load_assignment and payload.get("homeworkId"):
+                context = load_assignment(payload["homeworkId"])
+            if context is None:
+                return {"answer": "Укажите тему и группу занятия для презентации.", "sources": []}
+            group = group or context["group"]
+        if not re.search(r"\bjoin\b", words + " " + (context["title"] + " " + context["body"] if context else ""), re.I):
+            return {"answer": "В демоаккаунте можно подготовить слайды по практике SQL JOIN.", "sources": []}
+        try:
+            slide_day = calendar_date(words, day) or day
+        except CalendarDateQuestion as exc:
+            return {"answer": str(exc), "sources": []}
+        return lesson_slides(catalog, question, slide_day.isoformat(), group, origin, save_presentation, context)
     if not schedule and "завтра" in words:
         if day == date.max:
             raise ValueError("Следующая дата выходит за пределы расписания.")
@@ -279,6 +301,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
 
 
 class Handler(BaseHTTPRequestHandler):
+    ask_started: float | None = None
     models = AccountModels()
     clock_mode = "live"
     public_origin: str | None = None
@@ -345,50 +368,54 @@ class Handler(BaseHTTPRequestHandler):
     def homework_turn(self, catalog, payload, select_model):
         catalog.calendar_display_name(self.headers.get("X-Account-Id"))
         question = payload["question"]
-        clock = self.request_clock(payload["model"])
-        if PUBLISH.match(question):
-            return self.prepare_homework_publication(payload, server_time(clock).date())
-        day = selected_day(payload.get("day", server_time(clock).date().isoformat()))
+        now = server_time(self.request_clock(payload["model"]))
+        command = publication_command_text(question)
+        if PUBLISH.match(command):
+            if wants_publication(command):
+                return self.preview_homework(payload.get("homeworkId"), question, now)
+            return {"answer": "Откройте нужный черновик или напишите «Опубликуй это задание», чтобы проверить его перед публикацией.",
+                    "sources": []}
+        day = selected_day(payload.get("day", now.date().isoformat()))
+
+        def preview(identifier, version):
+            return self.preview_homework(identifier, question, now, version=version)
+
+        requested_preview = preview if wants_draft_publication(question) else None
         if not HOMEWORK_SLOTS.acquire(blocking=False):
             raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
         try:
-            result = draft_reply(catalog, payload, select_model(), day.isoformat(),
-                                 lambda data: self.homework_action("generated", data)["assignment"])
+            return draft_reply(catalog, payload, select_model(), day.isoformat(),
+                               lambda data: self.homework_action("generated", data)["assignment"], now=now, preview=requested_preview)
         finally:
             HOMEWORK_SLOTS.release()
-        if result.get("homeworkId") and PUBLISH_AFTER_DRAFT.search(question):
-            publication = self.prepare_homework_publication({**payload, "homeworkId": result["homeworkId"]}, day)
-            result["answer"] += "\n\n" + publication["answer"]
-            if "homeworkPreviewVersion" in publication:
-                result["homeworkPreviewVersion"] = publication["homeworkPreviewVersion"]
-        return result
 
-    def prepare_homework_publication(self, payload, today):
-        identifier = payload.get("homeworkId")
+    def preview_homework(self, identifier, question, now, *, version=None):
         reply = {"sources": []}
         if not identifier:
             return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
-        draft = self.homework_action("detail", {"id": identifier})["assignment"]
-        reply["homeworkId"] = draft["id"]
-        groups = named_groups(payload["question"])
-        if groups and groups != (draft["group"].upper(),):
-            return {**reply, "answer": f"Это задание предназначено для {draft['group']}. "
-                                       "Если нужна другая группа, выберите её при подготовке задания."}
-        if draft["publicationId"]:
-            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
         try:
-            deadline = requested_due(payload["question"], today)
-            if deadline and draft["dueAt"] != deadline:
-                draft = self.homework_action("save", {**draft, "dueAt": deadline})["assignment"]
-            preview = self.homework_action("preview", {"id": draft["id"], "version": draft["version"]})
+            due, date_only = requested_due(question, now.date())
+            words = question.casefold()
+            expected_kind = "announcement" if "объявлени" in words else "assignment" if re.search(r"задани|домашн|\bдз\b", words) else None
+            state = self.homework_action("preview_chat", {
+                "id": identifier, "groups": named_groups(question), "version": version,
+                "dueAt": due, "requestedDueDate": date_only, "expectedKind": expected_kind,
+                "announcementDate": announcement_date(question, now.date()),
+            })
         except AccountError as error:
-            if error.code not in {"homework_incomplete", "homework_due_required"}:
+            if error.code not in {"homework_incomplete", "homework_due_required", "homework_group_mismatch", "homework_kind_mismatch"}:
                 raise
-            return {**reply, "answer": str(error)}
-        if not preview.get("token"):
-            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
-        return {**reply, "answer": "Проверьте задание в предпросмотре и подтвердите публикацию.",
-                "homeworkPreviewVersion": preview["assignment"]["version"]}
+            return {**reply, "answer": str(error), "homeworkId": identifier}
+        draft = state["assignment"]
+        reply.update(homeworkId=draft["id"], homeworkKind=draft.get("kind", "assignment"))
+        if state.get("needsDueTime"):
+            return {**reply, "answer": due_time_question(draft["requestedDueDate"])}
+        if draft["publicationId"]:
+            return {**reply, "answer": f"«{draft['title']}» уже опубликовано для {draft['group']}. ID: {draft['publicationId']}.",
+                    "publicationId": draft["publicationId"]}
+        return {**reply, "answer": f"Проверьте «{draft['title']}» для {draft['group']} в предпросмотре. "
+                                   "Там можно подтвердить публикацию или вернуться к правкам.",
+                "homeworkPreviewVersion": draft["version"], "homeworkPreview": state}
 
     def analyze_homework(self, payload):
         if isinstance(self.models, AccountModels):
@@ -397,6 +424,8 @@ class Handler(BaseHTTPRequestHandler):
             if requested != "demo" and (mode not in ("local", "mixed") or requested != self.models.default_id):
                 raise AccountError("Для разбора файла выберите локальную модель или деморежим.", 422, "homework_model")
         draft = self.homework_action("detail", {"id": payload.get("id")})["assignment"]
+        if draft.get("kind") == "announcement":
+            raise AccountError("Объявления не принимают работы.", 422, "announcement_no_submissions")
         if type(payload.get("version")) is not int or draft["version"] != payload["version"]:
             raise AccountError("Задание изменилось. Откройте актуальную версию.", 409, "homework_conflict",
                                assignment=draft)
@@ -481,12 +510,15 @@ class Handler(BaseHTTPRequestHandler):
             IMPORT_SLOTS.release()
 
     def parse_request(self) -> bool:
+        self.ask_started = None
         if not super().parse_request():
             return False
         if self.command == "GET" and self.path == "/healthz":
             return True
         try:
             route = urlsplit(self.path).path
+            if self.command == "POST" and route == "/api/ask":
+                self.ask_started = monotonic()
             material_link = self.command == "GET" and route == "/api/materials"
             check_origin(self, self.public_origin, api=route.startswith("/api/") and not material_link)
         except AccountError as error:
@@ -496,6 +528,13 @@ class Handler(BaseHTTPRequestHandler):
             self.json_reply(400, {"error": "Проверьте адрес запроса."})
             return False
         return True
+
+    def log_request(self, code="-", size="-"):
+        if self.ask_started is None:
+            super().log_request(code, size)
+        else:
+            self.log_message('"POST /api/ask %s" %s %s duration_ms=%d',
+                             self.request_version, code, size, (monotonic() - self.ask_started) * 1000)
 
     def reply(self, status: int, content: bytes, content_type: str, *, attachment=None, student_page=False) -> None:
         self.send_response(status)
@@ -509,10 +548,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Robots-Tag", "noindex, nofollow")
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
-        self.end_headers()
-        self.wfile.write(content)
+        write_response(self, content)
 
     def json_reply(self, status: int, data: dict) -> None:
+        trace = data.get("trace")
+        if self.ask_started is not None and trace:
+            request_id = trace[0].get("request_id") or uuid4().hex
+            trace_id = trace[0].get("trace_id") or uuid4().hex
+            for event in trace:
+                event.setdefault("request_id", request_id)
+                event.setdefault("trace_id", trace_id)
+                self.log_message("request_id=%s trace_id=%s tool=%s status=%s",
+                                 event["request_id"], event["trace_id"], event["tool"], event["status"])
         self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")
 
@@ -711,6 +758,19 @@ class Handler(BaseHTTPRequestHandler):
             elif size > 16384:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
+            if not has_attachment and pasted is None and self.headers.get("X-Account-Id") and announcement_intent(payload.get("question")):
+                catalog.calendar_display_name(self.headers.get("X-Account-Id"))
+                if not HOMEWORK_SLOTS.acquire(blocking=False):
+                    raise AccountError("Сейчас готовятся другие материалы. Повторите запрос чуть позже.", 429)
+                try:
+                    result = announcement_reply(catalog, payload, select_model,
+                                                lambda data: self.homework_action("generated", data)["assignment"],
+                                                preview=lambda data: self.homework_action("preview", data),
+                                                today=server_time(self.request_clock(payload["model"])).date())
+                finally:
+                    HOMEWORK_SLOTS.release()
+                self.json_reply(200, result)
+                return
             if not has_attachment and pasted is None and self.headers.get("X-Account-Id") and homework_intent(
                 payload.get("question"), payload.get("homeworkId"),
             ):
@@ -718,6 +778,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
             result = ask(catalog, payload, model, clock_mode=self.request_clock(payload["model"]), origin=origin,
+                         load_assignment=lambda key: self.homework_action("detail", {"id": key})["assignment"],
                          select_model=None if has_attachment or pasted is not None else select_model,
                          load_memories=load_memories, load_material_course=getattr(catalog, "subject_material_course", None),
                          save_presentation=lambda content, ids: self.presentations.save(
@@ -746,6 +807,8 @@ class Handler(BaseHTTPRequestHandler):
                                       "code": "provider_unavailable"})
             else:
                 self.json_reply(502, {"error": "Конкурсный API не смог обработать запрос."})
+        except LocalModelTimeout as error:
+            self.json_reply(504, {"error": str(error), "code": "model_timeout"})
         except TimeoutError:
             self.json_reply(504, {"error": "Ответ ассистента занял слишком много времени. Повторите запрос."})
         except LocalConnectionError as error:

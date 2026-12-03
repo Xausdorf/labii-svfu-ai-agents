@@ -2,6 +2,11 @@ import { validChanges } from "./calendar-proposal.js";
 
 export const emptyAnswer = "Ассистент вернул пустой ответ. Повторите вопрос.";
 const homeworkKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+// Older clients saved these two gateway responses without the server's error code.
+const legacyProviderErrors = new Set([
+  "Выбранная модель недоступна. Попробуйте другую модель.",
+  "Сбой на стороне конкурсного API. Повторите запрос позже.",
+]);
 
 export function assistantMessage(text, sources, choices, question, day, presentation, calendar = {}) {
   return {
@@ -9,11 +14,18 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     question, day,
     sources: Array.isArray(sources) ? sources.filter(s => s && ["document", "section", "text"].every(k => typeof s[k] === "string")) : [],
     choices: Array.isArray(choices) ? choices.filter(c => typeof c === "string" && c.trim()) : [],
+    ...(Array.isArray(calendar.materialOptions) ? { materialOptions: calendar.materialOptions.filter(option =>
+      option && typeof option.id === "string" && typeof option.label === "string"
+      && (option.source === undefined || (typeof option.source === "string" && typeof option.question === "string"
+        && Array.isArray(option.formats) && option.formats.every(format => typeof format === "string")))) } : {}),
     ...(typeof presentation === "string" && /^\/api\/presentations\/[a-f0-9]{32}$/u.test(presentation)
       ? { presentation } : {}),
     ...(typeof calendar.presentationId === "string" ? { presentationId: calendar.presentationId } : {}),
     ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
       ? { homeworkId: calendar.homeworkId } : {}),
+    ...(calendar.homeworkKind === "announcement" ? { homeworkKind: "announcement" } : {}),
+    ...(Array.isArray(calendar.announcementOptions) ? { announcementOptions: calendar.announcementOptions.filter(option =>
+      option && ["courseId", "group", "label"].every(key => typeof option[key] === "string")) } : {}),
     ...(Number.isSafeInteger(calendar.homeworkPreviewVersion) && calendar.homeworkPreviewVersion > 0
       ? { homeworkPreviewVersion: calendar.homeworkPreviewVersion } : {}),
     ...(Array.isArray(calendar.homeworkOptions) ? { homeworkOptions: calendar.homeworkOptions.filter(option =>
@@ -32,9 +44,14 @@ export function restoreMessages(saved) {
     if (m?.role === "user" && typeof m.text === "string" && m.text.trim()) return [{ role: "user", text: m.text,
       ...(typeof m.attachmentName === "string" && m.attachmentName.length <= 255 && m.attachmentName ? { attachmentName: m.attachmentName } : {}) }];
     if (m?.role === "assistant") return [assistantMessage(m.text, m.sources, m.choices, m.question, m.day, m.presentation, m)];
-    if (m?.role === "service" && typeof m.text === "string") return [{
-      role: "service", text: m.text, request: m.request, ...(m.stopped === true ? { stopped: true } : {}),
-    }];
+    if (m?.role === "service" && typeof m.text === "string") {
+      let code = m.code;
+      if (code === undefined && !m.stopped && typeof m.request?.question === "string" && legacyProviderErrors.has(m.text)) {
+        code = "provider_unavailable";
+      }
+      return [{ role: "service", text: m.text, request: m.request, ...(m.stopped === true ? { stopped: true } : {}),
+        ...(code !== undefined ? { code } : {}) }];
+    }
     return [];
   });
   const last = saved.at(-1);
