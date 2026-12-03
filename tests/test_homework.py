@@ -555,7 +555,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             self.post("homework/analyze", {**payload, "version": 999, "synthetic": True}, 409)
             select.assert_not_called()
         result = {"items": [{"criterion": 1, "strengths": [{"finding": "Запрос прочитан.", "quote": "SELECT 1;"}],
-                             "improvement": "", "score": 5}]}
+                             "improvement": "", "score": 6}]}
         with (patch.object(self.server.RequestHandlerClass, "models", models),
               patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
               patch.object(ContestModel, "complete", autospec=True, return_value={"content": dumps(result)}) as provider):
@@ -566,7 +566,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                 self.assertEqual(loads(messages[-1]["content"])["submission"]["numbered_text"], "1\tSELECT 1;")
                 self.assertNotIn(payload["filename"], messages[-1]["content"])
                 self.assertEqual(saved["items"], [{"comment": "Выполнено\nЗапрос прочитан.\n«SELECT 1;»",
-                                                   "score": 5, "lines": [1]}])
+                                                   "score": 6, "lines": [1]}])
             self.assertEqual(provider.call_count, len(CHAT_MODELS))
 
     def test_jury_reviews_are_limited_to_the_jury_model(self):

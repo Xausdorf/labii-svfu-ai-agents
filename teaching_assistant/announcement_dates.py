@@ -3,12 +3,12 @@
 import re
 
 from .account_errors import AccountError
-from .calendar_dates import ISO, MONTH, NUMERIC, RELATIVE, WEEKDAY, CalendarDateQuestion, calendar_date
+from .calendar_dates import CLOCK_ZONE, ISO, MONTH, NUMERIC, RELATIVE, WEEKDAY, CalendarDateQuestion, calendar_date
 
 
 DATE = re.compile(
     rf"(?P<prefix>\bдо\s+)?(?P<day>{ISO.pattern}|{MONTH.pattern}|{NUMERIC.pattern}|{RELATIVE.pattern}|{WEEKDAY.pattern})"
-    r"(?P<clock>(?:\s+года)?(?:,?\s+(?:в\s+)?\d{1,2}:\d{2}(?:\s+(?:по\s+Якутску|по\s+Москве|МСК|UTC))?)?)", re.I,
+    rf"(?P<clock>(?:\s+года)?(?:,?\s+(?:в\s+)?\d{{1,2}}:\d{{2}}(?:\s*{CLOCK_ZONE}\b)?)?)", re.I,
 )
 CLOCK = re.compile(r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b")
 

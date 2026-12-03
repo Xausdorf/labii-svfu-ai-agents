@@ -1,4 +1,4 @@
-"""Run the full browser acceptance or a single PPTX scenario with a live model and isolated PostgreSQL."""
+"""Exercise the teaching UI with a live model and an isolated PostgreSQL classroom."""
 
 import argparse
 import json
@@ -8,9 +8,11 @@ import secrets
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -33,6 +35,7 @@ from evals.graders.web_review import check_inner_only_review
 
 PRACTICE = "db/practicum#practice-4"
 SQL_FILE = Path(__file__).parent / "fixtures/submissions/inner_only.sql"
+JURY_SCENARIOS = ("jury-schedule", "jury-courses", "jury-followup", "jury-feedback", "jury-publication")
 
 
 def write_json(path, value):
@@ -131,6 +134,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
 
     def ask(question):
         field = page.locator("#chat-question")
+        page.get_by_role("button", name="Остановить ответ", exact=True).wait_for(state="hidden")
         field.fill(question)
         with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ask") as reply:
             field.press("Enter")
@@ -155,6 +159,35 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     def passed(number, outcome):
         results.append((number, outcome))
         print(f"{number}. {outcome}", flush=True)
+
+    if scenario in JURY_SCENARIOS:
+        turns = []
+        chat_number = 0
+
+        def new_chat():
+            nonlocal chat_number
+            page.goto(base)
+            page.get_by_role("button", name="Новый чат", exact=True).click()
+            expect(page.locator(".chat-message.assistant")).to_have_count(0)
+            chat_number += 1
+
+        def ask_jury(question):
+            entry = {"chat": chat_number, "question": question}
+            turns.append(entry)
+            write_json(output / "dialogue.json", turns)
+            reply = ask(question)
+            entry.update(answer=reply["answer"], sources=[s["source_id"] for s in reply.get("sources", [])],
+                         tools=[{"tool": e["tool"], "status": e["status"]} for e in reply.get("trace", [])])
+            write_json(output / "dialogue.json", turns)
+            return reply
+
+        session = SimpleNamespace(ask=ask_jury, new_chat=new_chat, post_homework=post, page=page, context=context,
+                                  base=base, headers=headers, dsn=dsn, output=output, provider=provider,
+                                  artifact_origin=artifact_origin)
+        new_chat()
+        test = import_module("evals." + scenario.replace("-", "_"))
+        passed(scenario, test.run(session))
+        return
 
     def selected_calls(since):
         return [call for turn in completions[since:] if turn["provider"] == provider
@@ -391,8 +424,8 @@ def main():
     parser.add_argument("--artifact-origin", type=https_origin, default="https://assistant.dimkolya.ru",
                         help="Адрес HTTPS-стенда со ссылками на источники для жюри")
     parser.add_argument("--browser", help="Путь к Chrome или Chromium вместо экземпляра Playwright")
-    parser.add_argument("--scenario", choices=("all", "presentation"), default="all",
-                        help="presentation проверяет только сценарий 9 со скачиванием и проверкой PPTX.")
+    parser.add_argument("--scenario", choices=("all", "presentation", *JURY_SCENARIOS), default="all",
+                        help="all — протокол ТЗ, presentation — отдельный PPTX, jury-* — диалоги жюри.")
     parser.add_argument("--inference", choices=("local", "contest", "demo"), default="local",
                         help="local использует модель на ПК. contest и demo расходуют конкурсную квоту, demo входит под ролью жюри.")
     parser.add_argument("--jury", action="store_true", help="Войти под ролью жюри с выбранным провайдером.")
@@ -471,6 +504,17 @@ def main():
     write_json(output / "inference.json", {"status": "passed", "scenario": args.scenario,
                                            "passed_scenarios": [n for n, _ in results], "completions": completions})
     role = "деморолью жюри" if jury else "обычным аккаунтом"
+    if args.scenario in JURY_SCENARIOS:
+        files = [("Запросы и ответы", "dialogue.json"), ("Вызовы модели", "inference.json"),
+                 ("Отзыв о повторе запроса", "duplicate-review.json"), ("Отзыв о ключе", "wrong-key-review.json"),
+                 ("Скачанная презентация", "edited-practice.pptx")]
+        links = " · ".join(f"[{label}]({path})" for label, path in files if (output / path).is_file())
+        (output / "protocol.md").write_text("\n".join((
+            "# Проверка диалога жюри", "", f"{stamp} · Chromium {browser_version} · {completions[-1]['model']}",
+            "", f"Проверено с {role} в изолированной схеме PostgreSQL.", "", results[0][1], "",
+            links, "",
+        )), encoding="utf-8")
+        return
     if args.scenario == "presentation":
         (output / "protocol.md").write_text("\n".join((
             "# Проверка презентации · сценарий 9 ТЗ", "",

@@ -1,3 +1,4 @@
+import json
 import re
 from base64 import b64encode
 from http.client import HTTPConnection
@@ -83,6 +84,55 @@ class CourseMaterialsTests(WebWorkflowTestCase):
                 self.assertIn(expected, response.read().decode())
             finally:
                 connection.close()
+
+    def test_material_followup_uses_new_group_and_fresh_evidence_after_clarification(self):
+        teacher = self.profile()
+        subject = str(uuid4())
+        self.assertEqual(self.call("/api/subjects/create", {"id": subject, "name": "Открытый предмет"}, teacher)[0], 200)
+        self.upload(teacher, course="subject:" + subject, content="По теме JOIN сдайте отчёт в формате PDF.")
+        history = [{"role": "user", "content": "Что сдавать по JOIN для ПИ-22?"},
+                   {"role": "assistant", "content": "Для ПИ-22 сдайте CSV."}]
+        previous = {"question": history[0]["content"], "topic": "JOIN", "course_id": "analytics"}
+        model = ReadModel()
+        complete = model.complete
+
+        def clarify(messages, tools, **kwargs):
+            request = json.loads(messages[-1]["content"])
+            if "previous" in request:
+                # Even a stale inferred course cannot override the group explicitly corrected by the user.
+                return {"content": json.dumps({"status": "continue", "question": "Что сдавать по JOIN для ИС-21?",
+                                               "course_id": "analytics"}, ensure_ascii=False)}
+            return complete(messages, tools, **kwargs)
+
+        with patch.object(self.server.RequestHandlerClass.models, "select", return_value=model), \
+                patch.object(model, "complete", side_effect=clarify):
+            status, reply, _ = self.call("/api/ask", {"question": "Я перепутал группу: интересует ИС-21.",
+                                         "model": "demo", "history": history, "subjectId": subject,
+                                         "materialContext": previous}, teacher)
+            self.assertEqual(status, 200, reply)
+            self.assertEqual(reply["materialContext"]["course_id"], "db")
+            self.assertEqual([s["source_id"] for s in reply["sources"]], ["db/practicum#practice-4"])
+
+    def test_calendar_question_after_material_answer_uses_calendar(self):
+        teacher = self.profile()
+        model = ReadModel()
+        complete = model.complete
+
+        def distinguish(messages, tools, **kwargs):
+            if kwargs.get("json_mode") and "previous" in json.loads(messages[-1]["content"]):
+                return {"content": '{"status":"other"}'}
+            return complete(messages, tools, **kwargs)
+
+        with patch.object(self.server.RequestHandlerClass.models, "select", return_value=model), \
+                patch.object(model, "complete", side_effect=distinguish):
+            status, reply, _ = self.call("/api/ask", {
+                "model": "demo", "question": "Что у меня сегодня?", "day": "2026-12-02",
+                "history": [{"role": "assistant", "content": "Сдайте CSV."}],
+                "materialContext": {"topic": "JOIN", "question": "Что сдавать по JOIN?", "course_id": "analytics"},
+            }, teacher)
+            self.assertEqual(status, 200, reply)
+            self.assertIn("get_schedule", [e["tool"] for e in reply["trace"]])
+            self.assertNotIn("materialContext", reply)
 
     def test_requirement_lookup_only_sees_current_user_materials_even_without_lessons(self):
         teacher, colleague = self.profile(), self.profile()

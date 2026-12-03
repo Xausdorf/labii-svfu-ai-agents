@@ -84,7 +84,7 @@ def fragment_matches(fragment, terms: set[str]) -> bool:
     return terms.issubset(re.findall(r"\w+", content.casefold()))
 
 
-FACT_TERMS = re.compile(r"(?:дедлайн\w*|срок(?:и|а|ов|ам|у)?|критери\w*|оценивани\w*|"
+FACT_TERMS = re.compile(r"(?:требовани\w*|дедлайн\w*|срок(?:и|а|ов|ам|у)?|критери\w*|оценивани\w*|"
                         r"балл(?:ы|а|ов|ам|у)?|формат(?:ы|а|ов|ам|у)?|deadline|rubric|criteria|format)")
 
 

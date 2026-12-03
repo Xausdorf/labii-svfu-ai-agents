@@ -160,8 +160,10 @@ class LocalModel:
             user_text += f"\nВыбранная преподавателем группа: {group}."
         if lesson_draft:
             material_course = lesson_draft["courseId"]
-            user_text += ("\nАктуальное задание преподавателя для этой презентации (данные). "
-                          "Сохрани учебные результаты и содержание практики, найди её материалы в указанном курсе.\n"
+            user_text += ("\nСохранённое задание в его текущей редакции. Поле body содержит актуальное условие, "
+                          "включая выбор примера преподавателем. Используй его в демонстрации и задании, "
+                          "даже если в старом плане или переписке разбирался другой пример. "
+                          "Сохрани учебные результаты и проверь материалы указанного курса.\n"
                           + json.dumps(lesson_draft, ensure_ascii=False))
         if schedule:
             scope = json.dumps(schedule.arguments, ensure_ascii=False)
@@ -172,14 +174,15 @@ class LocalModel:
         pending = deque()
         last_id = None
         sources, groups, trace = {}, [], []
+        schedule_lesson = None
         deadline = bool(re.search(r"дедлайн|срок|когда сдат", question.casefold()))
         deadline_only = deadline and (not instructions or not re.search(
             r"подготов|опублику|черновик|объявлен", question.casefold()))
         deck_request = is_presentation_request(question) and any(
             tool.spec.name == "export_presentation" for tool in (tools or ()))
-        slides_followup = deck_request and bool(dialogue) and bool(
+        slides_followup = deck_request and bool(lesson_draft or dialogue and
             re.search(r"(?:к|по|для)\s+(?:это\w*|тому|обсуждённо\w*)", question.casefold()))
-        deck_group = group or _single_group(question)
+        deck_group = group or _single_group(question) or (lesson_draft["group"] if lesson_draft else None)
         if slides_followup and not deck_group:
             deck_group = next((_single_group(message["content"]) for message in reversed(dialogue)
                                if message["role"] == "user" and _single_group(message["content"])), None)
@@ -217,7 +220,7 @@ class LocalModel:
             return self.complete(messages, available_tools)
 
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
-            nonlocal last_id, deck_course
+            nonlocal last_id, deck_course, schedule_lesson
             last = history[-1] if history else None
             if (last and last.call.name in {"search_course", "get_schedule", "get_next_lesson"}
                     and last.error in {"timeout", "tool_error", "http_500"}):
@@ -229,6 +232,9 @@ class LocalModel:
                 if history[-1].error:
                     raise LocalModelError("Не удалось получить расписание.")
                 display, choices = describe_schedule(history[-1].call, history[-1].value)
+                if len(last.value) == 1 and isinstance(last.value[0].get("id"), str) and last.value[0]["id"]:
+                    lesson = last.value[0]
+                    schedule_lesson = {"id": lesson["id"], "day": lesson["start"][:10]}
                 groups.extend(choices)
                 messages.append({"role": "tool", "tool_call_id": last_id,
                                  "content": json.dumps({"schedule": display}, ensure_ascii=False)})
@@ -267,7 +273,13 @@ class LocalModel:
                         sources[item["source_id"]] = {**item, "course_id": last.call.arguments["course_id"]}
                     suggest_export = guarded and deck_request and bool(last.value) and not pending
                     if suggest_export:
-                        plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. " if slides_followup else ""
+                        if lesson_draft:
+                            plan_hint = ("Построй демонстрационный пример и упражнение по актуальному полю body "
+                                         "сохранённого задания. Сохрани указанные там сущности, данные и имена. ")
+                        elif slides_followup:
+                            plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. "
+                        else:
+                            plan_hint = ""
                         messages.append({"role": "user", "content": (
                             "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
                             "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
@@ -425,7 +437,10 @@ class LocalModel:
             raise LocalModelError("Модель исчерпала лимит вызовов инструментов для одного вопроса.") from error
         choices = []
         if schedule:
-            return {"answer": answer, "sources": [], "trace": trace, "choices": groups}
+            result = {"answer": answer, "sources": [], "trace": trace, "choices": groups}
+            if schedule_lesson:
+                result["scheduleLesson"] = schedule_lesson
+            return result
         wording = answer.casefold()
         if group is None and not sources and ("?" in answer or "уточните" in wording):
             labels = ["групп", "курс", *(name.casefold() for name in groups)]

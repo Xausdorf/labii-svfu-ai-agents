@@ -233,6 +233,18 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("presentation", result)
         self.assertEqual([source["course_id"] for source in result["sources"]], ["db"])
 
+    def test_slide_followup_only_uses_a_draft_from_the_current_lesson(self):
+        stored = {"courseId": "db", "group": "ИС-21", "lessonId": "old-lesson", "body": "Правка преподавателя"}
+        model = Mock()
+        model.ask.return_value = {"answer": "Уточните тему.", "sources": []}
+        for shown, expected in (("current-lesson", None), ("old-lesson", stored["body"])):
+            with self.subTest(shown=shown):
+                ask(CATALOG, {"question": "Сделай слайды к ней", "homeworkId": "draft",
+                              "scheduleLesson": {"id": shown, "day": "2026-12-02"}},
+                    model, load_assignment=Mock(return_value=stored), save_presentation=Mock())
+                context = model.ask.call_args.kwargs
+                self.assertEqual(context.get("lesson_draft", {}).get("body"), expected)
+
     def test_download_and_material_route_check_session_and_catalog(self):
         class DemoHandler(Handler):
             presentations = PresentationDownloads()
