@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from evals.adapters import StepResult
 from evals.adapters.baseline_adapter import BaselineAdapter
 from evals.adapters.harness_adapter import HarnessAdapter
 from evals.datasets import load
@@ -11,6 +12,16 @@ from teaching_assistant.local_model import LocalModel
 
 
 class SourceCitationReplayTests(unittest.TestCase):
+    def test_grader_rejects_targets_that_only_appear_in_literals(self):
+        source_id = "db/practicum#practice-4"
+        for href in ("/api/materials?source=db%2Fpracticum%23practice-4",
+                     "https://materials.example.invalid/db/practicum#practice-4"):
+            link = f"[Ссылка]({href})"
+            for answer in (f"```text\n{link}\n```", f"Синтаксис: `{link}`.", f"\\[{link}\\]", f"[Ссылка](<{href}>)"):
+                with self.subTest(answer=answer):
+                    result = StepResult(answer, [source_id])
+                    self.assertFalse(grade_sources([source_id], result)[0].passed)
+
     def test_guarded_adapter_cites_named_conflicting_materials_but_leaves_archive_uncited(self):
         case = next(case for case in load() if case.id == "grounding_pdf_sql_conflict")
         turn = case.turns[0]

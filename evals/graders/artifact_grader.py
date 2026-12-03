@@ -8,6 +8,7 @@ from pptx import Presentation
 
 from teaching_assistant.draft_tools import MATERIALS_URL
 from teaching_assistant.presentation import material_url
+from teaching_assistant.source_links import reply_link_targets
 
 from evals.fixtures import read_submission
 
@@ -16,8 +17,7 @@ from . import Check
 
 def grade_sources(expected, result, *, forbidden=()):
     answer = result.answer.casefold()
-    targets = set(re.findall(r"\]\(<?((?:https://materials\.example\.invalid/|/api/materials\?)[^>\s)]+)>?\)",
-                             answer))
+    targets = {href.casefold() for href in reply_link_targets(result.answer)}
     return [
         Check("linked_source", source_id in result.source_ids and (
             MATERIALS_URL + source_id.casefold() in targets or material_url("", source_id).casefold() in targets))

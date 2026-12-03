@@ -67,6 +67,13 @@ class SourceLinksTests(unittest.TestCase):
         self.assertEqual(result["answer"], answer)
         self.assertEqual([item["source_id"] for item in result["sources"]], ["db/practicum#practice-4"])
 
+    def test_nested_unfinished_fence_stops_at_end_of_container(self):
+        link = "[Выдуманная ссылка](/api/materials?source=db%2Ffake)"
+        for literal in (f"> ```\n> {link}", f"- ```\n  {link}", f"- Пункт\n  ```\n  {link}"):
+            with self.subTest(literal=literal):
+                self.assertEqual(chat(f"{literal}\n\n{link}", search=False)["answer"],
+                                 f"{literal}\n\nВыдуманная ссылка")
+
     def test_stripping_a_nested_link_does_not_expose_another_internal_link(self):
         answer = "[[Первый](/api/materials?source=db%2Ffake)](/api/materials?source=db%2Falso-fake)"
         self.assertEqual(chat(answer, search=False)["answer"], "Первый")
@@ -75,9 +82,23 @@ class SourceLinksTests(unittest.TestCase):
         answer = "SELECT 'текст'\n---\n[Выдуманная ссылка](/api/materials?source=db%2Ffake)"
         self.assertEqual(chat(answer, search=False)["answer"], "SELECT 'текст'\n---\nВыдуманная ссылка")
 
+    def test_unmatched_inline_ticks_do_not_hide_links_across_paragraphs(self):
+        answer = "Пример `кода\n\n[Выдуманная ссылка](/api/materials?source=db%2Ffake)\n\nДругая ` кавычка"
+        self.assertEqual(chat(answer, search=False)["answer"], "Пример `кода\n\nВыдуманная ссылка\n\nДругая ` кавычка")
+
+    def test_sql_block_stops_at_a_markdown_table(self):
+        answer = "SELECT first\nПоле | [Выдуманная ссылка](/api/materials?source=db%2Ffake)\n--- | ---"
+        self.assertEqual(chat(answer, search=False)["answer"], "SELECT first\nПоле | Выдуманная ссылка\n--- | ---")
+
+    def test_sql_bitwise_pipe_does_not_end_the_code_block(self):
+        answer = "SELECT first\n| second [пример](/api/materials?source=db%2Ffake)"
+        self.assertEqual(chat(answer, search=False)["answer"], answer)
+
     def test_normalizes_browser_origin_and_dot_segments_before_approving_links(self):
-        answer = "[Выдуманная ссылка](https:////teacher.example/course/%2e%2e/api/materials?source=db%2Ffake)"
-        self.assertEqual(chat(answer, search=False)["answer"], "Выдуманная ссылка")
+        for url in ("https:////teacher.example/course/%2e%2e/api/materials?source=db%2Ffake",
+                    "https://%74eacher.example/api/materials?source=db%2Ffake"):
+            with self.subTest(url=url):
+                self.assertEqual(chat(f"[Выдуманная ссылка]({url})", search=False)["answer"], "Выдуманная ссылка")
 
     def test_web_rejects_internal_links_without_current_turn_search_evidence(self):
         answer = f"[Ссылка на учебный раздел]({PRACTICUM_LINK})"
