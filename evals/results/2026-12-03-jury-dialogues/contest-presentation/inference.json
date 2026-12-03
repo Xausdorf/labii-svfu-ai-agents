@@ -1,0 +1,33 @@
+{
+  "status": "passed",
+  "scenario": "presentation",
+  "passed_scenarios": [
+    9
+  ],
+  "completions": [
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 974,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1161,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2995,
+      "tools": [
+        "export_presentation"
+      ]
+    }
+  ]
+}

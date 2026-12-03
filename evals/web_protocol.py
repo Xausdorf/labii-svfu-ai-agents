@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 from pptx import Presentation
 
+from teaching_assistant import harness
 from teaching_assistant.account_http import https_origin
 from teaching_assistant.contest_model import AccountModels, ContestModel, DEFAULT_CHAT_MODEL, TOKEN_ENV
 from teaching_assistant.local_model import DEFAULT_URL, LocalModel
@@ -215,7 +216,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     def check_presentation():
         before_deck = len(completions)
         deck = ask("Подготовь слайды по JOIN для ИС-21")
-        assert deck.get("presentation"), deck["answer"]
+        assert deck.get("presentation"), (deck["answer"], [(step["tool"], step["status"]) for step in deck.get("trace", [])])
         assert "export_presentation" in selected_calls(before_deck)
         link = last.get_by_role("link", name="Скачать презентацию PPTX")
         with page.expect_download() as downloading:
@@ -478,6 +479,17 @@ def main():
         if provider == "local":
             stack.enter_context(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError("contest access")))
         completions = []
+        rejected_exports = []
+        invoke = harness._invoke
+
+        def observe_tool(tool, call):
+            observation = invoke(tool, call)
+            if call.name == "export_presentation" and observation.error:
+                details = observation.value or {}
+                rejected_exports.append({"status": observation.error, "hint": details.get("hint")})
+            return observation
+
+        stack.enter_context(patch.object(harness, "_invoke", observe_tool))
         if not jury:
             provision_teacher(dsn, password)
         class LiveHandler(DemoHandler):
@@ -519,6 +531,8 @@ def main():
         except Exception:
             write_json(output / "inference.json", {"status": "incomplete", "scenario": args.scenario,
                                                    "passed_scenarios": [n for n, _ in results],
+                                                   "rejected_exports": rejected_exports,
+                                                   "tool_events": server.tool_events,
                                                    "completions": completions})
             raise
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

@@ -1,8 +1,11 @@
 """Check time cutoffs and follow-up questions on the synthetic Yakutsk timetable."""
+import re
 from datetime import datetime
 
+from teaching_assistant.calendar_dates import MONTHS
 from teaching_assistant.courses import YAKUTSK
 from teaching_assistant.db import connect
+from teaching_assistant.demo import DEMO_DAY
 
 
 def check_next(session, question, start, group, room):
@@ -12,7 +15,15 @@ def check_next(session, question, start, group, room):
         lesson = db.execute("SELECT starts_at FROM catalog_lessons WHERE 'catalog:' || id=%s",
                             (reply["scheduleLesson"]["id"],)).fetchone()
     assert lesson, reply
-    assert lesson["starts_at"].astimezone(YAKUTSK).replace(tzinfo=None) == datetime.strptime(start, "%d.%m.%Y %H:%M")
+    expected_start = datetime.strptime(start, "%d.%m.%Y %H:%M")
+    assert lesson["starts_at"].astimezone(YAKUTSK).replace(tzinfo=None) == expected_start
+    numeric = rf"\b0?{expected_start.day}\.{expected_start.month:02}(?:\.{expected_start.year})?\b(?!\.\d)"
+    written = rf"\b0?{expected_start.day}(?:-го)?\s+{MONTHS[expected_start.month - 1]}(?:\s+{expected_start.year})?\b(?!\s+\d{{4}})"
+    days_from_today = (expected_start.date() - datetime.fromisoformat(DEMO_DAY).date()).days
+    labels = [numeric, written, rf"\b{expected_start:%Y-%m-%d}\b"]
+    if relative := {0: "сегодня", 1: "завтра", 2: "послезавтра"}.get(days_from_today):
+        labels.append(rf"\b{relative}\b")
+    assert re.search("|".join(labels), reply["answer"], re.I), reply["answer"]
     for expected in (start.split()[1], group, room):
         assert expected in reply["answer"], (question, expected, reply["answer"])
 

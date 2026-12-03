@@ -1,0 +1,67 @@
+{
+  "status": "passed",
+  "scenario": "jury-courses",
+  "passed_scenarios": [
+    "jury-courses"
+  ],
+  "completions": [
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 699,
+      "tools": [
+        "get_next_lesson"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 724,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 180,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 296,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 221,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 429,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 216,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 403,
+      "tools": []
+    }
+  ]
+}

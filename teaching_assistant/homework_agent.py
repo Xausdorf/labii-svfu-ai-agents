@@ -172,15 +172,16 @@ def _due_at(match, anchor):
     if match is None:
         return None, None
     try:
-        day = calendar_date(match["date"], anchor, allow_day_of_month=True)
-        if day is None:
-            raise ValueError
-        if match["hour"] is None:
-            return None, day.isoformat()
         try:
             zone = clock_zone(match["offset"])
         except ValueError:
             raise AccountError("Уточните часовой пояс срока сдачи, например «по Москве», «по Якутску» или «UTC+1».", 422) from None
+        reference_day = anchor.astimezone(zone).date() if isinstance(anchor, datetime) else anchor
+        day = calendar_date(match["date"], reference_day, allow_day_of_month=True)
+        if day is None:
+            raise ValueError
+        if match["hour"] is None:
+            return None, day.isoformat()
         local_time = time(int(match["hour"]), int(match["minute"]), tzinfo=zone)
         value = datetime.combine(day, local_time)
         return value.astimezone(YAKUTSK).isoformat(), None
@@ -247,7 +248,7 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
     anchor = date.fromisoformat(day)
     now = (now or datetime.now(YAKUTSK)).astimezone(YAKUTSK)
     due_clause = _deadline_clause(question)
-    deadline, date_only = _due_at(due_clause, now.date())
+    deadline, date_only = _due_at(due_clause, now)
     lesson_question = question
     if due_clause:
         lesson_question = question[:due_clause.start()] + " " + question[due_clause.end():]

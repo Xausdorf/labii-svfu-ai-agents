@@ -153,6 +153,13 @@ class CourseMaterialsTests(WebWorkflowTestCase):
                 self.assertEqual(reply["materialContext"]["course_id"], "db")
                 self.assertEqual([s["source_id"] for s in reply["sources"]], ["db/practicum#practice-4"])
 
+        decision["course_id"] = None
+        status, reply, _ = self.call("/api/ask", {"question": "А если рассматривать ИС-21 и ПИ-22?",
+                                     "model": "demo", "history": history, "subjectId": subject,
+                                     "materialContext": previous}, teacher)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual({o["id"] for o in reply.get("materialOptions", [])}, {"db", "analytics"})
+
     def test_calendar_question_after_material_answer_uses_calendar(self):
         teacher = self.profile()
         self.followup_model({"status": "other"})
@@ -203,6 +210,9 @@ class CourseMaterialsTests(WebWorkflowTestCase):
             return reply
 
         self.assertEqual([s["source_id"] for s in follow("А срок в этой методичке указан?")["sources"]], [source])
+        self.assertEqual([s["source_id"] for s in follow("Какой срок сдачи по JOIN?")["sources"]], [source])
+        self.assertEqual([s["source_id"] for s in follow("Какой срок по JOIN для ПИ-22?")["sources"]], ["analytics/guide#topic-4"])
+        self.assertFalse(follow("Какой срок по энтропии?")["sources"])
         self.assertFalse(follow("А срок в этой методичке указан?", source_id="missing-section")["sources"])
         self.assertEqual([s["source_id"] for s in follow("А что у ПИ-22?")["sources"]], ["analytics/guide#topic-4"])
         decision.update(keep_source=False)

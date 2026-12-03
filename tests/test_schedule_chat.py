@@ -127,6 +127,19 @@ class ScheduleChatTests(unittest.TestCase):
                 self.assertIn("часовой пояс", reply["answer"])
                 self.assertEqual(reply["trace"], [])
 
+    def test_spoken_hours_before_and_after_the_date(self):
+        first = date(2026, 12, 1)
+        for expression, expected in (("после 10 завтра", "10:00"), ("завтра после 10", "10:00"),
+                                     ("после 10 утра завтра", "10:00"), ("после 2 часов дня в среду", "14:00"),
+                                     ("после 7:15 вечера завтра", "19:15"), ("после 12 ночи завтра", "00:00")):
+            with self.subTest(expression=expression):
+                call = schedule_call("Какая ближайшая пара " + expression + "?", first, None, self.catalog)
+                self.assertEqual(call.arguments["after"], "2026-12-02T" + expected + ":00.000001+09:00")
+        for choice in ("после 10 или 11 часов", "после 10:45 либо в 11"):
+            result = self.ask({"question": "Какая ближайшая пара завтра " + choice + "?"})
+            self.assertTrue(result.get("calendarClarification"), result)
+            self.assertEqual(result["trace"], [])
+
     def test_bare_time_resolves_a_clarification_without_reusing_the_two_old_cutoffs(self):
         question = "Какая ближайшая пара после 09:00 или после 16:00?"
         clarify = self.ask({"question": question})

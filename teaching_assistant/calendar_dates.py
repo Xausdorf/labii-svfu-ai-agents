@@ -10,8 +10,8 @@ class CalendarDateQuestion(ValueError):
     """The user should choose a date before a calendar lookup or change."""
 
 
-CLOCK_ZONE = (r"(?:(?:utc|gmt)\s*[+-]\d{1,2}(?::\d{2})?"
-              r"|(?:по\s+)?(?:московскому\s+времени|якутскому\s+времени|москве|якутску|мск|utc|gmt)"
+CLOCK_ZONE = (r"(?:(?:по\s+)?(?:(?:utc|gmt)(?:\s*[+-]\d+(?::\d+)?)?"
+              r"|московскому\s+времени|якутскому\s+времени|москве|якутску|мск)"
               r"|z|[+-]\d{2}:\d{2})")
 
 

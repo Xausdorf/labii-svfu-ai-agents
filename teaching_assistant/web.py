@@ -240,7 +240,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
                                                                    "plan", "learningOutcomes", "sourceIds") if key in draft}
     tool = presentation_tool(lambda: found.values(), origin,
                              lambda content, ids: exports.append(save_presentation(content, ids)),
-                             assignment_body=context.get("lesson_draft", {}).get("body"))
+                             assignment_body=context.get("lesson_draft", {}).get("body"), question=question)
     tools = (*course_tools(catalog, on_search=capture_sources), tool)
     result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
                        tools=tools, instructions=PRESENTATION_INSTRUCTIONS, memories=memories, **context)
@@ -352,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
         if not identifier:
             return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
         try:
-            due, date_only = requested_due(question, now.date())
+            due, date_only = requested_due(question, now)
             words = question.casefold()
             expected_kind = "announcement" if "объявлени" in words else "assignment" if re.search(r"задани|домашн|\bдз\b", words) else None
             state = self.homework_action("preview_chat", {

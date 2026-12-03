@@ -19,7 +19,9 @@ NEAREST = re.compile(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)
                      r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b")
 CUTOFF = re.compile(
     r"\b(?P<bound>после|позже|начиная\s+с|не\s+(?:раньше|ранее)|с)\s+(?P<hour>\d+)"
-    rf"(?::(?P<minute>\d+)|\s+час(?:а|ов)?\b|(?=\s+{CLOCK_ZONE}\b|,?\s+(?:для|по|у|групп[ыае])\b|\s*[?!.,]?\s*$))"
+    rf"(?::(?P<minute>\d+)|\s+час(?:а|ов)?\b|(?=\s+{CLOCK_ZONE}\b|\s+{RELATIVE.pattern}"
+    rf"|\s+(?:в\s+)?{WEEKDAY.pattern}|,?\s+(?:для|по|у|групп[ыае]|или|либо|утра|дня|вечера|ночи)\b|\s*[?!.,]?\s*$))"
+    r"(?:\s+(?P<daypart>утра|дня|вечера|ночи)\b)?"
     rf"(?:\s*(?P<zone>{CLOCK_ZONE}))?\b"
 )
 FOLLOWUP_WORDS = re.compile(r"[\s?!.]*(?:(?:а|если|тогда)\b[\s?!.]*)*")
@@ -54,7 +56,7 @@ def requested_cutoff(words, courses):
         return None
     clock = clocks[0]
     remaining = words[clock.end():]
-    if len(clocks) > 1 or re.match(r"[\s,]*(?:или|либо)\s+(?:в\s+)?\d+:\d+", remaining):
+    if len(clocks) > 1 or re.match(r"[\s,]*(?:или|либо)\s+(?:в\s+)?\d+\b", remaining):
         raise CalendarDateQuestion("Уточните одно время, после которого искать занятие.")
     zone = clock["zone"] or ""
     qualifier = re.match(r"\s+по\s+(.+?)(?=\s+по\s+|[.!?,;]|$)", remaining)
@@ -64,7 +66,15 @@ def requested_cutoff(words, courses):
         minute = clock["minute"] or "00"
         if len(minute) != 2:
             raise ValueError
-        local_time = time(int(clock["hour"]), int(minute), tzinfo=clock_zone(zone))
+        hour = int(clock["hour"])
+        part = clock["daypart"]
+        if part in ("дня", "вечера") and 1 <= hour < 12:
+            hour += 12
+        elif part == "ночи" and hour == 12:
+            hour = 0
+        elif (part in ("утра", "ночи") and hour >= 12) or (part == "вечера" and hour == 12):
+            raise ValueError
+        local_time = time(hour, int(minute), tzinfo=clock_zone(zone))
     except ValueError:
         raise CalendarDateQuestion("Уточните время занятия в формате ЧЧ:ММ, от 00:00 до 23:59.") from None
     # get_next_lesson includes a class starting exactly at 'after'.

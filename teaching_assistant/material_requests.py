@@ -67,9 +67,9 @@ def _submission_query(question):
     original = _unquote_question(question).replace("‑", "-").replace("–", "-")
     groups = tuple(dict.fromkeys(code.upper() for code in GROUP_CODE.findall(original)))
     if len(groups) > 1:
-        return original, None, None
+        return original, None, groups
     cleaned = GROUP_QUALIFIER.sub("", original) if groups else original
-    return original, SUBMISSION.fullmatch(" ".join(cleaned.split())), groups[0] if groups else None
+    return original, SUBMISSION.fullmatch(" ".join(cleaned.split())), groups
 
 
 def _source_choice(result, course, original, sources, reason):
@@ -192,7 +192,7 @@ def _material_followup(model, context, question, courses):
 def submission_requirements(catalog, payload, question, history, day, origin, load_material_course=None, *, select_model=None):
     previous = (len(history) >= 2 and history[-1]["role"] == "assistant"
                 and history[-1]["content"].startswith(CHOOSE_COURSE) and history[-2]["role"] == "user")
-    original, match, group = _submission_query(question)
+    original, match, groups = _submission_query(question)
     reply = model = fact = None
     selected = payload.get("materialCourse")
     chosen = payload.get("materialSource")
@@ -202,12 +202,19 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
                    and all(context.get(k) is None or isinstance(context[k], str) and len(context[k]) <= 2000
                            for k in ("course_id", "source_id")))
     if not match and previous and not has_context:
-        original, match, group = _submission_query(history[-2]["content"])
+        original, match, groups = _submission_query(history[-2]["content"])
         choice, separator, repeated = question.partition(". ")
         reply = choice if separator and _unquote_question(repeated).casefold() == original.casefold() else question
+    if not groups and payload.get("group"):
+        groups = (payload["group"],)
+    group_names = {g.casefold() for g in groups}
     if match:
         fact = next((name for name in MISSING_FACT if match[name]), None)
         topic = match["topic"].strip(" .«»\"")
+        if (has_context and fact and not selected and not groups
+                and name_words(topic) == name_words(context["topic"])):
+            selected = context.get("course_id")
+            chosen = chosen or context.get("source_id")
     elif has_context:
         model = select_model() if select_model else None
         if model is None:
@@ -219,8 +226,8 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
             return None
         original, selected, keep_source = followup
         topic = context["topic"]
-        if group:
-            group_courses = {row["id"] for row in courses if row["group"].casefold() == group.casefold()}
+        if len(groups) == 1:
+            group_courses = {row["id"] for row in courses if row["group"].casefold() in group_names}
             if len(group_courses) == 1:
                 selected = next(iter(group_courses))
             else:
@@ -234,15 +241,14 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
             chosen = chosen or context.get("source_id")
     else:
         return None
-    group = group or payload.get("group")
     if calendar_date(original, day):
         return None
     if not re.search(r"\w", topic):
         return None
     result = {"sources": [], "choices": [], "trace": []}
-    if not selected and not group and load_material_course and payload.get("subjectId"):
+    if not selected and not groups and load_material_course and payload.get("subjectId"):
         selected = load_material_course(payload["subjectId"])
-    if selected and group and not any(row["id"] == selected and row["group"].casefold() == group.casefold()
+    if selected and groups and not any(row["id"] == selected and row["group"].casefold() in group_names
                                       for row in catalog.list_courses()):
         return {**result, "answer": "Материалы выбранного курса недоступны."}
     model = model or (select_model() if select_model else None)
@@ -282,8 +288,8 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
             return "Источник материалов курса сейчас недоступен. Повторите запрос позже."
         if last.call.name == find.spec.name:
             options = _options(catalog, last.value)
-            if group:
-                options = [opt for opt in options if any(g.casefold() == group.casefold() for g in opt["groups"])]
+            if groups:
+                options = [opt for opt in options if any(g.casefold() in group_names for g in opt["groups"])]
             if reply:
                 options = [opt for opt in options if _matches_reply(reply, opt)]
             if not options:
