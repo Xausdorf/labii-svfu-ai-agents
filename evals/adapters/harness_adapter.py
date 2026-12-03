@@ -14,6 +14,7 @@ from teaching_assistant.source_links import render_source_links
 from evals.fixtures import FixtureCatalog, read_submission
 
 from . import AgentAdapter, Observation, StepResult
+from .homework_adapter import ask_homework
 
 
 WORKFLOW_PROMPT = """
@@ -79,6 +80,8 @@ class HarnessAdapter(AgentAdapter):
             }, self.model, clock_mode="demo")
             for event in result["trace"]:
                 self.trace({**event, "actor": "model"})
+        elif self.entrypoint == "homework":
+            result = ask_homework(self.catalog, text, self.model, self.tools, self.trace)
         else:
             result = self._ask_harness(text)
         self.dialogue.extend([{"role": "user", "content": text},

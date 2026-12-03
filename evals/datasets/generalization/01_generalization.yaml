@@ -71,6 +71,7 @@
 - id: generalization_plan_specific_lesson
   title: Выбор по дате среди двух занятий по JOIN разной длительности
   snapshot: *snapshot
+  entrypoint: homework
   turns:
     - type: user_message
       text: Составь план занятия по практике JOIN у ИС-21 на 6 декабря и сохрани черновик задания.
