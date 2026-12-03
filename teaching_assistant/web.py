@@ -27,12 +27,13 @@ from .chat_attachments import ChatAttachments
 from .catalog_db import PostgresCatalog
 from .contest_model import AccountModels, ContestHTTPError, ContestUnavailable
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
-from .db import database_url
+from .db import connect, database_url
 from .demo import DEMO_DAY
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
 from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requested_due, wants_draft
+from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
@@ -48,6 +49,10 @@ STATIC = Path(__file__).with_name("static") / "dist"
 IMPORT_SLOTS = BoundedSemaphore(2)
 EXPORT_SLOTS = BoundedSemaphore(2)
 HOMEWORK_SLOTS = BoundedSemaphore(2)
+SUBMISSION_SLOTS = BoundedSemaphore(12)
+SUBMISSION_ROUTES = {"/api/submit/view": public_view, "/api/submit/work": public_submit}
+SUBMISSION_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+                     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -458,12 +463,16 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def reply(self, status: int, content: bytes, content_type: str, *, attachment=None) -> None:
+    def reply(self, status: int, content: bytes, content_type: str, *, attachment=None, student_page=False) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
         private = attachment or content_type.startswith(("application/json", "text/html"))
         self.send_header("Cache-Control", "no-store" if private else "no-cache")
+        if student_page:
+            self.send_header("Content-Security-Policy", SUBMISSION_POLICY)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.end_headers()
@@ -555,19 +564,20 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, psycopg.Error):
                 self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
             return
-        if (url.path in ("/", "/hero.webp", "/licenses/google-sans.txt", "/licenses/google-sans-flex.txt")
+        if (url.path in ("/", "/submit/", "/hero.webp", "/licenses/google-sans.txt", "/licenses/google-sans-flex.txt")
                 or re.fullmatch(r"/assets/[\w.-]+\.(?:js|css|woff2?|ttf|png|webp|svg)", url.path)):
-            filename = "index.html" if url.path == "/" else url.path[1:]
+            pages = {"/": "index.html", "/submit/": "submit/index.html"}
+            filename = pages.get(url.path, url.path[1:])
             try:
                 content = (STATIC / filename).read_bytes()
             except FileNotFoundError:
-                if url.path == "/":
+                if url.path in pages:
                     self.reply(503, "Соберите интерфейс из папки frontend командами pnpm install --frozen-lockfile и pnpm build.".encode("utf-8"),
                                "text/plain; charset=utf-8")
                     return
             else:
                 mime = "text/javascript" if filename.endswith(".js") else mimetypes.guess_type(filename)[0]
-                self.reply(200, content, mime or "application/octet-stream")
+                self.reply(200, content, mime or "application/octet-stream", student_page=url.path == "/submit/")
                 return
         self.json_reply(404, {"error": "Страница не найдена."})
 
@@ -575,9 +585,10 @@ class Handler(BaseHTTPRequestHandler):
         if handle_account_request(self, public_origin=self.public_origin, presentation_model=self.assign_model):
             return
         path = urlsplit(self.path).path
+        submission = SUBMISSION_ROUTES.get(path)
         importing = path == "/api/calendar/import"
         exporting = path == "/api/presentations/export"
-        if not importing and not exporting and path not in (
+        if not submission and not importing and not exporting and path not in (
             "/api/ask", "/api/presentations/generate", "/api/presentation-chats/turn", "/api/homework/analyze",
         ):
             self.json_reply(404, {"error": "Страница не найдена."})
@@ -588,13 +599,24 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             limit = {"/api/calendar/import": 1450000, "/api/ask": 1450000,
-                     "/api/presentations/export": 512 * 1024, "/api/homework/analyze": 128 * 1024}.get(path, 16384)
+                     "/api/presentations/export": 512 * 1024, "/api/homework/analyze": 128 * 1024,
+                     "/api/submit/view": 1024, "/api/submit/work": 128 * 1024}.get(path, 16384)
             if not 0 < size <= limit:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
                 raise ValueError("Ожидается объект JSON.")
+            if submission:
+                if not SUBMISSION_SLOTS.acquire(blocking=False):
+                    raise AccountError("Сейчас принимается много работ. Повторите отправку чуть позже.", 429)
+                try:
+                    with connect(database_url()) as db:
+                        result = submission(db, payload)
+                finally:
+                    SUBMISSION_SLOTS.release()
+                self.json_reply(200, result)
+                return
             if path == "/api/homework/analyze":
                 self.json_reply(200, self.analyze_homework(payload))
                 return

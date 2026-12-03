@@ -9,5 +9,6 @@ GRANT SELECT, INSERT, UPDATE ON calendar_edits TO ta_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON teacher_memories TO ta_app;
 GRANT SELECT, INSERT, UPDATE ON presentation_chats TO ta_app;
 GRANT SELECT, INSERT, UPDATE ON homework_assignments, homework_reviews TO ta_app;
+GRANT SELECT, INSERT, UPDATE ON homework_submission_links TO ta_app;
 GRANT SELECT ON catalog_courses, catalog_groups, catalog_course_groups, catalog_course_access,
     catalog_lessons, catalog_documents, catalog_sections TO ta_app;

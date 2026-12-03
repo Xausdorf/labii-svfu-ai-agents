@@ -2,10 +2,13 @@
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import HomeworkReview from "./HomeworkReview.vue";
+import HomeworkSubmissions from "./HomeworkSubmissions.vue";
+import { readSubmissionFile } from "../submission-file.js";
 import "./homework.css";
 
 const props = defineProps({
   selected: String,
+  reviewOnOpen: Boolean,
   subject: Object,
   courses: { type: Array, required: true },
   models: { type: Array, required: true },
@@ -20,6 +23,12 @@ const draft = ref(null);
 const allSubjects = ref(false);
 const filter = ref("");
 const stage = ref("assignment");
+const choosingReview = ref(false);
+const incomingWork = ref(null);
+const reviewFile = ref(null);
+const fileError = ref("");
+const readingFile = ref(false);
+let openInReview = false;
 const loading = ref(false);
 const pending = ref("");
 const error = ref("");
@@ -125,8 +134,15 @@ async function load() {
   }
 }
 
-watch(() => [props.selected, props.subject?.id], () => {
-  stage.value = "assignment";
+watch(() => [props.selected, props.subject?.id, props.reviewOnOpen], () => {
+  stage.value = props.selected && (openInReview || props.reviewOnOpen) ? "review" : "assignment";
+  if (!openInReview) incomingWork.value = null;
+  openInReview = false;
+  if (!props.selected) {
+    incomingWork.value = null;
+    choosingReview.value = false;
+    reviewFile.value = null;
+  }
   notice.value = "";
   load();
 }, { immediate: true });
@@ -263,11 +279,43 @@ function showAssignment() {
   if (stage.value !== "assignment" && canLeave()) stage.value = "assignment";
 }
 
+function showSubmissions() {
+  if (stage.value !== "submissions" && canLeave()) stage.value = "submissions";
+}
+
+function chooseReview() {
+  choosingReview.value = !choosingReview.value;
+  fileError.value = "";
+  if (!choosingReview.value) reviewFile.value = null;
+}
+
+async function attachForReview(event) {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || readingFile.value) return;
+  readingFile.value = true;
+  fileError.value = "";
+  try { reviewFile.value = await readSubmissionFile(file); }
+  catch (problem) { fileError.value = problem.message; }
+  finally { readingFile.value = false; }
+}
+
+function openRow(id) {
+  openInReview = choosingReview.value;
+  incomingWork.value = openInReview ? reviewFile.value : null;
+  emit("open", id);
+}
+
 function openReviews() {
   if (changed.value) {
     error.value = "Сохраните изменения, чтобы проверить работу по актуальным критериям.";
     return;
   }
+  stage.value = "review";
+}
+
+function reviewSubmission(submission) {
+  incomingWork.value = submission;
   stage.value = "review";
 }
 
@@ -282,12 +330,6 @@ async function refreshReviews() {
   }
 }
 
-function copyPublication() {
-  return run("copy", async () => {
-    await navigator.clipboard.writeText(publicationLink(draft.value.id));
-    notice.value = "Ссылка на публикацию скопирована.";
-  });
-}
 </script>
 
 <template>
@@ -302,7 +344,10 @@ function copyPublication() {
           <h1 id="homework-heading" tabindex="-1">{{ selected ? (draft?.title || "Новое задание") : "Домашние задания" }}</h1>
           <p v-if="draft?.group" class="hw-meta">{{ recipients.find(r => r.id === draft.courseId && r.group === draft.group)?.name }} <span>{{ draft.group }}</span></p>
         </div>
-        <button v-if="!selected" type="button" class="hw-button hw-primary" @click="startNew()"><Icon name="plus" />Создать задание</button>
+        <div v-if="!selected" class="hw-actions">
+          <button type="button" class="hw-button" :aria-pressed="choosingReview" @click="chooseReview">Проверить работу</button>
+          <button type="button" class="hw-button hw-primary" @click="startNew()"><Icon name="plus" />Создать задание</button>
+        </div>
         <span v-else-if="draft" class="hw-status" :class="{ 'is-published': draft.publicationId }">
           <Icon :name="draft.publicationId ? 'check' : 'pencil'" />{{ draft.publicationId ? "Опубликовано" : "Черновик" }}
         </span>
@@ -317,6 +362,14 @@ function copyPublication() {
       <p v-if="notice" class="hw-notice" role="status">{{ notice }}</p>
 
       <template v-if="!selected && !loading && !error">
+        <section v-if="choosingReview && rows.length" class="hw-panel hw-review-pick" aria-labelledby="hw-review-pick">
+          <h2 id="hw-review-pick">Выберите задание для проверки</h2>
+          <label class="hw-field hw-file">Файл .sql
+            <input type="file" accept=".sql" :disabled="readingFile" @change="attachForReview" />
+          </label>
+          <p v-if="reviewFile" class="hw-file-picked"><Icon name="file" />{{ reviewFile.filename }}</p>
+          <p v-if="fileError" class="hw-error" role="alert">{{ fileError }}</p>
+        </section>
         <div v-if="subject || rows.length" class="hw-filters">
           <div v-if="subject" class="hw-segment" role="group" aria-label="Область списка">
             <button type="button" :aria-pressed="!allSubjects" @click="allSubjects = false">Этот предмет</button>
@@ -329,7 +382,7 @@ function copyPublication() {
         </div>
         <ul v-if="filteredRows.length" class="hw-list">
           <li v-for="row in filteredRows" :key="row.id">
-            <button type="button" class="hw-record hw-assignment-row" @click="emit('open', row.id)">
+            <button type="button" class="hw-record hw-assignment-row" :disabled="readingFile" @click="openRow(row.id)">
               <span class="hw-record-icon"><Icon name="file" /></span>
               <span class="hw-record-main"><strong>{{ row.title }}</strong><small>{{ row.course }} <span>{{ row.group }}</span></small></span>
               <span class="hw-record-due">{{ dueLabel(row.dueAt) }}<small v-if="row.dueAt">по Якутску</small></span>
@@ -348,11 +401,14 @@ function copyPublication() {
       <template v-if="selected && draft && !loading">
         <nav v-if="draft.version" class="hw-tabs" aria-label="Разделы задания">
           <button type="button" :aria-current="stage === 'assignment' ? 'page' : undefined" @click="showAssignment">Задание</button>
+          <button v-if="draft.publicationId" type="button" :aria-current="stage === 'submissions' ? 'page' : undefined" @click="showSubmissions">Ссылки и сдача</button>
           <button type="button" :aria-current="stage === 'review' ? 'page' : undefined" @click="openReviews">Проверить работу</button>
         </nav>
 
         <HomeworkReview v-if="stage === 'review'" ref="reviewEditor" :assignment="draft" :reviews="reviews" :key="draft.id"
-          :models="models" :model="model" :call="call" @edit="showAssignment" @saved="refreshReviews" />
+          :models="models" :model="model" :call="call" :incoming="incomingWork" @edit="showAssignment" @saved="refreshReviews" />
+        <HomeworkSubmissions v-else-if="stage === 'submissions'" :assignment="draft" :key="draft.id"
+          :call="call" @review="reviewSubmission" />
 
         <template v-else-if="draft.publicationId">
           <div class="hw-editor-grid">
@@ -378,7 +434,7 @@ function copyPublication() {
           </div>
           <div class="hw-publication">
             <div><strong>Запись публикации</strong><p><a :href="publicationLink(draft.id)">{{ draft.publicationId }}</a></p></div>
-            <div class="hw-actions"><button type="button" class="hw-button" @click="copyPublication">Скопировать ссылку</button>
+            <div class="hw-actions"><button type="button" class="hw-button hw-primary" @click="showSubmissions">Выдать ссылку студенту</button>
               <button type="button" class="hw-button" @click="startNew(true)">Копировать в черновик</button></div>
           </div>
         </template>

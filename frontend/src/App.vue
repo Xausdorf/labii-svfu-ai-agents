@@ -21,6 +21,7 @@ const directory = ref(null);
 const loadError = ref("");
 const screen = ref("chat");
 const homeworkId = ref("");
+const homeworkReviewOpen = ref(false);
 const homeworkView = ref(null);
 const compact = window.matchMedia("(max-width: 50rem)");
 const pointerGlint = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
@@ -240,6 +241,8 @@ function writeRoute(method) {
   else url.searchParams.delete("view");
   if (screen.value === "homework" && homeworkId.value) url.searchParams.set("assignment", homeworkId.value);
   else url.searchParams.delete("assignment");
+  if (screen.value === "homework" && homeworkReviewOpen.value) url.searchParams.set("review", "1");
+  else url.searchParams.delete("review");
   if (url.href === window.location.href && window.history.state?.assistantPosition === routePosition) return;
   if (method === "pushState") routePosition++;
   window.history[method]({ ...window.history.state, assistantPosition: routePosition }, "", url);
@@ -253,6 +256,7 @@ function restoreRoute() {
   else if (params.has("subject")) history.newChat(subjects.value.find(item => item.id === params.get("subject"))?.id ?? null);
   const view = params.get("view");
   homeworkId.value = view === "homework" ? params.get("assignment") || "" : "";
+  homeworkReviewOpen.value = Boolean(homeworkId.value) && params.get("review") === "1";
   screen.value = view === "homework" && profile.value.guest ? "account" : ["account", "homework"].includes(view) ? view : "chat";
   writeRoute("replaceState");
 }
@@ -290,7 +294,7 @@ function onPopState(event) {
   focusView();
 }
 
-function navigate(target, id) {
+function navigate(target, id, openReview = false) {
   if (changingAccount.value || !profile.value) return;
   if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) return;
   if (target === "subject") {
@@ -300,6 +304,7 @@ function navigate(target, id) {
   } else if (target === "new") history.newChat(id || null);
   else if (target === "chat" && id) history.select(id);
   homeworkId.value = target === "homework" ? id || "" : "";
+  homeworkReviewOpen.value = target === "homework" && Boolean(id) && openReview;
   screen.value = ["account", "homework"].includes(target) ? target : "chat";
   writeRoute("pushState");
   return focusView();
@@ -434,10 +439,10 @@ onUnmounted(() => {
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
-        :is-account="screen === 'account'" :collapsed="!desktopOpen"
+        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest" :collapsed="!desktopOpen"
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
-        @account="navigate('account')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
+        @account="navigate('account')" @open-homework="navigate('homework')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
     </div>
     <dialog v-if="narrow && profile" id="chat-sidebar" ref="drawer" class="mobile-drawer" aria-label="История и личный кабинет"
       @close="drawerOpen = false" @click.self="closeDrawer">
@@ -445,10 +450,10 @@ onUnmounted(() => {
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
-        :is-account="screen === 'account'"
+        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest"
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
-        @account="navigate('account')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
+        @account="navigate('account')" @open-homework="navigate('homework')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
     </dialog>
     <main class="workspace" aria-label="Помощник преподавателя вуза">
       <header class="workspace-bar" :class="{ 'subject-bar glass-surface': subjectHeader }"
@@ -463,10 +468,6 @@ onUnmounted(() => {
           <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
         <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
-        <button v-if="profile && !profile.guest && workspace && screen !== 'account'" type="button" class="homework-tab"
-          @click="navigate(screen === 'homework' ? 'chat' : 'homework')">
-          <Icon :name="screen === 'homework' ? 'compose' : 'file'" />{{ screen === "homework" ? "Чат" : "Задания" }}
-        </button>
         <div class="appearance-control" :class="{ 'glass-surface': !subjectHeader }" role="group" aria-label="Оформление чата"
           @pointermove="moveGlint" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')"><AppearanceControls /></div>
       </header>
@@ -475,7 +476,7 @@ onUnmounted(() => {
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
-        :selected="homeworkId" :subject="activeSubject" :courses="workspace.courses"
+        :selected="homeworkId" :review-on-open="homeworkReviewOpen" :subject="activeSubject" :courses="workspace.courses"
         :models="workspace.mode === 'local' ? directory?.models || [] : []"
         :model="modelId" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
         @open="navigate('homework', $event)" />
@@ -485,7 +486,8 @@ onUnmounted(() => {
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
         :profile="profile" :directory="directory" @select-model="chooseModel" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay"
-        :courses="workspace.courses" :request="request" @login="navigate('account')" @open-homework="navigate('homework', $event)">
+        :courses="workspace.courses" :request="request" @login="navigate('account')" @open-homework="navigate('homework', $event)"
+        @review-homework="navigate('homework', $event, true)">
         <template #presentations="{ compact: compactLibrary }">
           <PresentationLibrary :guest="profile.guest" :key="profile.id" :owner="profile.id" :demo="profile.demo" :compact="compactLibrary"
             :models="directory?.models" :model-id="modelId" :subjects="subjects" :subject-id="active.subjectId"
@@ -520,8 +522,10 @@ onUnmounted(() => {
 }
 .skip-composer:focus { transform: none; }
 .workspace-bar {
-  display: flex; align-items: center; gap: .65rem; flex: none;
-  padding: var(--frame-gap) max(var(--frame-gap), env(safe-area-inset-right)) .25rem max(var(--frame-gap), env(safe-area-inset-left));
+  display: flex; align-items: center; gap: .45rem; flex: none; align-self: center;
+  width: min(var(--column), calc(100% - 2 * var(--frame-gap)));
+  margin: var(--frame-gap) 0 .45rem; padding: .3rem .45rem;
+  min-height: 3.65rem; border-radius: 100vmax;
 }
 .workspace-bar .appearance-control {
   flex: 0 1 auto; flex-wrap: nowrap; gap: 0; min-width: 0; max-width: 100%;
@@ -531,18 +535,7 @@ onUnmounted(() => {
 .current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .current-chat { color: var(--ink); font-weight: 600; }
 .current-subject .icon { width: 1rem; height: 1rem; }
-.homework-tab {
-  display: inline-flex; align-items: center; gap: .4rem; flex: none; min-height: 2.75rem;
-  padding: .25rem .72rem; color: var(--accent); background: var(--control-surface);
-  border: 1px solid var(--glass-divider); border-radius: var(--control-radius); font-size: .92rem;
-}
-.homework-tab:hover { background: var(--control-hover); }
-.workspace-bar.subject-bar {
-  --rim: 3px; z-index: 1; align-self: center; gap: .45rem;
-  width: min(var(--column), calc(100% - 2 * var(--frame-gap)));
-  margin: var(--frame-gap) 0 .45rem; padding: .3rem .45rem;
-  min-height: 3.65rem; border-radius: 100vmax;
-}
+.workspace-bar.subject-bar { --rim: 3px; z-index: 1; }
 .subject-bar .open-sidebar { border: 0; background: transparent; }
 .subject-identity { flex: 1; gap: .25rem; color: var(--ink); font-size: clamp(1.05rem, 2vw, 1.3rem);
   font-weight: 580; letter-spacing: -.025em; }
@@ -609,18 +602,13 @@ onUnmounted(() => {
 }
 @media (max-width: 32rem) {
   .app-shell { --frame-gap: .5rem; }
-  .workspace-bar:not(.subject-bar) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: .375rem; }
-  .open-sidebar { grid-area: 1 / 1; }
-  .workspace-bar .appearance-control { grid-area: 1 / 3; justify-self: end; }
-  .current-subject { grid-area: 2 / 1 / 3 / -1; padding-inline: .25rem; }
+  .current-subject { padding-inline: .25rem; }
 }
 @media (max-width: 38rem) {
-  .workspace-bar.subject-bar { padding: .2rem; gap: 0; min-height: 3.15rem; }
+  .workspace-bar { padding: .2rem; gap: 0; min-height: 3.15rem; }
   .subject-bar .current-subject { padding: 0; gap: 0; }
   .subject-bar :deep(.low-vision-toggle) { width: 2.75rem; padding: 0; }
   .subject-bar :deep(.vision-label), .subject-bar :deep(.vision-short), .subject-bar :deep(.vision-check) { display: none; }
   .subject-bar :deep(.vision-symbol) { display: inline; }
-  .homework-tab { padding-inline: .5rem; }
-  .homework-tab .icon { display: none; }
 }
 </style>

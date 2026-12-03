@@ -24,7 +24,7 @@ const props = defineProps({
   profile: Object,
   applyCalendar: Function,
 });
-const emit = defineEmits(["login", "select-model", "open-homework"]);
+const emit = defineEmits(["login", "select-model", "open-homework", "review-homework"]);
 const modelId = computed(() => selectedModel(props.directory, props.chat.modelId));
 const messages = computed(() => props.chat.messages);
 const busy = computed(() => props.chat.busy);
@@ -216,8 +216,10 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"
               @click="ask(group, group)">{{ group }}</button>
           </div>
-          <button v-if="!profile?.guest && message.homeworkId" type="button" class="choice-button presentation-download"
-            @click="emit('open-homework', message.homeworkId)"><Icon name="file" />Открыть задание</button>
+          <div v-if="!profile?.guest && message.homeworkId" class="message-choices">
+            <button type="button" class="choice-button" @click="emit('open-homework', message.homeworkId)">Открыть задание</button>
+            <button type="button" class="choice-button" @click="emit('review-homework', message.homeworkId)">Проверить работу</button>
+          </div>
           <button v-if="profile && !profile.guest && message.calendarChanges?.length" class="choice-button" type="button"
             aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
