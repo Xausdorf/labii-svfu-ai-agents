@@ -536,7 +536,7 @@ onUnmounted(() => {
 .skip-composer:focus { transform: none; }
 .workspace-bar {
   display: flex; align-items: center; gap: .45rem; flex: none; align-self: center;
-  width: min(var(--column), calc(100% - 2 * var(--frame-gap)));
+  width: calc(100% - 2 * var(--frame-gap));
   margin: var(--frame-gap) 0 .45rem; padding: .3rem .45rem;
   min-height: 3.65rem; border-radius: 100vmax;
 }
