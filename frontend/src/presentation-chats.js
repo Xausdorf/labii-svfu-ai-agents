@@ -1,21 +1,32 @@
 import { ref } from "vue";
-import { routeModel } from "./chat-models.js";
+import { routeModel, selectedModel } from "./chat-models.js";
 
 const pendingKey = (owner, chatId) => "teaching-assistant.presentation-turn:" + owner + ":" + chatId;
 
 function readTurn(owner, chat) {
   try {
-    const body = JSON.parse(sessionStorage.getItem(pendingKey(owner, chat.id)));
-    if (body?.chatId === chat.id && body.expectedRevision === chat.revision && typeof body.question === "string" && body.requestId) return body;
+    const saved = JSON.parse(sessionStorage.getItem(pendingKey(owner, chat.id)));
+    const body = saved?.body ?? saved; // Earlier versions stored the request body directly.
+    if (body?.chatId === chat.id && body.expectedRevision === chat.revision && typeof body.question === "string" && body.requestId) {
+      if (saved.code === "provider_unavailable" && typeof saved.error === "string") {
+        return { body, code: saved.code, error: saved.error };
+      }
+      return { body, error: "Ответ прервался. Можно продолжить с того же запроса." };
+    }
     sessionStorage.removeItem(pendingKey(owner, chat.id));
   } catch { /* Retry still works within this page. */ }
 }
 
-function storeTurn(owner, chatId, body) {
+function storeTurn(owner, chatId, turn) {
   try {
-    if (body) sessionStorage.setItem(pendingKey(owner, chatId), JSON.stringify(body));
+    if (turn) sessionStorage.setItem(pendingKey(owner, chatId), JSON.stringify(turn));
     else sessionStorage.removeItem(pendingKey(owner, chatId));
   } catch { /* Storage is optional. */ }
+}
+
+export function alternativeRetryModel(turn, models, modelId) {
+  if (turn?.code !== "provider_unavailable" || !turn.body?.model || turn.body.model === modelId) return;
+  return models?.find(model => model.id === modelId);
 }
 
 export function usePresentationChats(history, post, directory = () => null) {
@@ -28,8 +39,8 @@ export function usePresentationChats(history, post, directory = () => null) {
     decks.value = snapshot.presentations || [];
     turns.value = new Map();
     for (const chat of history.chats.value.filter(item => item.type === "presentation")) {
-      const body = readTurn(snapshot.profile.id, chat);
-      if (body) turns.value.set(chat.id, { body: routeModel(body, directory(), chat.modelId), error: "Ответ прервался. Можно продолжить с того же запроса." });
+      const saved = readTurn(snapshot.profile.id, chat);
+      if (saved) turns.value.set(chat.id, { ...saved, body: routeModel(saved.body, directory(), chat.modelId) });
     }
   }
 
@@ -54,14 +65,17 @@ export function usePresentationChats(history, post, directory = () => null) {
   async function turn(chat, question, retry = false) {
     const owner = currentOwner();
     if (!owner || chat.busy || chatById(chat.id) !== chat) return;
-    const previous = turns.value.get(chat.id)?.body;
-    const body = routeModel(retry && previous ? previous : {
-      chatId: chat.id, question, requestId: crypto.randomUUID(), expectedRevision: chat.revision,
-    }, directory(), chat.modelId);
+    const pending = retry ? turns.value.get(chat.id) : null;
+    const options = directory();
+    const alternative = alternativeRetryModel(pending, options?.models, selectedModel(options, chat.modelId));
+    const body = routeModel(pending?.body && !alternative ? pending.body : {
+      chatId: chat.id, question: pending?.body?.question ?? question,
+      requestId: crypto.randomUUID(), expectedRevision: chat.revision,
+    }, options, chat.modelId);
     if (!body.question?.trim()) return;
     const live = () => owner === currentOwner() && chatById(chat.id) === chat;
     turns.value.set(chat.id, { body, error: "" });
-    storeTurn(owner, chat.id, body);
+    storeTurn(owner, chat.id, { body });
     chat.busy = true;
     try {
       const result = await post("/api/presentation-chats/turn", body, owner);
@@ -78,7 +92,9 @@ export function usePresentationChats(history, post, directory = () => null) {
         storeTurn(owner, chat.id, null);
         turns.value.set(chat.id, { error: error.message });
       } else {
-        turns.value.set(chat.id, { body, error: error.message });
+        const failure = { body, error: error.message, code: error.data?.code };
+        turns.value.set(chat.id, failure);
+        if (failure.code === "provider_unavailable") storeTurn(owner, chat.id, failure);
       }
     } finally { if (live()) chat.busy = false; }
   }

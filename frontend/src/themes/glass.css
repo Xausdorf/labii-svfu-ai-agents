@@ -66,6 +66,18 @@
 }
 
 .appearance-control { --rim: 2.5px; }
+.choice-select option { color: var(--ink); background: var(--surface); }
+@supports (appearance: base-select) {
+  .choice-select, .choice-select::picker(select) { appearance: base-select; }
+  .choice-select::picker(select) {
+    max-inline-size: calc(100dvw - 2rem); margin-block: .2rem; padding: .25rem;
+    color: var(--ink); background: var(--surface); border: 1px solid var(--control-border);
+    border-radius: var(--control-radius); box-shadow: var(--glass-shadow);
+  }
+  .choice-select option { min-height: 2.75rem; padding: .45rem .7rem; border-radius: .6rem; overflow-wrap: anywhere; }
+  .choice-select option:is(:hover, :focus-visible) { background: var(--control-hover); }
+  .choice-select option:checked { color: var(--accent); }
+}
 .send-button:enabled { color: var(--on-accent); background: var(--primary-fill); box-shadow: var(--primary-shadow); }
 .send-button:hover:enabled { background: var(--button-hover); }
 .chat-welcome h1 {

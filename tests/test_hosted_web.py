@@ -12,7 +12,7 @@ from pptx import Presentation
 
 from teaching_assistant.account_http import https_origin
 from teaching_assistant.accounts import AccountError
-from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestModel
+from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestHTTPError, ContestModel
 from teaching_assistant.web import Handler
 
 
@@ -67,6 +67,19 @@ class HostedWebTests(unittest.TestCase):
 
     def profile(self, *, demo=False, guest=False):
         self.catalog.request_profile.return_value = {"demo": demo, "guest": guest}
+
+    def test_gateway_errors_explain_what_to_do(self):
+        self.profile()
+        for upstream, expected, message in [(401, 503, "доступе"), (403, 503, "доступе"),
+                                            (400, 502, "параметры"), (422, 502, "параметры"),
+                                            (404, 503, "другую модель"), (429, 429, "лимит"),
+                                            (500, 503, "позже"), (503, 503, "позже")]:
+            with self.subTest(upstream=upstream), patch.object(ContestModel, "ask", side_effect=ContestHTTPError(upstream)):
+                status, _, reply = self.request("/api/ask", self.good, {"question": "Объясни логистическую регрессию"})
+                self.assertEqual(status, expected)
+                self.assertIn(message, reply["error"])
+                expected_code = "provider_unavailable" if upstream in (404, 500, 503) else None
+                self.assertEqual(reply.get("code"), expected_code)
 
     def test_health_workspace_and_private_model_directory(self):
         self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})

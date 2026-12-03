@@ -6,7 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from teaching_assistant.local_model import LocalModel, ModelDirectory
-from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestModel
+from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestHTTPError, ContestModel
 from teaching_assistant.presentation_agent import _apply
 from teaching_assistant.chat_records import cover_title
 from web_fixture import WebWorkflowTestCase
@@ -141,6 +141,13 @@ class ContestPresentationFlow(WebWorkflowTestCase):
         self.assertEqual((status, created["chat"]["modelId"]), (200, large))
         path = "/api/presentation-chats/turn"
         request = {"chatId": chat_id, "requestId": str(uuid4()), "expectedRevision": 1, "question": "Графы"}
+        with patch.object(ContestModel, "complete", side_effect=ContestHTTPError(502)) as unavailable:
+            status, failed, _ = self.call(path, {**request, "requestId": str(uuid4()), "model": DEFAULT_CHAT_MODEL}, auth)
+            self.assertEqual((status, failed["code"]), (503, "provider_unavailable"))
+            unavailable.assert_called_once()
+            _, snapshot, _ = self.call("/api/account", headers=auth)
+            chat = next(item for item in snapshot["chats"] if item["id"] == chat_id)
+            self.assertEqual((chat["revision"], chat["messages"], snapshot["presentations"]), (1, [], []))
         with patch.object(ContestModel, "complete", autospec=True) as complete:
             complete.return_value = {"content": json.dumps({"slides": [
                 {"title": "Графы", "body": "Вершины"}, {"title": "Пример", "body": "Рёбра"}]})}
