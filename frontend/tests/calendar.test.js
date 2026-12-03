@@ -138,3 +138,24 @@ test("миниатюра повторяет загрузку текущей не
   assert.deepEqual(calendar.previewState.value, { lessons: [lab], error: "", loading: false });
   assert.deepEqual(calendar.result.value.lessons, [evening]);
 });
+
+test("курс и включительные даты уходят в запрос календаря, миниатюра сохраняет текущую неделю", async t => {
+  const scope = effectScope(), calls = [];
+  t.after(() => scope.stop());
+  const calendar = scope.run(() => useCalendar(async url => {
+    calls.push(url);
+    return { lessons: url.includes("course_id") ? [evening] : [lab, evening] };
+  }, ref(today)));
+  calendar.open();
+  calendar.courseId.value = "personal:Физика 1";
+  calendar.range.value = { start: "2026-11-26", end: "2026-12-03" };
+  await settle();
+  assert.deepEqual(Object.fromEntries(new URL(calls.at(-1), "http://localhost").searchParams),
+    { start: "2026-11-26", end: "2026-12-03", course_id: "personal:Физика 1" });
+  assert.deepEqual(calendar.result.value.lessons, [evening]);
+  assert.deepEqual(calendar.previewLessons.value, [lab, evening]);
+  calendar.courseId.value = "";
+  calendar.range.value = null;
+  await settle();
+  assert.deepEqual(calendar.result.value.lessons, [lab, evening]);
+});

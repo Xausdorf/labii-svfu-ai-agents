@@ -86,7 +86,8 @@ const { active, recent, subjects, profile, error: saveError } = history;
 const { day: workspaceDay, now: workspaceNow } = useWorkspaceClock(workspace);
 const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
-const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
+const { opened: calendarOpen, day: calendarDay, courseId: calendarCourse, range: calendarRange,
+  hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
 const subjectHeader = computed(() => ["chat", "homework"].includes(screen.value) && activeSubject.value);
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
@@ -103,6 +104,8 @@ async function start(snapshot, useAddress = true) {
   workspace.value = null;
   directory.value = null;
   calendarOpen.value = false;
+  calendarCourse.value = "";
+  calendarRange.value = null;
   hiddenGroups.value = [];
   try {
     // A first visit may create a guest cookie. Resolve the account before reading its catalog.
@@ -469,19 +472,18 @@ onUnmounted(() => {
         @account="navigate('account')" @open-homework="navigate('homework')" @open-materials="navigate('materials')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
     </dialog>
     <main class="workspace" aria-label="Помощник преподавателя вуза">
-      <header class="workspace-bar" :class="{ 'subject-bar glass-surface': subjectHeader }"
-        @pointermove="subjectHeader && moveGlint($event)" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')">
-        <button v-if="profile && narrow" ref="menuButton" class="open-sidebar" :class="{ 'glass-surface': !subjectHeader }" aria-controls="chat-sidebar"
+      <header class="workspace-bar" :class="{ 'subject-bar': subjectHeader }">
+        <button v-if="profile && narrow" ref="menuButton" class="open-sidebar glass-surface" aria-controls="chat-sidebar"
           aria-haspopup="dialog" :aria-expanded="drawerOpen" aria-label="Открыть историю чатов и личный кабинет" title="История чатов и личный кабинет" @click="openSidebar">
           <Icon name="panel" />
         </button>
-        <div v-if="subjectHeader" class="current-subject subject-identity">
+        <div v-if="subjectHeader" class="current-subject subject-identity glass-surface">
           <button type="button" class="leave-subject" title="Выйти из предмета" aria-label="Выйти из предмета и показать все презентации"
             @click="navigate('new')"><i aria-hidden="true"></i></button>
           <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
         <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
-        <div class="appearance-control" :class="{ 'glass-surface': !subjectHeader }" role="group" aria-label="Оформление чата"
+        <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"
           @pointermove="moveGlint" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')"><AppearanceControls /></div>
       </header>
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
@@ -514,7 +516,7 @@ onUnmounted(() => {
     <p role="status" class="sr-only">{{ announcement }}</p>
     <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog glass-surface" aria-labelledby="schedule-calendar-heading"
       v-on="dialogBackdrop" @cancel.prevent="closeCalendar">
-      <ScheduleCalendar v-model:day="calendarDay" v-model:hidden-groups="hiddenGroups"
+      <ScheduleCalendar v-model:day="calendarDay" v-model:course-id="calendarCourse" v-model:range="calendarRange" v-model:hidden-groups="hiddenGroups"
         :today="calendarToday" :now="workspaceNow" :courses="workspace.courses" :subjects="subjects"
         :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"
         :save-lesson="saveCalendarLesson" :delete-lesson="deleteCalendarLesson"
@@ -550,9 +552,10 @@ onUnmounted(() => {
 .current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .current-chat { color: var(--ink); font-weight: 600; }
 .current-subject .icon { width: 1rem; height: 1rem; }
-.workspace-bar.subject-bar { --rim: 3px; z-index: 1; }
-.subject-bar .open-sidebar { border: 0; background: transparent; }
-.subject-identity { flex: 1; gap: .25rem; color: var(--ink); font-size: clamp(1.05rem, 2vw, 1.3rem);
+.workspace-bar.subject-bar { z-index: 1; gap: .65rem; }
+.subject-bar .appearance-control { flex: none; }
+.subject-identity { flex: 0 1 auto; gap: .25rem; padding: 2px .95rem 2px 2px; border-radius: 999px;
+  color: var(--ink); font-size: clamp(1.05rem, 2vw, 1.3rem);
   font-weight: 580; letter-spacing: -.025em; }
 .leave-subject { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem;
   padding: 0; border: 0; background: transparent; border-radius: 50%; color: var(--secondary); }
@@ -621,7 +624,8 @@ onUnmounted(() => {
 }
 @media (max-width: 38rem) {
   .workspace-bar { padding: .2rem; gap: 0; min-height: 3.15rem; }
-  .subject-bar .current-subject { padding: 0; gap: 0; }
+  .workspace-bar.subject-bar { gap: .45rem; }
+  .subject-bar .subject-identity { padding: 2px .65rem 2px 2px; gap: 0; }
   .subject-bar :deep(.low-vision-toggle) { width: 2.75rem; padding: 0; }
   .subject-bar :deep(.vision-label), .subject-bar :deep(.vision-short), .subject-bar :deep(.vision-check) { display: none; }
   .subject-bar :deep(.vision-symbol) { display: inline; }
