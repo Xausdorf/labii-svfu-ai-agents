@@ -53,16 +53,39 @@ SEARCH_CONTEXT = frozenset({
 
 
 NUMBERED_LESSON = re.compile(r"\b(?:практик[аиуе]|занятие|урок)\s+(?:№\s*)?\d+\b")
+SQL_JOIN_PREFIX = re.compile(r"\bsql\s+(?=join\b)")
 
 
+SUBMISSION_ACTION = (r"\b(?:сохрани(?:те|ть)|сда(?:ть|йте|вайте)|отправ(?:ьте|ить)|загруз(?:ите|ить)|"
+                     r"выгруз(?:ите|ить)|оформ(?:ите|ить)|экспортир(?:уйте|овать)|"
+                     r"представ(?:ьте|ить)|прилож(?:ите|ить)|опиш(?:ите|и))\b")
+REFERENCE_ACTION = (r"\b(?:прочита(?:йте|ть)|читайте|ознакомьтесь|посмотрите|откройте|скачайте)\b")
+DIRECTIVE_WORDS = r"(?:[ \t]+(?!и\b)[^\s.!?,;:]+){0,16}?"
+FORMAT_NAME = r"sql(?![ \t]+join\b)|pdf|csv|docx"
+FILE_EXTENSION = r"\.(sql|pdf|csv|docx)\b"
+OPEN_QUOTE = r'[`«“"]?'
 FILE_FORMATS = re.compile(
-    r"\b(sql)-файл|\.(sql|pdf|csv|docx)\b|\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))\s+(sql|pdf|csv|docx)\b",
+    rf"\b(sql)-файл|(?<![\w./-]){FILE_EXTENSION}|"
+    rf"\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))(?:[ \t]*[:—–-][ \t]*|[ \t]+)"
+    rf"{OPEN_QUOTE}({FORMAT_NAME})\b|"
+    rf"{SUBMISSION_ACTION}{DIRECTIVE_WORDS}[ \t]+в[ \t]+{OPEN_QUOTE}({FORMAT_NAME})\b|"
+    rf"{SUBMISSION_ACTION}{DIRECTIVE_WORDS}[ \t]+{OPEN_QUOTE}[\w-]+{FILE_EXTENSION}",
     re.I,
 )
+REFERENCE_FORMATS = re.compile(
+    rf"{REFERENCE_ACTION}{DIRECTIVE_WORDS}[ \t]+(?:в[ \t]+(?:формате[ \t]+)?{OPEN_QUOTE}(?:{FORMAT_NAME})\b|"
+    rf"{OPEN_QUOTE}(?:[\w-]*{FILE_EXTENSION}|sql-файл))",
+    re.I,
+)
+BARE_FILE_FORMAT = re.compile(rf"{OPEN_QUOTE}[\w-]+{FILE_EXTENSION}[`»”\"]?\.?", re.I)
 
 
 def submission_formats(content):
-    return {name.casefold() for groups in FILE_FORMATS.findall(content) for name in groups if name}
+    if bare_file := BARE_FILE_FORMAT.fullmatch(content.strip()):
+        return {bare_file[1].casefold()}
+    # A reading instruction may mention a format without making it a requirement for the work.
+    requirements = REFERENCE_FORMATS.sub(";", content)
+    return {name.casefold() for groups in FILE_FORMATS.findall(requirements) for name in groups if name}
 
 
 def name_words(text: str) -> list[str]:
@@ -75,7 +98,9 @@ def search_terms(query: str) -> set[str]:
     terms = set(re.findall(r"\w+", words))
     if not terms:
         raise ValueError("Укажите слова для поиска по курсу.")
-    keywords = set(re.findall(r"\w+", NUMBERED_LESSON.sub(" ", words))) - SEARCH_CONTEXT
+    # JOIN identifies the same lesson in a timetable and a handout even without its SQL prefix.
+    topic = SQL_JOIN_PREFIX.sub("", NUMBERED_LESSON.sub(" ", words))
+    keywords = set(re.findall(r"\w+", topic)) - SEARCH_CONTEXT
     return keywords or terms
 
 

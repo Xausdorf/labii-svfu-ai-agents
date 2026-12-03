@@ -1,19 +1,24 @@
 import json
 import unittest
+from base64 import b64encode
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from pptx import Presentation
 
+from teaching_assistant.contest_model import WORKSTATION_MODEL, AccountModels, ContestHTTPError
 from teaching_assistant.courses import Catalog
+from teaching_assistant.db import connect
 from teaching_assistant.harness import Call, run
-from teaching_assistant.local_model import LocalModel
+from teaching_assistant.local_model import LocalModel, LocalModelTimeout
 from teaching_assistant.presentation import build_presentation, material_url
 from teaching_assistant.web import Handler, PresentationDownloads, ask
+from web_fixture import WebWorkflowTestCase
 
 
 CATALOG = Catalog(Path(__file__).resolve().parents[1] / "demo", {"db", "analytics"})
@@ -211,6 +216,77 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("Не удалось", result["answer"])
         save.assert_not_called()
 
+    def test_recovery_still_requires_input_tables_for_select(self):
+        model = LocalModel("test")
+        draft = {key: value for key, value in FIELDS.items() if key != "source_ids"}
+        model.complete = Mock(side_effect=[
+            tool_call("get_schedule", day="2026-12-02"),
+            tool_call("search_course", course_id="db", query="JOIN"),
+            tool_call("export_presentation", **FIELDS),
+            {"content": json.dumps(draft, ensure_ascii=False)},
+        ])
+        save = Mock()
+        result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
+
+        self.assertTrue(model.complete.call_args.kwargs.get("json_mode"))
+        self.assertEqual([step["status"] for step in result["trace"]],
+                         ["ok", "ok", "invalid_presentation", "invalid_presentation"])
+        self.assertNotIn("presentation", result)
+        save.assert_not_called()
+
+    def test_export_transport_failures_are_reported_without_recovery(self):
+        for error in (LocalModelTimeout("Время ожидания модели истекло"), ContestHTTPError(429)):
+            with self.subTest(error=type(error).__name__):
+                model = LocalModel("test")
+                model.complete = Mock(side_effect=[tool_call("get_schedule", day="2026-12-02"),
+                                                   tool_call("search_course", course_id="db", query="JOIN"), error])
+                save = Mock()
+                with self.assertRaises(type(error)):
+                    ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
+                self.assertEqual(model.complete.call_count, 3)
+                save.assert_not_called()
+
+    def test_conflicting_submission_formats_require_named_source_for_export(self):
+        source, = CATALOG.search_course(course_id="db", query="JOIN")
+        competing = {"source_id": "upload/alternate#1", "document": "Дополнение.md", "section": "Другой вариант",
+                     "text": "Сдайте работу по JOIN в формате PDF."}
+        search = tool_call("search_course", course_id="db", query="JOIN")
+        second_search = tool_call("search_course", course_id="db", query="практика 4")["tool_calls"][0]
+        second_search["id"] = "second-search"
+        batch = {**search, "tool_calls": [*search["tool_calls"], second_search]}
+        explicit = ", используй только «Практика 4»"
+        for choice, request, observations in (("", search, [[source, competing]]),
+                                               (explicit, search, [[source, competing]]),
+                                               ("", batch, [[source, competing], [source]]),
+                                               (explicit, batch, [[source, competing], [source]])):
+            with self.subTest(choice=choice, searches=len(observations)):
+                model = LocalModel("test")
+                model.complete = Mock(side_effect=[tool_call("get_schedule", day="2026-12-02"),
+                                                   request,
+                                                   tool_call("export_presentation", **{
+                                                       **TOOL_FIELDS, "source_ids": [competing["source_id"]],
+                                                   })])
+                save = Mock(return_value="/api/presentations/" + "f" * 32)
+                with patch.object(CATALOG, "search_course", side_effect=observations):
+                    result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21" + choice},
+                                 model, save_presentation=save)
+
+                if choice:
+                    self.assertIn("presentation", result)
+                    self.assertEqual(save.call_args.args[1], [source["source_id"]])
+                    self.assertEqual([item["source_id"] for item in result["sources"]], [source["source_id"]])
+                    messages = model.complete.call_args.args[0]
+                    tool_results = {message["tool_call_id"]: json.loads(message["content"])
+                                    for message in messages if message["role"] == "tool"}
+                    self.assertTrue(all(tool_results[call["id"]] == [source] for call in request["tool_calls"]))
+                else:
+                    self.assertIn("Какой источник использовать", result["answer"])
+                    self.assertIn(competing["document"], result["answer"])
+                    self.assertIn("/api/materials?source=db%2Fpracticum%23practice-4", result["answer"])
+                    self.assertNotIn("presentation", result)
+                    self.assertEqual(model.complete.call_count, 2)
+                    save.assert_not_called()
+
     def test_followup_grounds_sources_before_exposing_export(self):
         model = LocalModel("test")
         plan = "План для ИС-21: сначала спрогнозировать результат для заказа №42, затем написать запросы."
@@ -221,7 +297,7 @@ class PresentationTests(unittest.TestCase):
             (["export_presentation"], tool_call("export_presentation", **TOOL_FIELDS)),
         ])
 
-        def complete(messages, tools):
+        def complete(messages, tools, **options):
             expected, response = next(tool_names_and_calls)
             self.assertEqual([tool["function"]["name"] for tool in tools], expected)
             self.assertIn(history[0], messages)
@@ -277,3 +353,87 @@ class PresentationTests(unittest.TestCase):
         status, _, data = get(material, "teacher")
         self.assertEqual(status, 200)
         self.assertIn("Практика 4".encode(), data)
+
+
+class UploadedPresentationRecoveryTests(WebWorkflowTestCase):
+    def profile(self):
+        _, account, headers = self.call("/api/account")
+        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        status, result, headers = self.call("/api/account/register", {
+            "login": "test-" + uuid4().hex, "password": "test fixture password", "displayName": "Преподаватель",
+        }, session)
+        self.assertEqual(status, 200, result)
+        session["Cookie"] = headers["Set-Cookie"].split(";")[0]
+        with connect(self.dsn) as db:
+            db.execute("INSERT INTO catalog_course_access(course_id,profile_id) VALUES ('db',%s)", (session["X-Account-Id"],))
+        return session
+
+    def upload(self, session, filename, content):
+        status, result, _ = self.call("/api/course-materials/upload", {
+            "courseId": "db", "filename": filename, "content": b64encode(content.encode()).decode(),
+        }, session)
+        self.assertEqual(status, 200, result)
+        return result["material"]["id"] + "#1"
+
+    def download(self, path, session):
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            connection.request("GET", path, headers=session)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_selected_model_recovers_with_the_teachers_uploaded_material(self):
+        teacher, colleague = self.profile(), self.profile()
+        exercise = "Сравните результаты JOIN. Сдайте один SQL-файл. За сравнение — 4 балла."
+        filename = "Журнал пропусков.md"
+        source_id = self.upload(teacher, filename, f"# Журнал пропусков\n\nПрактика по JOIN. {exercise}")
+        private_note = "Чужое внутреннее требование по журналу JOIN."
+        self.upload(colleague, "Журнал коллеги.md", private_note)
+        models = AccountModels("fixture", hosted_mode="local")
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", models))
+        fields = {key: value for key, value in TOOL_FIELDS.items() if key != "source_ids"}
+        draft = {**fields, "title": "SQL JOIN по журналу пропусков", "exercise": exercise}
+        history = [{"role": "user", "content": "Для ИС-21 план по JOIN на примере журнала пропусков."},
+                   {"role": "assistant", "content": "Сначала сравним данные для ученика без оценки."}]
+        for question, dialogue, model_response, statuses in (
+            ("Сделай PPTX по JOIN для ИС-21", [], {"content": "Презентация готова. Скачайте файл."}, ["ok"] * 3),
+            ("Сделай слайды к этой практике", history,
+             tool_call("export_presentation", **{**draft, "source_ids": [source_id], "example_tables": []}),
+             ["ok", "ok", "invalid_presentation", "ok"]),
+        ):
+            with self.subTest(question=question), patch.object(models.local, "complete", side_effect=[
+                tool_call("get_schedule", day="2026-12-02"),
+                tool_call("search_course", course_id="db", query="журнал"),
+                model_response,
+                {"content": json.dumps(draft, ensure_ascii=False)},
+            ]) as complete:
+                status, result, _ = self.call("/api/ask", {
+                    "question": question, "history": dialogue, "day": "2026-12-02", "model": WORKSTATION_MODEL,
+                }, teacher)
+                self.assertEqual(status, 200, result)
+                self.assertIn("presentation", result)
+                self.assertEqual([step["status"] for step in result["trace"]], statuses)
+                self.assertEqual([source["source_id"] for source in result["sources"]], [source_id])
+                self.assertEqual(complete.call_args.args[1], [])
+                self.assertTrue(complete.call_args.kwargs["json_mode"])
+                messages = complete.call_args.args[0]
+                self.assertIn(exercise, messages[-1]["content"])
+                for turn in dialogue:
+                    self.assertIn(turn, messages)
+                self.assertNotIn(private_note, str(complete.call_args_list))
+
+                status, data = self.download(result["presentation"], teacher)
+                self.assertEqual(status, 200)
+                deck = Presentation(BytesIO(data))
+                text = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
+                self.assertIn(exercise, text)
+                result_slide = next(slide for slide in deck.slides if slide.shapes.title.text == "Результат 1")
+                result_table = next(shape.table for shape in result_slide.shapes if shape.has_table)
+                self.assertEqual(result_table.cell(2, 1).text, "NULL")
+                urls = [run.hyperlink.address for shape in deck.slides[-1].shapes if shape.has_text_frame
+                        for paragraph in shape.text_frame.paragraphs for run in paragraph.runs if run.hyperlink.address]
+                self.assertEqual(len(urls), 1)
+                self.assertTrue(urls[0].endswith(material_url("", source_id)))
+                self.assertEqual(self.download(result["presentation"], colleague)[0], 404)

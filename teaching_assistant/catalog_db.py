@@ -10,7 +10,7 @@ import psycopg
 from .account_errors import AccountError
 from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
-from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES
+from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES, label_material_source
 from .courses import (CourseCatalog, YAKUTSK, _lesson_time, fragment_matches, matching_fragments,
                       material_topic_terms, schedule_filters, search_terms)
 from .db import connect, database_url
@@ -90,9 +90,10 @@ class PostgresCatalog(CourseCatalog):
 
     def get_source(self, source_id: str) -> dict[str, str] | None:
         rows = self._read(MATERIAL_SOURCES + """
-            SELECT source_id, document, section, text, course_id FROM material_sources WHERE source_id=%s
+            SELECT source_id, document, section, text, course_id, uploaded, starts_document
+            FROM material_sources WHERE source_id=%s
         """, (source_id,))
-        return rows[0] if rows else None
+        return label_material_source(rows[0]) if rows else None
 
     def has_visible_sources(self, source_ids) -> bool:
         rows = self._read(MATERIAL_SOURCES + " SELECT source_id FROM material_sources WHERE source_id=ANY(%s)",
@@ -116,7 +117,7 @@ class PostgresCatalog(CourseCatalog):
         terms = search_terms(query)
         # Keep a row for a visible course with no materials so it differs from an inaccessible course.
         rows = self._read(CURRENT_MATERIAL_SOURCES + """
-            SELECT f.source_id, f.document, f.section, f.text, f.uploaded FROM material_courses c
+            SELECT f.source_id, f.document, f.section, f.text, f.uploaded, f.starts_document FROM material_courses c
             LEFT JOIN material_sources f ON f.course_id=c.id
             WHERE c.id=%s ORDER BY f.uploaded, f.source_id
         """, (course_id,))
@@ -125,8 +126,7 @@ class PostgresCatalog(CourseCatalog):
         found = matching_fragments((row for row in rows if row["source_id"] is not None), terms)
         curated = [row for row in found if row["uploaded"] is False]
         private = [row for row in found if row["uploaded"] is True]
-        results = curated + private[:6]
-        return [{key: value for key, value in row.items() if key != "uploaded"} for row in results]
+        return [label_material_source(row) for row in curated + private[:6]]
 
     def matching_material_courses(self, query: str) -> list[dict[str, str]]:
         # A C-locale PostgreSQL cluster does not casefold Cyrillic. Share search_course's Unicode matching.

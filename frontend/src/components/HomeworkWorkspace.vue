@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
 import HomeworkReview from "./HomeworkReview.vue";
 import HomeworkPublication from "./HomeworkPublication.vue";
@@ -398,7 +399,8 @@ async function refreshReviews() {
           <div class="hw-editor-grid">
             <section class="hw-panel">
               <h2>{{ announcement ? "Текст объявления" : "Условие задания" }}</h2>
-              <p class="hw-read-text">{{ draft.body }}</p>
+              <p v-if="announcement" class="hw-read-text">{{ draft.body }}</p>
+              <AssistantReply v-else :text="draft.body" :first-heading-level="3" />
               <div v-if="announcement && sources.length" class="hw-source-list">
                 <h3>Источники</h3>
                 <a v-for="source in sources" :key="source.id" :href="sourceUrl(source.id)" target="_blank" rel="noopener">{{ source.section || source.document }} <small v-if="source.section">{{ source.document }}</small></a>
@@ -412,9 +414,9 @@ async function refreshReviews() {
             <section v-if="!announcement" class="hw-panel">
               <h2>Критерии</h2>
               <dl class="hw-rubric-read">
-                <div v-for="(item, index) in draft.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} балл.</dd></div>
+                <div v-for="(item, index) in draft.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} б.</dd></div>
               </dl>
-              <p class="hw-total">Максимум <strong>{{ fieldTotal }} балл.</strong></p>
+              <p class="hw-total">Максимум <strong>{{ fieldTotal }} б.</strong></p>
               <div v-if="sources.length" class="hw-source-list">
                 <h3>Источники</h3>
                 <a v-for="source in sources" :key="source.id" :href="sourceUrl(source.id)" target="_blank" rel="noopener">{{ source.section }} <small>{{ source.document }}</small></a>
@@ -472,7 +474,7 @@ async function refreshReviews() {
                 </div>
                 <button type="button" class="hw-text-action" data-homework-field="criteria" :disabled="draft.criteria.length >= 20"
                   @click="draft.criteria.push({ title: '', max: 1 })"><Icon name="plus" />Добавить критерий</button>
-                <p v-if="draft.criteria.length" class="hw-total">Максимум <strong>{{ fieldTotal }} балл.</strong></p>
+                <p v-if="draft.criteria.length" class="hw-total">Максимум <strong>{{ fieldTotal }} б.</strong></p>
                 <div v-if="sources.length" class="hw-source-list">
                   <h3>Источники</h3>
                   <a v-for="source in sources" :key="source.id" :href="sourceUrl(source.id)" target="_blank" rel="noopener">{{ source.section }} <small>{{ source.document }}</small></a>

@@ -11,9 +11,9 @@ const MathFormula = defineAsyncComponent({
 const math = ({ tex, display, raw }) => h(MathFormula, { source: tex, display, raw });
 
 export default {
-  props: { text: { type: String, required: true } },
+  props: { text: { type: String, required: true }, firstHeadingLevel: { type: Number, default: 2 } },
   render() {
-    return h("div", { class: "message-body formatted-reply" }, renderReply(this.text, { math }));
+    return h("div", { class: "message-body formatted-reply" }, renderReply(this.text, { math, firstHeadingLevel: this.firstHeadingLevel }));
   },
 };
 </script>

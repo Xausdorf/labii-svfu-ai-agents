@@ -9,8 +9,7 @@ from pptx import Presentation
 from teaching_assistant.draft_tools import MATERIALS_URL
 from teaching_assistant.presentation import material_url
 from teaching_assistant.source_links import reply_link_targets
-
-from evals.fixtures import read_submission
+from teaching_assistant.sql_example import LEADING_COMMENTS, READ_QUERY
 
 from . import Check
 
@@ -24,6 +23,39 @@ def grade_sources(expected, result, *, forbidden=()):
         for source_id in expected
     ] + [Check("forbidden_source_link", source_id.casefold() not in answer
                and material_url("", source_id).casefold() not in targets) for source_id in forbidden]
+
+
+def _editable_sql_example(deck):
+    inputs, results, queries = set(), set(), {}
+    for slide in deck.slides:
+        title = slide.shapes.title
+        if title is None:
+            continue
+        label = title.text.strip().casefold()
+        section = label.removesuffix(" · продолжение")
+        continuation = section != label
+        if query := re.fullmatch(r"запрос ([1-9]\d*)", section):
+            number = int(query[1])
+            code = "\n".join(shape.text for shape in slide.shapes
+                             if shape.has_text_frame and shape.shape_id != title.shape_id)
+            if not code.strip() or continuation != (number in queries):
+                return False
+            queries.setdefault(number, []).append(code)
+            continue
+        if result := re.fullmatch(r"результат ([1-9]\d*)", section):
+            tables, key = results, int(result[1])
+        elif source := re.fullmatch(r"исходные данные · (.+)", section):
+            tables, key = inputs, source[1]
+        else:
+            continue
+        if continuation != (key in tables) or not any(
+                shape.has_table and all(cell.text.strip() for cell in shape.table.rows[0].cells)
+                for shape in slide.shapes):
+            return False
+        tables.add(key)
+
+    return bool(inputs and results and queries.keys() == results == set(range(1, len(queries) + 1))
+                and all(READ_QUERY.match(LEADING_COMMENTS.sub("", "\n".join(pages))) for pages in queries.values()))
 
 
 def readable_pptx(content, source_ids):
@@ -42,16 +74,16 @@ def readable_pptx(content, source_ids):
                     continue
                 editable_sections.add(title.text.strip().casefold())
                 for paragraph in shape.text_frame.paragraphs:
-                        for run in paragraph.runs:
-                            if run.text.strip() and run.hyperlink.address:
-                                link = urlsplit(run.hyperlink.address)
-                                if link.scheme == "https" and link.netloc and link.path == "/api/materials":
-                                    links.update(parse_qs(link.query).get("source", []))
+                    for run in paragraph.runs:
+                        if run.text.strip() and run.hyperlink.address:
+                            link = urlsplit(run.hyperlink.address)
+                            if link.scheme == "https" and link.netloc and link.path == "/api/materials":
+                                links.update(parse_qs(link.query).get("source", []))
+        return ({"цели", "объяснение", "задание"} <= editable_sections and all(
+            source_id in links for source_id in source_ids) and ("пример" in editable_sections or _editable_sql_example(deck)))
     except Exception:
         # Malformed ZIP/XML, missing OOXML relationship, or an invalid document.
         return False
-    return {"цели", "объяснение", "пример", "задание"} <= editable_sections and all(
-        source_id in links for source_id in source_ids)
 
 
 def grade(rule, observed):
@@ -79,6 +111,9 @@ def grade(rule, observed):
         and bool(item["evidence"].strip()) and isinstance(item.get("suggestion"), str)
         and (item["status"] == "met" or bool(item["suggestion"].strip()))
         for item in criteria)
+    # Only review grading needs fixtures and their PyYAML dependency.
+    from evals.fixtures import read_submission
+
     _, submission = read_submission(rule["submission"])
     submitted_sql = " ".join(submission.decode("utf-8").upper().split())
     return Check(name, valid and {item["id"]: item["status"] for item in criteria} == expected

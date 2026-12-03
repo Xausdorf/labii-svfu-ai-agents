@@ -124,6 +124,13 @@ async function chatFixture(t) {
   });
   const writes = [];
   const requests = [];
+  const tab = new EventTarget();
+  const previousWindow = globalThis.window;
+  globalThis.window = tab;
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
   function mount(chat, owner, courses = [], directory = models) {
     const app = renderer.createApp({ ...ChatPanel, render: () => null }, {
       chat, profile: { id: owner }, directory, day: "2026-12-02", courses,
@@ -134,7 +141,7 @@ async function chatFixture(t) {
     const actions = app.mount({}).$.setupState;
     return { ask: actions.ask, retry: actions.retry, stop: actions.stop, unmount: () => app.unmount() };
   }
-  return { mount, requests, writes };
+  return { mount, requests, writes, tab };
 }
 
 test("выбор курса по теме переживает обновление страницы и отправляет идентификатор курса", async t => {
@@ -235,6 +242,69 @@ test("при потере сети код недоступности прова�
   const saved = { role: "service", text: "Нет связи с сервером. Проверьте соединение и повторите запрос.",
     request: { question: "Вопрос", model: small } };
   assert.deepEqual(restoreMessages([saved]), [saved]);
+});
+
+test("pagehide прерывает запрос и сохраняет контекст повтора", async t => {
+  const { mount, requests, writes, tab } = await chatFixture(t);
+  const chat = reactive({ id: "one", modelId: workstationModel, messages: [], draft: "", busy: false });
+  const panel = mount(chat, "teacher", [], mixed);
+  t.after(panel.unmount);
+  const pending = panel.ask("Что у меня сегодня?");
+
+  tab.dispatchEvent(new Event("pagehide"));
+  const aborted = requests[0].signal.aborted;
+  requests[0].reject(new Error("Запрос прерван."));
+  await pending;
+  assert.equal(aborted, true);
+  assert.equal(chat.messages.at(-1).text, "Ответ прервался при обновлении страницы.");
+  assert.deepEqual(writes.at(-1), ["one", false, "service"]);
+  assert.equal(chat.messages[0].pending, undefined);
+  assert.equal(chat.draft, "");
+});
+
+test("перезагрузка прерывает запрос даже после переключения чата и сохраняет контекст повтора", async t => {
+  const { mount, requests, writes, tab } = await chatFixture(t);
+  const chat = reactive({ id: "one", subjectId: "db", modelId: workstationModel, messages: [], draft: "", busy: false });
+  const first = mount(chat, "teacher", [], mixed);
+  const pending = first.ask("Что у меня сегодня?");
+  const original = JSON.parse(requests[0].body);
+  first.unmount();
+  assert.equal(requests[0].signal.aborted, false);
+
+  tab.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  requests[0].reject(new Error("Нет связи с сервером. Проверьте соединение и повторите запрос."));
+  await pending;
+  assert.equal(requests[0].signal.aborted, true);
+  chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+  assert.equal(chat.messages.at(-1).text, "Ответ прервался при обновлении страницы.");
+  assert.deepEqual(writes.at(-1), ["one", false, "service"]);
+  assert.equal(chat.busy, false);
+  assert.equal(chat.draft, "");
+
+  const reopened = mount(chat, "teacher", [], mixed);
+  t.after(reopened.unmount);
+  const retry = reopened.retry();
+  assert.deepEqual(JSON.parse(requests[1].body), original);
+  requests[1].resolve({ answer: "Занятий нет." });
+  await retry;
+  tab.dispatchEvent(new Event("pagehide"));
+  assert.equal(requests[1].signal.aborted, false);
+  assert.deepEqual(chat.messages.map(message => message.text), ["Что у меня сегодня?", "Занятий нет."]);
+});
+
+test("отмена ухода со страницы сохраняет обычную диагностику ошибки запроса", async t => {
+  const { mount, requests, tab } = await chatFixture(t);
+  const chat = reactive({ id: "one", modelId: workstationModel, messages: [], draft: "", busy: false });
+  const panel = mount(chat, "teacher", [], mixed);
+  t.after(panel.unmount);
+  const pending = panel.ask("Что у меня сегодня?");
+  tab.addEventListener("beforeunload", event => event.preventDefault(), { once: true });
+  tab.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  const error = "Нет связи с сервером. Проверьте соединение и повторите запрос.";
+  requests[0].reject(new Error(error));
+  await pending;
+  assert.equal(chat.messages.at(-1).text, error);
+  assert.equal(requests[0].signal.aborted, false);
 });
 
 test("после сбоя конкурсного API доступны отдельные кнопки повтора на ПК и в облаке", async t => {
