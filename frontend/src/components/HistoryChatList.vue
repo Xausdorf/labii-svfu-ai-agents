@@ -48,7 +48,7 @@ function leaveRow(id, event) {
     <li v-for="chat in chats" :key="chat.id" class="history-entry"
       @keydown="onKey(chat.id, $event)" @focusout="leaveRow(chat.id, $event)">
       <div class="history-line">
-        <button type="button" class="open-chat" :aria-current="chat.id === activeId ? 'page' : undefined"
+        <button type="button" class="open-chat" data-opal-trail="chat" :aria-current="chat.id === activeId ? 'page' : undefined"
           :draggable="canMove && !collapsed" :data-drag-chat="canMove && !collapsed ? chat.id : undefined"
           @dragstart="$emit('drag-chat', chat.id, $event)" @dragend="$emit('end-drag')"
           :title="titleOf(chat)" :aria-label="chat.type === 'presentation' ? 'Презентация «' + titleOf(chat) + '»' : undefined"

@@ -44,7 +44,7 @@ watch([() => props.chat, busy], ([chat, pending], _, onCleanup) => {
   const attempt = inFlight.get(chat);
   if (!pending || !attempt) return;
   const label = props.directory?.models?.find(option => option.id === attempt.model)?.label;
-  const showWait = () => { waitingFor.value = label ? `Ожидаем ответ · ${label}` : "Ожидаем ответ"; };
+  const showWait = () => { waitingFor.value = label ? `${label} · Можно вернуться в чат позже.` : "Можно вернуться в чат позже."; };
   const remaining = attempt.startedAt + 10000 - Date.now();
   if (remaining <= 0) showWait();
   else {
@@ -350,8 +350,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
         </article>
         <p v-if="busy" class="chat-pending" role="status">
-          {{ waitingFor || "Готовлю ответ…" }}
-          <span v-if="waitingFor" class="wait-hint">Можно перейти в другой чат и вернуться за ответом.</span>
+          <span class="thinking-label">Думает<span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>
+          <span v-if="waitingFor" class="wait-hint">{{ waitingFor }}</span>
         </p>
       </div>
     </div>

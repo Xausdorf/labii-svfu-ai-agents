@@ -124,7 +124,7 @@ onBeforeUnmount(() => downloadRequest?.abort());
       <button type="button" class="chat-sign-in" @click="emit('login')">Войти, чтобы продолжить</button>
     </div>
     <div v-else class="composer-dock">
-      <form class="composer slide-composer" @submit.prevent="submit">
+      <form class="composer slide-composer" data-opal-trail="composer" @submit.prevent="submit">
         <label class="sr-only" for="chat-question">Сообщение о презентации</label>
         <textarea id="chat-question" v-model="chat.draft" rows="1" maxlength="2000"
           :placeholder="deck ? 'Какие правки внести в слайды?' : 'Сообщение о презентации…'" @keydown.enter="enter"></textarea>

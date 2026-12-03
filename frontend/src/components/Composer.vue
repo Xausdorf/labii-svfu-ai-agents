@@ -98,7 +98,7 @@ function enter(event) {
   </div>
   <p v-if="fileProblem" class="attachment-error" role="alert">{{ fileProblem }}</p>
   <p v-else-if="preparing" class="composer-limit" role="status">Готовлю вложение…</p>
-  <form id="chat-form" class="composer" @submit.prevent="submit"
+  <form id="chat-form" class="composer" data-opal-trail="composer" @submit.prevent="submit"
     @dragover="($event.dataTransfer?.types.includes('Files')) && $event.preventDefault()" @drop="drop">
     <label class="sr-only" for="chat-question">Сообщение ассистенту</label>
     <textarea id="chat-question" ref="input" v-model="draft"

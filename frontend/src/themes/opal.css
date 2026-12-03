@@ -7,8 +7,6 @@
 .app-shell {
   position: relative;
   isolation: isolate;
-}
-.app-shell, .student-page {
   --opal-core: light-dark(#fff8df, #fff4dc);
   --opal-mid: light-dark(#a16cac, #d3b1fa);
   --opal-tail: light-dark(#d18d79, #e1a79a);
@@ -59,9 +57,12 @@
   .opal-field, .opal-trail { display: none; }
 }
 :root[data-low-vision] :is(.opal-field, .opal-trail) { display: none; }
-.opal-trail-anchor { position: relative; }
+[data-opal-trail] { position: relative; }
 .opal-trail {
   position: absolute;
+  inset: 1.65px;
+  width: calc(100% - 3.3px);
+  height: calc(100% - 3.3px);
   overflow: visible;
   pointer-events: none;
   z-index: 4;
