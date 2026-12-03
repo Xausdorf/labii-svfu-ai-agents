@@ -1,40 +1,12 @@
 // The rectangles share a normalized perimeter so the highlight rounds corners at the same speed.
 const namespace = "http://www.w3.org/2000/svg";
-const controls = "button, input, select, textarea, a[href], summary, .composer";
-const duration = 1100;
+const duration = 900;
 
 function interactiveTarget(node) {
-  if (!node?.closest || node.closest(":disabled, [aria-disabled='true'], [inert], [hidden]")) return null;
-  let target = node.closest(controls);
-  if (!target) target = node.closest("label")?.control;
-  if (!target || target.matches(":disabled, [aria-disabled='true'], [hidden], [type=hidden], .sr-only")) return null;
-  if (target.matches("textarea") && target.closest(".composer")) return target.closest(".composer");
-  return target.closest(".file-picker, .group-option") || target;
-}
-
-function placeTrail(svg, target) {
-  // Inputs and selects cannot contain a visible SVG. Mount beside them in the same
-  // scroll container / native dialog so the light follows the field into the top layer.
-  const host = target.matches("input, select, textarea") ? target.parentElement : target;
-  if (getComputedStyle(host).position === "static") host.classList.add("opal-trail-anchor");
-  Object.assign(svg.style, { left: "0", top: "0", width: "1px", height: "1px" });
-  host.append(svg);
-  const bounds = target.getBoundingClientRect();
-  // Measure the actual positioning origin and scale. The content of a fieldset
-  // starts below its legend, and an animated ancestor can translate or scale it.
-  const origin = svg.getBoundingClientRect();
-  const scaleX = origin.width || 1, scaleY = origin.height || 1;
-  const inset = 1.65;
-  const style = getComputedStyle(target, target.matches(".composer") ? "::before" : null);
-  const width = bounds.width / scaleX, height = bounds.height / scaleY;
-  const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, width / 2, height / 2);
-  Object.assign(svg.style, {
-    left: (bounds.left - origin.left) / scaleX + inset + "px",
-    top: (bounds.top - origin.top) / scaleY + inset + "px",
-    width: Math.max(0, width - 2 * inset) + "px",
-    height: Math.max(0, height - 2 * inset) + "px",
-  });
-  svg.style.setProperty("--opal-radius", Math.max(0, radius - inset) + "px");
+  const target = node?.closest?.("[data-opal-trail]");
+  if (!target || node.closest(":disabled, [aria-disabled='true'], [inert], [hidden]")) return null;
+  if (target.dataset.opalTrail === "chat" || node === target || node.matches("textarea")) return target;
+  return null;
 }
 
 function makeTrail() {
@@ -79,18 +51,15 @@ function nearestPoint(svg, event) {
 
 export function installOpalTrail(shell) {
   const calm = matchMedia("(prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)");
-  const hover = matchMedia("(hover: hover) and (pointer: fine)");
   const controller = new AbortController();
   const options = {capture: true, signal: controller.signal};
-  let svg, hoverTimer, lastTarget;
+  let svg, lastTarget;
   function stop() {
-    clearTimeout(hoverTimer);
     if (!svg) return;
     for (const animation of svg.getAnimations()) {
       animation.onfinish = null;
       animation.cancel();
     }
-    svg.parentElement?.classList.remove("opal-trail-anchor");
     svg.remove();
   }
   function play(target, event) {
@@ -101,7 +70,10 @@ export function installOpalTrail(shell) {
     stop();
     lastTarget = target;
     svg ??= makeTrail();
-    placeTrail(svg, target);
+    const style = getComputedStyle(target, target.dataset.opalTrail === "composer" ? "::before" : null);
+    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, bounds.width / 2, bounds.height / 2);
+    svg.style.setProperty("--opal-radius", Math.max(0, radius - 1.65) + "px");
+    target.append(svg);
     const start = nearestPoint(svg, event);
     svg.animate([{"--opal-distance": -start + "px"}, {"--opal-distance": (-start - 100) + "px"}],
                 {duration, easing: "cubic-bezier(.27,.46,.54,.91)", fill: "both"});
@@ -113,26 +85,13 @@ export function installOpalTrail(shell) {
     if (event.key === "Tab" || event.key.startsWith("Arrow")) shell.dataset.opalInput = "keyboard";
   }, options);
   window.addEventListener("pointerdown", () => { shell.dataset.opalInput = "pointer"; }, options);
-  shell.addEventListener("pointerover", event => {
-    const target = interactiveTarget(event.target);
-    if (!target || !hover.matches || event.pointerType === "touch" || target === interactiveTarget(event.relatedTarget)) return;
-    clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(() => play(target, event), 130);
-  }, options);
-  shell.addEventListener("pointerout", event => {
-    if (interactiveTarget(event.target) !== interactiveTarget(event.relatedTarget)) clearTimeout(hoverTimer);
-  }, options);
-  shell.addEventListener("pointerdown", event => {
-    const target = interactiveTarget(event.target);
-    if (target && event.isPrimary && event.button === 0) play(target, event);
-  }, options);
   shell.addEventListener("focusin", event => {
     const target = interactiveTarget(event.target);
-    if (target && shell.dataset.opalInput === "keyboard") play(target);
+    if (target?.dataset.opalTrail === "composer" && shell.dataset.opalInput === "keyboard") play(target);
   }, options);
   shell.addEventListener("click", event => {
     const target = interactiveTarget(event.target);
-    if (target && event.detail === 0) play(target);
+    if (target && event.button === 0) play(target, event.detail === 0 ? null : event);
   }, options);
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); }, options);
   calm.addEventListener("change", stop, options);

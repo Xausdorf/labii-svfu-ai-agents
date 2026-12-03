@@ -202,6 +202,15 @@ button, summary { cursor: pointer; }
 .source-detail[open] summary::after { transform: rotate(225deg); }
 .source-detail p { margin: 0 0 .75rem 1.45rem; color: var(--secondary); line-height: 1.55; }
 .chat-pending { color: var(--secondary); font-size: .95rem; }
+.thinking-label { display: inline-flex; align-items: baseline; }
+.thinking-dots { display: inline-flex; align-self: baseline; gap: .12em; margin-inline-start: .12em; }
+.thinking-dots i { width: .17em; height: .17em; border-radius: 50%; background: currentColor; }
+@keyframes thinking-dot { 0%, 65%, 100% { opacity: .4; } 32% { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-low-vision]) .thinking-dots i { animation: thinking-dot 1.6s ease-in-out var(--dot-delay, 0s) infinite; }
+  .thinking-dots i:nth-child(2) { --dot-delay: .18s; }
+  .thinking-dots i:nth-child(3) { --dot-delay: .36s; }
+}
 .connection-error { padding-top: .8rem; font-size: .95rem; color: var(--error); }
 .connection-error button { min-height: 2.75rem; border: 0; background: transparent; color: inherit; text-decoration: underline; }
 
