@@ -146,6 +146,7 @@
   align-items: start;
 }
 .hw-review-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+.hw-editor-grid > .hw-panel:only-child { grid-column: 1 / -1; }
 .hw-panel {
   min-width: 0;
   border: 1px solid var(--hw-rule);

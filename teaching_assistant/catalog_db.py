@@ -11,7 +11,7 @@ from .account_errors import AccountError
 from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
 from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES
-from .courses import CourseCatalog, YAKUTSK, _lesson_time, matching_fragments, schedule_filters, search_terms
+from .courses import CourseCatalog, YAKUTSK, _lesson_time, fragment_matches, matching_fragments, schedule_filters, search_terms
 from .db import connect, database_url
 from .memory import MAX_SCOPE_NOTES, memory_subject
 
@@ -125,6 +125,21 @@ class PostgresCatalog(CourseCatalog):
         private = matching_fragments((row for row in rows if row["uploaded"] is True), terms)
         results = curated + private[:6]
         return [{key: value for key, value in row.items() if key != "uploaded"} for row in results]
+
+    def matching_material_courses(self, query: str) -> list[dict[str, str]]:
+        # A C-locale PostgreSQL cluster does not casefold Cyrillic. Share search_course's Unicode matching.
+        terms = search_terms(query)
+        matches = {}
+        with connect(self.dsn) as db, db.cursor(name="material_candidates") as cursor:
+            cursor.itersize = 64
+            cursor.execute(_VISIBLE + CURRENT_MATERIAL_SOURCES + """
+                SELECT c.id, c.name, f.document, f.section, f.text
+                FROM material_courses c JOIN material_sources f ON f.course_id=c.id ORDER BY c.name, c.id
+            """, (self.token_hash,))
+            for row in cursor:
+                if row["id"] not in matches and fragment_matches(row, terms):
+                    matches[row["id"]] = row["name"]
+        return [{"id": key, "name": name} for key, name in matches.items()]
 
     def _lessons(self, condition, params, course_id, group, *, nearest=False):
         course_id, group = schedule_filters(course_id, group)

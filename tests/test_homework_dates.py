@@ -1,11 +1,12 @@
 import json
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from teaching_assistant.account_errors import AccountError
 from teaching_assistant.courses import Catalog
-from teaching_assistant.homework_agent import draft_reply
+from teaching_assistant.homework_agent import draft_reply, homework_intent
 
 
 class HomeworkLessonDates(unittest.TestCase):
@@ -20,6 +21,10 @@ class HomeworkLessonDates(unittest.TestCase):
              "end": "2026-12-02T10:30:00+09:00"},
             {**lesson, "id": "later-lesson", "start": "2026-12-06T10:10:00+09:00",
              "end": "2026-12-06T11:15:00+09:00"},
+            {**lesson, "id": "other-group", "group": "Э-13", "start": "2026-12-03T08:00:00+09:00",
+             "end": "2026-12-03T09:00:00+09:00"},
+            {**lesson, "id": "other-course", "course_id": "physics", "course": "Физика",
+             "start": "2026-12-03T13:00:00+09:00", "end": "2026-12-03T14:00:00+09:00"},
         ]
         materials = {"design": [
             {"source_id": "design/workbook#normalization", "document": "Задачник", "section": "Нормализация",
@@ -27,25 +32,80 @@ class HomeworkLessonDates(unittest.TestCase):
         ]}
         for filename, value in (("schedule.json", rows), ("materials.json", materials)):
             (workspace / filename).write_text(json.dumps(value), encoding="utf-8")
-        self.catalog = Catalog(workspace, {"design"})
+        self.catalog = Catalog(workspace, {"design", "physics"})
         self.saved = []
 
-    def reply(self, question):
+    def reply(self, question, now="2026-12-02T08:14:32+09:00", **selection):
         def save(data):
             self.saved.append(data)
             return data
 
-        return draft_reply(self.catalog, {"question": question}, None, "2026-12-02", save)
+        return draft_reply(self.catalog, {"question": question, **selection}, None, "2026-12-02", save,
+                           now=datetime.fromisoformat(now))
 
-    def test_explicit_lesson_date_selects_the_later_lesson_without_setting_due_date(self):
+    def test_future_lesson_without_a_deadline_keeps_the_due_date_empty(self):
         reply = self.reply("Составь план занятия по теме «Нормализация» для Э-12 на 6 декабря и сохрани задание.")
 
         assignment, = self.saved
         self.assertEqual(assignment["lessonId"], "later-lesson")
         self.assertEqual(assignment["sourceIds"], ["design/workbook#normalization"])
         self.assertIsNone(assignment["dueAt"])
+        self.assertRegex(reply["answer"].casefold(), r"срок|дат[еу] и врем")
         self.assertEqual(sum(stage["minutes"] for stage in assignment["plan"]), 65)
         self.assertIn("План занятия (65 минут)", reply["answer"])
+
+    def test_plan_uses_the_selected_topic_duration_and_material_on_another_course(self):
+        question = "«План и практическое задание по нормализации для Э-12 на 6 декабря»"
+        self.assertTrue(homework_intent(question))
+        reply = self.reply(question)
+        assignment, = self.saved
+        self.assertIn("План занятия (65 минут)", reply["answer"])
+        self.assertIn("Опишите зависимости", reply["answer"])
+        self.assertIn("PDF", reply["answer"])
+        self.assertNotIn("JOIN", reply["answer"])
+        self.assertEqual(assignment["criteria"], [])
+        self.assertEqual(reply["trace"][-1]["source_ids"], ["design/workbook#normalization"])
+        self.assertFalse(homework_intent("Что сдавать по заданию?"))
+
+    def test_rubric_is_taken_from_the_selected_teachers_material(self):
+        lesson, = self.catalog.get_schedule(day="2026-12-06", group="Э-12")
+        path = self.catalog.data_dir / "materials.json"
+        materials = json.loads(path.read_text(encoding="utf-8"))
+        personal = materials["design"][0]
+        personal.update(source_id="teacher-file#exercise", section="Практикум",
+                        text="Нормализация. Опишите зависимости и представьте результат в формате PDF. "
+                             "Построение модели — 7 баллов, проверка — 3 балла.")
+        path.write_text(json.dumps(materials), encoding="utf-8")
+        reply = self.reply("план и задание по нормализации для Э-12 на 6 декабря")
+        assignment, = self.saved
+        self.assertEqual(assignment["criteria"], [{"title": "Построение модели", "max": 7}, {"title": "Проверка", "max": 3}])
+        self.assertEqual(assignment["sourceIds"], ["teacher-file#exercise"])
+        self.assertIn("source=teacher-file%23exercise", reply["answer"])
+        self.assertEqual(reply["trace"][0]["lesson_id"], lesson["id"])
+
+    def test_conflicting_handouts_require_a_choice_before_applying_rubric_and_deadline(self):
+        question = "Составь задание по нормализации для Э-12 на 6 декабря"
+        path = self.catalog.data_dir / "materials.json"
+        book = json.loads(path.read_text(encoding="utf-8"))
+        first = book["design"][0]
+        first["text"] += " Срок сдачи: 8 декабря 2026 в 18:00. Обоснование — 4 балла."
+        second = {**first, "source_id": "teacher/guide#variant", "section": "Вариант 2",
+                  "text": "Нормализация. Опишите зависимости в формате PDF. Сдать до 9 декабря 2026 в 13:15. Обоснование — 5 баллов."}
+        book["design"].append(second)
+        path.write_text(json.dumps(book), encoding="utf-8")
+        ambiguous = self.reply(question)
+        self.assertIn("критерии оценки", ambiguous["answer"])
+        self.assertIn("срок сдачи", ambiguous["answer"])
+        self.assertIn("teacher%2Fguide%23variant", ambiguous["answer"])
+        self.assertCountEqual([row["source"] for row in ambiguous["homeworkOptions"]], [first["source_id"], second["source_id"]])
+        self.assertEqual(self.saved, [])
+        chosen = self.reply(question, homeworkSource=second["source_id"])
+        assignment, = self.saved
+        self.assertEqual(assignment["criteria"], [{"title": "Обоснование", "max": 5}])
+        self.assertEqual(assignment["dueAt"], "2026-12-09T13:15:00+09:00")
+        self.assertIn("Источник срока", chosen["answer"])
+        self.assertIn("Источник критериев", chosen["answer"])
+        self.assertIn("описать зависимости в формате PDF", assignment["learningOutcomes"])
 
     def test_explicit_delivery_date_is_separate_from_lesson_date(self):
         self.reply("Срок сдачи 10 декабря 2026 года в 18:00. Составь план и подготовь задание "
@@ -68,6 +128,13 @@ class HomeworkLessonDates(unittest.TestCase):
         assignment, = self.saved
         self.assertEqual(assignment["lessonId"], "first-lesson")
         self.assertIsNone(assignment["dueAt"])
+
+    def test_a_date_without_time_is_kept_for_clarification(self):
+        reply = self.reply("Подготовь задание по нормализации для Э-12 до 10 декабря.")
+        assignment, = self.saved
+        self.assertIsNone(assignment["dueAt"])
+        self.assertEqual(assignment["requestedDueDate"], "2026-12-10")
+        self.assertIn("На какое время 10.12.2026", reply["answer"])
 
     def test_deadline_must_be_unambiguous_and_use_its_time_zone(self):
         for clause in ("до 31 февраля", "10 декабря или 6 декабря в 18:00"):

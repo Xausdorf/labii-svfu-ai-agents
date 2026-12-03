@@ -116,6 +116,47 @@ function dragEvent(node, type, dataTransfer, relatedTarget = null) {
 const highlighted = node => String(node.attrs.class || "").split(/\s+/).includes("is-drop-target");
 const byClass = (root, name) => find(root, node => String(node.attrs.class || "").split(/\s+/).includes(name));
 
+test("предпросмотр объявления после конфликта показывает новую версию до отдельного подтверждения", async t => {
+  const Dialog = await sidebarApp("src/components/HomeworkPublication.vue");
+  const original = { id: crypto.randomUUID(), kind: "announcement", version: 1, title: "Консультация",
+    course: "Алгебра", group: "А-11", body: "Встречаемся в аудитории", announcementDate: "9 декабря" };
+  const current = { ...original, version: 2, body: "Консультация перенесена в библиотеку" };
+  const actions = [];
+  let published;
+  const app = renderer.createApp(Dialog, { preview: { assignment: original, token: "old" },
+    async call(action, fields) {
+      actions.push([action, fields]);
+      if (action === "confirm" && fields.token === "old")
+        throw Object.assign(new Error("Проверьте актуальную версию."), { status: 409, code: "homework_conflict" });
+      if (action === "detail") return { assignment: current };
+      if (action === "preview") return { assignment: current, token: "new" };
+      if (action === "confirm" && fields.token === "new") return { assignment: { ...current, publicationId: original.id } };
+      throw new Error("Неожиданное действие " + action);
+    }, onPublished(value) { published = value; } });
+  const tree = element("root");
+  app.mount(tree);
+  t.after(() => app.unmount());
+  const button = name => find(tree, node => node.tag === "button" && renderedText(node) === name);
+  assert.match(renderedText(tree), /Версия 1/);
+  for (const text of [original.group, original.course, original.body, original.announcementDate])
+    assert.ok(renderedText(tree).includes(text));
+  assert.doesNotMatch(renderedText(tree), /Формат сдачи|Критерии/);
+  await button("Опубликовать для А-11").attrs.onClick();
+  await nextTick();
+  assert.equal(published, undefined);
+  await button("Открыть актуальную версию").attrs.onClick();
+  await nextTick();
+  assert.match(renderedText(tree), /Версия 2/);
+  assert.ok(renderedText(tree).includes(current.body));
+  assert.equal(published, undefined);
+  await button("Опубликовать для А-11").attrs.onClick();
+  assert.equal(published.publicationId, original.id);
+  assert.deepEqual(actions, [
+    ["confirm", { id: original.id, version: 1, token: "old" }], ["detail", { id: original.id }],
+    ["preview", { id: original.id, version: 2 }], ["confirm", { id: original.id, version: 2, token: "new" }],
+  ]);
+});
+
 test("смена профиля сбрасывает каталог и не показывает запоздалое расписание прежнего владельца", async t => {
   const App = await sidebarApp("src/App.vue", {
     ChatPanel: '<script setup>defineProps(["courses"])</script><template><span data-courses>{{ courses.map(c => c.name).join() }}</span></template>',

@@ -55,6 +55,16 @@ SEARCH_CONTEXT = frozenset({
 NUMBERED_LESSON = re.compile(r"\b(?:практик[аиуе]|занятие|урок)\s+(?:№\s*)?\d+\b")
 
 
+FILE_FORMATS = re.compile(
+    r"\b(sql)-файл|\.(sql|pdf|csv|docx)\b|\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))\s+(sql|pdf|csv|docx)\b",
+    re.I,
+)
+
+
+def submission_formats(content):
+    return {name.casefold() for groups in FILE_FORMATS.findall(content) for name in groups if name}
+
+
 def name_words(text: str) -> list[str]:
     return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
             for word in re.findall(r"\w+", text.casefold())]
@@ -69,18 +79,23 @@ def search_terms(query: str) -> set[str]:
     return keywords or terms
 
 
+def fragment_matches(fragment, terms: set[str]) -> bool:
+    content = " ".join(fragment[key] for key in ("document", "section", "text"))
+    return terms.issubset(re.findall(r"\w+", content.casefold()))
+
+
 def matching_fragments(fragments, terms: set[str]) -> list[dict[str, str]]:
-    results = []
-    for fragment in fragments:
-        content = " ".join(fragment[key] for key in ("document", "section", "text"))
-        if terms.issubset(re.findall(r"\w+", content.casefold())):
-            results.append(fragment)
-    return results
+    return [fragment for fragment in fragments if fragment_matches(fragment, terms)]
 
 
 class CourseCatalog(Protocol):
     def list_courses(self) -> list[dict[str, str]]: ...
     def list_materials(self) -> list[dict[str, str]]: ...
+
+    def matching_material_courses(self, query: str) -> list[dict[str, str]]:
+        ids = {row["course_id"] for row in matching_fragments(self.list_materials(), search_terms(query))}
+        names = {row["id"]: row["name"] for row in self.list_courses() if row["id"] in ids}
+        return [{"id": key, "name": name} for key, name in names.items()]
 
     def get_source(self, source_id: str) -> dict[str, str] | None:
         return next((row for row in self.list_materials() if row["source_id"] == source_id), None)

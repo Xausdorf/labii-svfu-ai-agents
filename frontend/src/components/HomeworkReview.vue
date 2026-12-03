@@ -6,6 +6,7 @@ import { readSubmissionFile, submissionLimit } from "../submission-file.js";
 const props = defineProps({
   assignment: { type: Object, required: true },
   reviews: { type: Array, required: true },
+  sources: { type: Array, default: () => [] },
   models: { type: Array, required: true },
   model: String,
   incoming: Object,
@@ -193,6 +194,11 @@ function closeReport() {
         <form class="hw-panel hw-feedback" @submit.prevent="save">
           <fieldset class="hw-fields" :disabled="Boolean(pending)">
             <legend>Оценка по критериям</legend>
+            <div v-if="sources.length && activeReview.assignmentVersion === assignment.version" class="hw-source-list">
+              <h3>Материалы задания</h3>
+              <a v-for="source in sources" :key="source.id" :href="'/api/materials?source=' + encodeURIComponent(source.id)"
+                target="_blank" rel="noopener">{{ source.section || source.document }} <small v-if="source.section">{{ source.document }}</small></a>
+            </div>
             <div v-for="(item, index) in activeReview.items" :key="index" class="hw-feedback-item">
               <div class="hw-feedback-title">
                 <h3>{{ activeReview.criteria[index].title }}</h3>

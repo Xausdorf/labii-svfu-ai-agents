@@ -205,6 +205,10 @@ def _citation_label(item):
     return label if not re.search(r"[\[\]`$\\]", label) else "Открыть материал"
 
 
+def material_citation(item):
+    return f"[{_citation_label(item)}]({material_url('', item['source_id'])})"
+
+
 def _scan_reply(answer, origin):
     masked, unclosed = _mask_literals(answer)
     fragments, prose, cited_ids = [], [], set()
@@ -245,7 +249,7 @@ def render_source_links(answer, sources, *, origin=""):
         id_mentioned = re.search(r"(?<![\w/#-])" + re.escape(source_id) + r"(?![\w/#-]|\.\w)", visible)
         if source_id in cited_ids or id_mentioned or (titles[title] == 1 and any(
                 all(_contains(paragraph, name) for name in title) for paragraph in paragraphs)):
-            links[source_id] = f"- [{_citation_label(item)}]({material_url('', source_id)})"
+            links[source_id] = "- " + material_citation(item)
     if not links:
         return answer
     links = "\n".join(links.values())

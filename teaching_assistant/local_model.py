@@ -67,6 +67,10 @@ class LocalConnectionError(LocalModelError):
     """The local inference endpoint could not be reached."""
 
 
+class LocalModelTimeout(LocalModelError):
+    """The local inference endpoint exceeded its request timeout."""
+
+
 def local_address(base_url: str) -> tuple[str, int, str]:
     url = urlsplit(base_url)
     host = "127.0.0.1" if url.hostname == "localhost" else url.hostname
@@ -133,7 +137,7 @@ class LocalModel:
                 )
             return self._assistant_message(json.loads(content))
         except TimeoutError as error:
-            raise LocalModelError(f"LM Studio не ответила за {timeout} секунд.") from error
+            raise LocalModelTimeout(f"Локальная модель на ПК не ответила за {timeout} секунд. Повторите запрос.") from error
         except (HTTPException, OSError) as error:
             raise LocalConnectionError(
                 f"Не удалось связаться с LM Studio на {self.host}:{self.port}. "

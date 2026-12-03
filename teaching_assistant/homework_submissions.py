@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from uuid import uuid4
 
 from .account_errors import AccountError
-from .homework_store import MAX_SUBMISSION, current, key, require_recipient, text
+from .homework_store import MAX_SUBMISSION, current_homework, key, require_recipient, text
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -35,7 +35,7 @@ _LINK_FIELDS = "id, label, expires_at, revoked_at, submitted_at"
 
 
 def list_links(db, owner, data):
-    row = current(db, owner, key(data.get("id")))
+    row = current_homework(db, owner, key(data.get("id")))
     links = db.execute(f"""
         SELECT {_LINK_FIELDS} FROM homework_submission_links
         WHERE assignment_id=%s ORDER BY created_at DESC, id
@@ -45,7 +45,7 @@ def list_links(db, owner, data):
 
 
 def create_link(db, owner, data):
-    row = current(db, owner, key(data.get("id")))
+    row = current_homework(db, owner, key(data.get("id")))
     if not row["published_at"]:
         raise AccountError("Опубликуйте задание перед выдачей ссылки.", 409, "homework_not_published")
     deadline = datetime.fromisoformat(row["content"]["dueAt"])
@@ -71,7 +71,7 @@ def _missing_link():
 
 
 def revoke_link(db, owner, data):
-    row = current(db, owner, key(data.get("id")))
+    row = current_homework(db, owner, key(data.get("id")))
     link = db.execute(f"""
         UPDATE homework_submission_links SET revoked_at=COALESCE(revoked_at, clock_timestamp())
         WHERE assignment_id=%s AND id=%s RETURNING {_LINK_FIELDS}
@@ -82,7 +82,7 @@ def revoke_link(db, owner, data):
 
 
 def get_submission(db, owner, data):
-    row = current(db, owner, key(data.get("id")))
+    row = current_homework(db, owner, key(data.get("id")))
     saved = db.execute("""
         SELECT label, submission AS text, filename, submitted_at::text AS "submittedAt"
         FROM homework_submission_links WHERE assignment_id=%s AND id=%s AND submitted_at IS NOT NULL

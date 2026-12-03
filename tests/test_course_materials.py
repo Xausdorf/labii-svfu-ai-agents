@@ -1,12 +1,17 @@
+import re
 from base64 import b64encode
+from http.client import HTTPConnection
 from io import BytesIO
+from secrets import token_urlsafe
 from unittest.mock import patch
 from uuid import uuid4
 
 from teaching_assistant.account_http import COOKIE
 from teaching_assistant.catalog_db import PostgresCatalog
+from teaching_assistant.contest_model import AccountModels
 from teaching_assistant.db import connect
 from teaching_assistant.local_model import LocalModel, ModelDirectory
+from teaching_assistant.provision_demo import provision_demo
 from web_fixture import WebWorkflowTestCase
 
 
@@ -34,6 +39,110 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         return self.request(session, "upload", {
             "courseId": course, "filename": filename, "content": b64encode(content.encode()).decode(),
         })["material"]
+
+    def test_requirements_clarify_the_course_off_day_and_link_to_the_selected_section(self):
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", AccountModels()))
+        self.enterContext(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError))
+        password = token_urlsafe(24)
+        provision_demo(self.dsn, password)
+        status, account, headers = self.call("/api/account/login", {"login": "demo", "password": password}, self.profile(False))
+        self.assertEqual(status, 200, account)
+        teacher = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        first = {"question": "Что сдавать по JOIN?", "day": "2026-12-03", "model": "demo"}
+        status, clarify, _ = self.call("/api/ask", first, teacher)
+        self.assertEqual(status, 200, clarify)
+        self.assertEqual({o["name"] for o in clarify["materialOptions"]}, {"Базы данных", "Анализ данных"})
+        self.assertFalse(clarify["sources"])
+        self.assertEqual([e["tool"] for e in clarify["trace"]], ["get_schedule"])
+        history = [{"role": "user", "content": first["question"]}, {"role": "assistant", "content": clarify["answer"]}]
+        for choice, source, expected in (({"question": "По анализу данных, пожалуйста"}, "analytics/guide#topic-4", "CSV"),
+                                          ({"question": "Выбираю «Анализ данных» для ПИ-22. Что сдавать по JOIN?"},
+                                           "analytics/guide#topic-4", "Тема 4"),
+                                          ({"materialCourse": "db"}, "db/practicum#practice-4", ".sql")):
+            status, result, _ = self.call("/api/ask", {**first, **choice, "history": history}, teacher)
+            self.assertEqual(status, 200, result)
+            self.assertEqual([s["source_id"] for s in result["sources"]], [source])
+            self.assertEqual([e["tool"] for e in result["trace"]], ["get_schedule", "search_course"])
+            self.assertIn(expected, result["answer"])
+            link = re.search(r"\]\((/api/materials\?source=[^)]*)\)", result["answer"])
+            self.assertIsNotNone(link, result)
+            connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+            try:
+                connection.request("GET", link[1], headers=teacher)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn(expected, response.read().decode())
+            finally:
+                connection.close()
+
+    def test_requirement_lookup_only_sees_current_user_materials_even_without_lessons(self):
+        teacher, colleague = self.profile(), self.profile()
+        source = None
+        for owner in (teacher, colleague):
+            subject = str(uuid4())
+            self.assertEqual(self.call("/api/subjects/create", {"id": subject, "name": "Алгебра"}, owner)[0], 200)
+            upload = self.upload(owner, course="subject:" + subject, filename="Семинар.md",
+                                 content="По теме графы сдайте рисунок." if owner == teacher else "Графы: сдайте отчёт.")
+            if owner == teacher:
+                source = upload["id"] + "#1"
+        question = {"question": "Что нужно сдать по теме графы?", "model": "demo"}
+        status, result, _ = self.call("/api/ask", question, teacher)
+        self.assertEqual(status, 200, result)
+        self.assertNotIn("materialOptions", result)
+        self.assertEqual([s["source_id"] for s in result["sources"]], [source])
+        self.assertIn("рисунок", result["answer"])
+        status, denied, _ = self.call("/api/ask", {**question, "materialCourse": "subject:" + subject}, teacher)
+        self.assertEqual(status, 200)
+        self.assertFalse(denied["sources"])
+
+    def test_conflicting_submission_formats_require_a_visible_section_of_the_chosen_course(self):
+        teacher, colleague = self.profile(), self.profile()
+        alternative = self.upload(teacher, course="db", filename="Дополнение.md", content="SQL JOIN. Сдайте работу в формате PDF.")
+        private = self.upload(colleague, course="db", content="SQL JOIN. Сдайте файл .docx.")
+        pdf_id = alternative["id"] + "#1"
+        sql_id = "db/practicum#practice-4"
+        prompt = {"day": "2026-12-03", "model": "demo", "question": "Что сдавать по JOIN?"}
+
+        def ask(**fields):
+            status, reply, _ = self.call("/api/ask", {**prompt, **fields}, teacher)
+            self.assertEqual(status, 200, reply)
+            return reply
+
+        self.assertEqual({o["id"] for o in ask()["materialOptions"]}, {"db", "analytics"})
+        for choice in ({"materialCourse": "db"}, {"question": "Что сдавать по JOIN для ИС-21?"},
+                       {"question": "Что нужно сдать группе ИС-21 по SQL JOIN?"}):
+            with self.subTest(choice=choice):
+                reply = ask(**choice)
+                self.assertIn("Какой источник использовать?", reply["answer"])
+                self.assertEqual({o["source"] for o in reply["materialOptions"]}, {sql_id, pdf_id})
+                self.assertEqual({s["source_id"] for s in reply["sources"]}, {sql_id, pdf_id})
+                self.assertEqual(len(re.findall(r"\]\(/api/materials\?source=", reply["answer"])), 2)
+                self.assertNotIn(".docx", reply["answer"])
+        for selected, expected in ((pdf_id, "PDF"), (sql_id, ".sql")):
+            reply = ask(materialCourse="db", materialSource=selected)
+            self.assertEqual([s["source_id"] for s in reply["sources"]], [selected])
+            self.assertIn(expected, reply["answer"])
+            self.assertNotIn("materialOptions", reply)
+        for unowned in ("analytics/guide#topic-4", private["id"] + "#1"):
+            self.assertFalse(ask(materialCourse="db", materialSource=unowned)["sources"])
+
+    def test_quoted_question_clarifies_course_in_chat_and_asks_about_conflicting_dates(self):
+        teacher = self.profile()
+        for question in ('«Что сдавать по JOIN?»', '“Что сдавать по JOIN?”', '"Что сдавать по JOIN?"'):
+            with self.subTest(question=question):
+                turn = {"question": question, "day": "2026-12-03", "model": "demo"}
+                status, result, _ = self.call("/api/ask", turn, teacher)
+                self.assertEqual(status, 200, result)
+                self.assertEqual({course["id"] for course in result["materialOptions"]}, {"db", "analytics"})
+                history = [{"role": "user", "content": question}, {"role": "assistant", "content": result["answer"]}]
+                status, result, _ = self.call("/api/ask", {**turn, "question": "По анализу данных", "history": history}, teacher)
+                self.assertEqual(status, 200, result)
+                self.assertEqual([source["source_id"] for source in result["sources"]], ["analytics/guide#topic-4"])
+
+        status, result, _ = self.call("/api/ask", {**turn, "question": "«Что сдавать по JOIN на 6 или 7 декабря?»"}, teacher)
+        self.assertEqual(status, 200, result)
+        self.assertIn("Уточните одну дату занятия", result["answer"])
+        self.assertTrue(result["calendarClarification"])
 
     def test_upload_and_preview_are_private_even_with_a_shared_course(self):
         teacher, colleague = self.profile(), self.profile()
@@ -91,7 +200,7 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         self.upload(teacher, course=course, filename="practice.md", content="Практика по агрегатным функциям.")
 
         status, result, _ = self.call("/api/ask", {
-            "model": "demo", "question": "Что сдавать по JOIN?", "day": "2026-12-11",
+            "model": "demo", "question": "Что сдавать по JOIN на занятии 11 декабря?", "day": "2026-12-11",
         }, teacher)
         self.assertEqual(status, 200, result)
         self.assertIn("в одном файле .sql", result["answer"])
@@ -113,7 +222,7 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), \
                 patch.object(LocalModel, "complete", side_effect=complete):
             status, result, _ = self.call("/api/ask", {
-                "model": "fixture", "question": "Что сдавать по JOIN?", "day": "2026-12-11",
+                "model": "fixture", "question": "Что сдавать по JOIN на занятии 11 декабря?", "day": "2026-12-11",
             }, teacher)
         self.assertEqual(status, 200, result)
         self.assertIn("в одном файле .sql", result["answer"])

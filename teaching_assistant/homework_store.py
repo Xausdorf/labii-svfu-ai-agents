@@ -1,12 +1,13 @@
 """Versioned homework and reviews. The account boundary supplies the current owner."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
-from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
+from .announcement_dates import replace_announcement_date
+from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
 from .course_materials import ACCOUNT_SOURCES
 from .courses import YAKUTSK
 
@@ -52,7 +53,16 @@ def criteria(value):
 
 
 def normalized_content(data):
+    kind = data.get("kind", "assignment")
+    if kind not in ("assignment", "announcement"):
+        raise AccountError("Проверьте тип записи.")
     due = data.get("dueAt")
+    pending_date = data.get("requestedDueDate")
+    if pending_date and not due:
+        try:
+            pending_date = date.fromisoformat(pending_date).isoformat()
+        except (TypeError, ValueError):
+            raise AccountError("Проверьте указанную дату сдачи.") from None
     if due:
         try:
             stamp = datetime.fromisoformat(due)
@@ -64,16 +74,22 @@ def normalized_content(data):
     ids = data.get("sourceIds", [])
     if not isinstance(ids, list) or len(ids) > 12:
         raise AccountError("Выберите до 12 источников.")
-    return {
+    content = {
         "title": text(data.get("title"), "Название", 180, required=True),
         "body": text(data.get("body", ""), "Условие", 8000),
         "format": text(data.get("format", ""), "Формат сдачи", 240),
         "dueAt": due or None,
+        **({"requestedDueDate": pending_date} if pending_date and not due else {}),
         "criteria": criteria(data.get("criteria", [])),
         "sourceIds": list(dict.fromkeys(text(item, "Источник", 500, required=True) for item in ids)),
         "lessonId": text(data.get("lessonId") or "", "Занятие", 128) or None,
         "aiDraft": data.get("aiDraft") is True,
     }
+    if kind == "announcement":
+        content.update(kind=kind, announcementDate=text(data.get("announcementDate", ""), "Дата или срок", 160),
+                       criteria=[], format="", dueAt=None)
+        content.pop("requestedDueDate", None)
+    return content
 
 
 def assignment(row):
@@ -105,6 +121,13 @@ def current(db, owner, identifier, *, allow_inactive_recipient=False):
     return row
 
 
+def current_homework(db, owner, identifier):
+    row = current(db, owner, identifier)
+    if row["content"].get("kind") == "announcement":
+        raise AccountError("Объявления не принимают работы.", 422, "announcement_no_submissions")
+    return row
+
+
 def verify_version(row, data):
     if type(data.get("version")) is not int or row["version"] != data["version"]:
         raise AccountError("Задание изменилось. Откройте актуальную версию.", 409, "homework_conflict",
@@ -116,6 +139,7 @@ def list_assignments(db, owner, data):
     rows = db.execute(RECIPIENTS + f"""
         SELECT DISTINCT ON (a.updated_at, a.id) a.id::text, a.subject_id::text AS "subjectId",
             a.content->>'title' AS title, a.content->>'dueAt' AS "dueAt", a.group_code AS "group",
+            COALESCE(a.content->>'kind', 'assignment') AS kind, a.content->>'announcementDate' AS "announcementDate",
             {RECIPIENT_NAME} AS course, CASE WHEN a.published_at IS NOT NULL THEN a.id::text END AS "publicationId"
         FROM homework_assignments a LEFT JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
         WHERE a.owner=%s AND (%s::uuid IS NULL OR a.subject_id=%s)
@@ -144,7 +168,10 @@ def save(db, owner, data, *, generated=False):
         existing = db.execute("SELECT id FROM homework_assignments WHERE id=%s AND owner=%s",
                               (identifier, owner)).fetchone()
         if existing and generated:
-            return {"assignment": assignment(current(db, owner, identifier))}
+            stored = assignment(current(db, owner, identifier))
+            if stored.get("kind", "assignment") != data.get("kind", "assignment"):
+                raise AccountError("Запрос уже связан с другой записью.", 409, "publication_kind_mismatch")
+            return {"assignment": stored}
         if existing:
             verify_version(current(db, owner, identifier), data)
     else:
@@ -152,12 +179,31 @@ def save(db, owner, data, *, generated=False):
         verify_version(original, data)
         if original["published_at"]:
             raise AccountError("Опубликованное задание можно скопировать в черновик.", 409, "homework_published")
+        kind = original["content"].get("kind", "assignment")
+        if data.get("kind", kind) != kind:
+            raise AccountError("Тип сохранённой записи изменить нельзя.", 409, "publication_kind_mismatch")
+        if kind == "announcement":
+            data = {**data, "kind": kind, "announcementDate":
+                    data.get("announcementDate", original["content"].get("announcementDate", ""))}
+        if "requestedDueDate" not in data:
+            data = {**data, "requestedDueDate": original["content"].get("requestedDueDate")}
     content = normalized_content(data)
     subject = key(data["subjectId"]) if data.get("subjectId") else None
     if subject and not db.execute("SELECT 1 FROM subjects WHERE owner=%s AND id=%s", (owner, subject)).fetchone():
         raise AccountError("Предмет недоступен.", 404, "subject_unavailable")
     course = text(data.get("courseId"), "Курс", 180, required=True)
     group = text(data.get("group"), "Группа", 80, required=True)
+    if generated:
+        if data.get("plan"):
+            content["plan"] = data["plan"]
+            content["learningOutcomes"] = data.get("learningOutcomes", [])
+    elif version and course == original["course_id"] and group == original["group_code"]:
+        previous = original["content"]
+        if content["lessonId"] == previous.get("lessonId"):
+            if previous.get("plan"):
+                content["plan"] = previous["plan"]
+                if previous.get("learningOutcomes"):
+                    content["learningOutcomes"] = previous["learningOutcomes"]
     require_recipient(db, owner, course, group)
     actual = db.execute(ACCOUNT_SOURCES + """
         SELECT source_id FROM material_sources WHERE course_id=%s AND source_id=ANY(%s)
@@ -190,41 +236,18 @@ def delete(db, owner, data):
 
 
 def _require_publishable(content):
-    fields = {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"}
+    fields = ({"body": "Текст объявления"} if content.get("kind") == "announcement" else
+              {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"})
     missing = [label for field, label in fields.items() if not content[field]]
     if missing:
         raise AccountError("Заполните поля для публикации: " + ", ".join(missing) + ".", 422, "homework_incomplete")
 
 
-def _publish(db, row, content):
-    changed = content != row["content"]
-    token = row["confirmation"] if not changed else None
-    stamp = db.execute("""
-        UPDATE homework_assignments SET content=%s, version=version+%s, confirmation=%s,
-            published_at=clock_timestamp(), updated_at=clock_timestamp()
-        WHERE id=%s RETURNING content, version, published_at
-    """, (Jsonb(content), int(changed), token or uuid4(), row["id"])).fetchone()
-    row.update(stamp)
-
-
-def _next_lesson_due(db, owner, row, now):
-    lesson = db.execute(OWNER_CATALOG + SCHEDULE_ROWS + """
-        WHERE l.course_id=%s AND l.starts_at>%s
-            AND lower(l.group_code COLLATE pg_catalog."und-x-icu")=lower(%s COLLATE pg_catalog."und-x-icu")
-            AND l.starts_at>=COALESCE(
-                (SELECT ends_at FROM lessons WHERE id=%s AND course_id=l.course_id
-                 AND lower(group_code COLLATE pg_catalog."und-x-icu")=lower(l.group_code COLLATE pg_catalog."und-x-icu")), %s)
-        ORDER BY l.starts_at LIMIT 1
-    """, (owner, row["course_id"], now, row["group_code"], row["content"]["lessonId"], now)).fetchone()
-    if lesson:
-        return lesson["start"].astimezone(YAKUTSK).isoformat()
-    raise AccountError("В расписании нет следующего занятия по этому курсу для "
-                       f"{row['group_code']}. Укажите срок сдачи в команде «Опубликуй до 6 декабря в 18:00».",
-                       422, "homework_no_next_lesson")
-
-
-def publish_from_chat(db, owner, data):
+def preview_from_chat(db, owner, data):
     row = current(db, owner, key(data.get("id")))
+    kind = row["content"].get("kind", "assignment")
+    if data.get("expectedKind") and data["expectedKind"] != kind:
+        raise AccountError("Проверьте тип выбранного черновика.", 422, "homework_kind_mismatch")
     groups = data["groups"]
     if groups and groups != (row["group_code"].upper(),):
         raise AccountError(f"Это задание предназначено для {row['group_code']}. "
@@ -234,16 +257,36 @@ def publish_from_chat(db, owner, data):
         return {"assignment": assignment(row), "alreadyPublished": True}
     if data["version"] is not None:
         verify_version(row, data)
-    due = data["dueAt"] or row["content"]["dueAt"] or _next_lesson_due(db, owner, row, data["now"])
-    content = {**row["content"], "dueAt": due}
-    _require_publishable(content)
-    _publish(db, row, content)
-    return {"assignment": assignment(row), "alreadyPublished": False}
+    content = row["content"].copy()
+    if kind == "announcement":
+        if data.get("announcementDate"):
+            previous_date = content.get("announcementDate")
+            if previous_date and previous_date != data["announcementDate"]:
+                for field in ("title", "body"):
+                    content[field] = replace_announcement_date(content[field], previous_date, data["announcementDate"])
+            content["announcementDate"] = data["announcementDate"]
+    elif data["dueAt"]:
+        content["dueAt"] = data["dueAt"]
+        content.pop("requestedDueDate", None)
+    elif data.get("requestedDueDate"):
+        content.update(dueAt=None, requestedDueDate=data["requestedDueDate"])
+    if content != row["content"]:
+        row.update(db.execute("""
+            UPDATE homework_assignments SET content=%s, version=version+1, confirmation=NULL,
+                updated_at=clock_timestamp() WHERE id=%s RETURNING content, version
+        """, (Jsonb(content), row["id"])).fetchone())
+    if content.get("requestedDueDate") and not content["dueAt"]:
+        return {"assignment": assignment(row), "needsDueTime": True}
+    return prepare_preview(db, row)
 
 
 def preview(db, owner, data):
     row = current(db, owner, key(data.get("id")))
     verify_version(row, data)
+    return prepare_preview(db, row)
+
+
+def prepare_preview(db, row):
     if row["published_at"]:
         return {"assignment": assignment(row)}
     _require_publishable(row["content"])
@@ -265,7 +308,10 @@ def confirm(db, owner, data):
     if not row["confirmation"] or str(row["confirmation"]) != data.get("token"):
         raise AccountError("Откройте предпросмотр заново и проверьте актуальную версию.", 409, "homework_stale")
     if not row["published_at"]:
-        _publish(db, row, row["content"])
+        row.update(db.execute("""
+            UPDATE homework_assignments SET published_at=clock_timestamp(), updated_at=clock_timestamp()
+            WHERE id=%s RETURNING published_at
+        """, (row["id"],)).fetchone())
     return {"assignment": assignment(row)}
 
 
@@ -293,7 +339,7 @@ def review_record(row):
 
 
 def get_review(db, owner, data):
-    row = current(db, owner, key(data.get("assignmentId")))
+    row = current_homework(db, owner, key(data.get("assignmentId")))
     saved = db.execute("SELECT * FROM homework_reviews WHERE id=%s AND assignment_id=%s",
                        (key(data.get("id")), row["id"])).fetchone()
     if not saved:
@@ -302,7 +348,7 @@ def get_review(db, owner, data):
 
 
 def save_review(db, owner, data):
-    row = current(db, owner, key(data.get("assignmentId")))
+    row = current_homework(db, owner, key(data.get("assignmentId")))
     identifier = key(data.get("id"))
     saved = db.execute("SELECT * FROM homework_reviews WHERE id=%s AND assignment_id=%s",
                        (identifier, row["id"])).fetchone()
@@ -338,7 +384,7 @@ def save_review(db, owner, data):
 HOMEWORK_ACTIONS = {
     "homework_list": list_assignments, "homework_detail": detail, "homework_save": save, "homework_delete": delete,
     "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
-    "homework_publish_chat": publish_from_chat,
+    "homework_preview_chat": preview_from_chat,
     "homework_get_review": get_review, "homework_save_review": save_review,
     "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),
 }
