@@ -1,6 +1,7 @@
 """Provider test double for the assignment, review and announcement workflows."""
 
 import json
+import re
 
 from .dry_model import DryModel, _call
 
@@ -18,22 +19,29 @@ class ClassroomFixtureModel:
             results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
             if not results:
                 schedule = next(tool["function"] for tool in tools if tool["function"]["name"] == "get_schedule")
+                question = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+                args = {"include_lesson_plan": bool(re.search(r"\bплан\b|подготовь практику", question, re.I))}
                 if "use_previous_lesson" in schedule["parameters"]["properties"]:
-                    return _call("get_schedule", use_previous_lesson=True)
-                return _call("get_schedule")
+                    args["use_previous_lesson"] = True
+                return _call("get_schedule", **args)
             lesson = results[0]
             if len(results) == 1:
                 return _call("search_course", course_id=lesson["course_id"])
             sources = results[1]["sources"]
-            exercise = sources[0]["text"] if sources else "Запишите решение и объясните его."
-            minutes = lesson["duration_minutes"]
-            intro = min(10, minutes // 2)
-            plan = [{"title": "Практика", "activity": "Выполнить упражнение и обсудить решение.", "minutes": minutes - intro}]
-            if intro:
-                plan.insert(0, {"title": "Разбор условия", "activity": "Определить цель работы.", "minutes": intro})
-            return _call("save_draft", lesson_id=lesson["id"], title=lesson["topic"], body=exercise, format="",
-                         criteria=[], plan=plan,
-                         learningOutcomes=[f"Решить упражнение по теме «{lesson['topic']}» и объяснить результат"])
+            exercise = "Запишите решение и объясните его."
+            if sources:
+                sentences = re.split(r"(?<=[.!?])\s+|\n+", sources[0]["text"])
+                exercise = " ".join(line for line in sentences if not re.search(r"\d+\s+балл", line, re.I)) or exercise
+            draft = dict(lesson_id=lesson["id"], title=lesson["topic"], body=exercise, format="",
+                         criteria=[{"title": "Обоснование решения", "max": 4}])
+            if "duration_minutes" in lesson:
+                minutes = lesson["duration_minutes"]
+                intro = min(10, minutes // 2)
+                plan = [{"title": "Практика", "activity": "Выполнить упражнение и обсудить решение.", "minutes": minutes - intro}]
+                if intro:
+                    plan.insert(0, {"title": "Разбор условия", "activity": "Определить цель работы.", "minutes": intro})
+                draft.update(plan=plan, learningOutcomes=[f"Решить упражнение по теме «{lesson['topic']}» и объяснить результат"])
+            return _call("save_draft", **draft)
         if not kwargs.get("json_mode"):
             return {"role": "assistant", "content": "Проверьте материал курса."}
         data = json.loads(messages[-1]["content"])

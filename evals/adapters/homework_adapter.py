@@ -62,7 +62,7 @@ def ask_homework(catalog, question, model, tools, trace):
         saved = invoke(
             "save_draft", save_draft, kind="assignment", course_id=data["courseId"], group=data["group"],
             text=homework["body"], due_at=homework["dueAt"], source_ids=homework["sourceIds"],
-            plan=data["plan"], criteria=homework["criteria"],
+            plan=data.get("plan", []), criteria=homework["criteria"],
         )
         return {**data, **homework, "version": saved["version"]}
 
