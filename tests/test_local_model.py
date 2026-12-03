@@ -60,7 +60,7 @@ class LocalModelTests(unittest.TestCase):
         question = "Сопоставь требования по JOIN для ИС-21 и ПИ-22. Что сдавать каждой группе?"
         model = LocalModel("gigachat-local")
         replies = iter([
-            {"tool_calls": [tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "groups": ["ИС-21", "ПИ-22"]})]},
+            {"tool_calls": [tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})]},
             {"tool_calls": [tool_call("db", "search_course", {"course_id": "db", "query": "JOIN"})]},
             {"tool_calls": [tool_call("analytics", "search_course", {"course_id": "analytics", "query": "JOIN"})]},
             {"content": "ИС-21 сдаёт SQL-файл, ПИ-22 сдаёт CSV."},

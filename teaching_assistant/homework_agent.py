@@ -20,11 +20,20 @@ FILE_FORMATS = re.compile(
     r"\b(sql)-файл|\.(sql|pdf|csv|docx)\b|\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))\s+(sql|pdf|csv|docx)\b",
     re.I,
 )
+DATE_TOKEN = rf"(?:{ISO.pattern}|{MONTH.pattern}|{NUMERIC.pattern}|{RELATIVE.pattern}|{DAY_OF_MONTH.pattern}|{WEEKDAY.pattern})"
+DATE_EXPRESSION = (
+    rf"(?:\b\d{{1,2}}(?:\s+(?:и|или|по)\s+|\s*[–—-]\s*))?{DATE_TOKEN}"
+    rf"(?:\s+(?:и|или|по)\s+{DATE_TOKEN})*(?:\s+(?:этого|следующего|прошлого)\s+месяца)?"
+)
+LESSON_DATE = re.compile(
+    rf"(?:\b(?:на|занятие|урок|пару|практику)|{GROUP.pattern})\s+(?P<date>{DATE_EXPRESSION})(?!\s*%)",
+    re.I,
+)
 DEADLINE = re.compile(
     r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
-    rf"(?P<date>{MONTH.pattern}|{ISO.pattern}|{NUMERIC.pattern}|{RELATIVE.pattern}|{DAY_OF_MONTH.pattern}|{WEEKDAY.pattern})"
+    rf"(?P<date>{DATE_EXPRESSION})"
     r"(?:\s*(?:г(?:ода|\.)?\s*)?(?:в\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})\b"
-    r"(?:\s*(?P<offset>Z|[+-]\d{2}:\d{2}|по\s+Москве|МСК))?)?",
+    r"(?:\s*(?P<offset>Z|[+-]\d{2}:\d{2}|(?:по\s+)?(?:UTC|Москве|МСК|Якутску)))?)?",
     re.I,
 )
 SQL_DATA = re.compile(r"/\*[\s\S]*?\*/|--[^\n]*|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
@@ -147,15 +156,21 @@ def _deadline_clause(question):
 
 
 def _due_at(match, anchor):
-    if match is None or match["hour"] is None:
+    if match is None:
         return None
     try:
         day = calendar_date(match["date"], anchor, allow_day_of_month=True)
         if day is None:
             raise ValueError
-        offset = (match["offset"] or "+09:00").upper()
-        if offset.startswith(("ПО", "МСК")):
+        if match["hour"] is None:
+            return None
+        offset = (match["offset"] or "+09:00").upper().split()[-1]
+        if offset in {"МОСКВЕ", "МСК"}:
             offset = "+03:00"
+        elif offset == "ЯКУТСКУ":
+            offset = "+09:00"
+        elif offset == "UTC":
+            offset = "+00:00"
         elif offset.startswith(("+", "-")) and int(offset[-2:]) >= 60:
             raise ValueError
         hour = int(match["hour"])
@@ -192,7 +207,8 @@ def draft_reply(catalog, payload, model, day, save):
     if due_clause:
         lesson_question = question[:due_clause.start()] + " " + question[due_clause.end():]
     try:
-        lesson_day = calendar_date(lesson_question, anchor, allow_day_of_month=True) or anchor
+        explicit_dates = " или ".join(match["date"] for match in LESSON_DATE.finditer(lesson_question))
+        lesson_day = calendar_date(explicit_dates, anchor, allow_day_of_month=True) or anchor
     except CalendarDateQuestion as error:
         return _reply(str(error))
     lessons = catalog.get_schedule(day=lesson_day.isoformat(), group=group)

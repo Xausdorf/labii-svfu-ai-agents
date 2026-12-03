@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from teaching_assistant.account_errors import AccountError
 from teaching_assistant.courses import Catalog
 from teaching_assistant.homework_agent import draft_reply
 
@@ -60,6 +61,24 @@ class HomeworkLessonDates(unittest.TestCase):
         assignment, = self.saved
         self.assertEqual(assignment["lessonId"], "first-lesson")
         self.assertEqual(assignment["dueAt"], "2026-12-10T18:00:00+09:00")
+
+    def test_numeric_value_in_exercise_does_not_change_lesson_date(self):
+        self.reply("Подготовь задание по нормализации для Э-12. Добавь значение 6.12 и дату 6 декабря в исходные данные.")
+
+        assignment, = self.saved
+        self.assertEqual(assignment["lessonId"], "first-lesson")
+        self.assertIsNone(assignment["dueAt"])
+
+    def test_deadline_must_be_unambiguous_and_use_its_time_zone(self):
+        for clause in ("до 31 февраля", "10 декабря или 6 декабря в 18:00"):
+            with self.subTest(clause=clause), self.assertRaises(AccountError):
+                self.reply(f"Подготовь задание для Э-12. Срок сдачи {clause}.")
+        self.assertEqual(self.saved, [])
+
+        self.reply("Подготовь задание по нормализации для Э-12 на 06.12. Срок сдачи 10 декабря в 18:00 по UTC.")
+        assignment, = self.saved
+        self.assertEqual(assignment["lessonId"], "later-lesson")
+        self.assertEqual(assignment["dueAt"], "2026-12-11T03:00:00+09:00")
 
     def test_ambiguous_lesson_date_asks_before_saving(self):
         reply = self.reply("Подготовь практику для Э-12 на 6 или 7 декабря.")

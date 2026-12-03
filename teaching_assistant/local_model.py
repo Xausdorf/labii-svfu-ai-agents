@@ -370,6 +370,12 @@ class LocalModel:
                     raise LocalModelError("Модель вернула некорректный tool_call.") from error
                 messages.append({**message, "tool_calls": normalized_calls})
             last_id, action = pending.popleft()
+            if len(comparison_groups) > 1 and action.name == "get_schedule" and isinstance(action.arguments, dict):
+                arguments = action.arguments.copy()
+                supplied_group = arguments.get("group")
+                if isinstance(supplied_group, str) and supplied_group.strip():
+                    arguments.pop("group")
+                action = replace(action, arguments=arguments, argument_overrides={"groups": list(comparison_groups)})
             if deck_request:
                 if action.name == "get_schedule" and deck_group:
                     action = replace(action, argument_overrides={"group": deck_group})
