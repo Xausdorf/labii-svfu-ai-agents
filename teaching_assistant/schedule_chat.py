@@ -9,6 +9,10 @@ from .courses import CourseCatalog, reference_time, schedule_end
 from .harness import Call
 
 
+ROLLING_WEEK = re.compile(r"\b(?:(?:на|в)\s+(?:(?:ближайш|следующ)\w*\s+)?"
+                          r"|за\s+ближайш\w*\s+)(?:семь|7)\s+дней\b")
+
+
 def course_filter(question: str, courses) -> str | None:
     def name_words(text: str) -> list[str]:
         return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
@@ -25,7 +29,7 @@ def course_filter(question: str, courses) -> str | None:
     requested = re.search(r"\b(?:курсу|курса|дисциплине|предмету)\s+[«\"]?([\w-]+)", question)
     if requested:
         return requested[1]
-    requested = re.search(r"\b(?:расписание|пары|пара|занятия|занятие|неделю|завтра|сегодня)\s+по\s+[«\"]?([\w-]+)", question)
+    requested = re.search(r"\b(?:расписание|пары|пара|занятия|занятие|неделю|дней|завтра|сегодня)\s+по\s+[«\"]?([\w-]+)", question)
     if requested and not requested[1].startswith(("расписани", "групп", "дням", "времени")):
         return requested[1]
     return None
@@ -63,7 +67,10 @@ def schedule_call(
     if course_id:
         filters["course_id"] = course_id
     try:
-        day = calendar_date(period_words, day) or day
+        day = calendar_date(ROLLING_WEEK.sub("", period_words), day) or day
+        if ROLLING_WEEK.search(words):
+            schedule_end(day, 7)
+            return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
         if nearest:
             after = reference_time(day, now).isoformat()
             return Call("get_next_lesson", {"after": after, **filters})

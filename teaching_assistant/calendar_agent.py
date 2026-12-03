@@ -201,14 +201,12 @@ def _matching_lessons(source, source_day, nearest, select_text, group, now, cata
     return rows
 
 
-def calendar_mutation(question, day: date, catalog, model=None, *, history=(), group=None, now=None):
+def calendar_mutation(question, day: date, catalog, model=None, *, history=(), group=None, now=None,
+                      select_model=None):
     """Resolve the user's target, then propose a change; never change the calendar here."""
     question = question.replace("‑", "-").replace("–", "-")
     command, supplements = question, []
     action = _operation(command)
-    if action == "multiple":
-        return _reply("Опишите изменение одного занятия, указав дату, предмет или группу. "
-                      "Для добавления расписания целиком прикрепите файл.")
     if not action:
         if len(question) > 300 or "?" in question or re.match(r"\s*(?:покажи|расскажи|напиши|объясни|не надо|отмена)\b", question, re.I):
             return None
@@ -216,6 +214,11 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
         if not command:
             return None
         action = _operation(command)
+    if select_model is not None:
+        model = select_model()
+    if action == "multiple":
+        return _reply("Опишите изменение одного занятия, указав дату, предмет или группу. "
+                      "Для добавления расписания целиком прикрепите файл.")
 
     def clarify(detail):
         return _reply(f"Уточните {detail} для изменения календаря.", clarification=True)
