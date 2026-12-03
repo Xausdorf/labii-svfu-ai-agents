@@ -1,8 +1,9 @@
 <script setup>
-import { nextTick, onMounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import { readSubmissionFile, submissionLimit } from "../submission-file.js";
 
-const token = window.location.hash.slice(1);
+let token = "";
+let generation = 0;
 const assignment = ref(null);
 const state = ref("loading");
 const error = ref("");
@@ -30,7 +31,13 @@ async function call(action, fields = {}) {
 }
 
 async function start() {
+  const active = ++generation;
+  token = window.location.hash.slice(1);
   error.value = "";
+  assignment.value = null;
+  body.value = "";
+  filename.value = "";
+  busy.value = false;
   state.value = "loading";
   if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) {
     state.value = "unavailable";
@@ -38,9 +45,11 @@ async function start() {
   }
   try {
     const data = await call("view");
+    if (active !== generation) return;
     assignment.value = data.assignment;
     state.value = data.status;
   } catch (problem) {
+    if (active !== generation) return;
     state.value = problem.status === 404 ? "unavailable" : "retry";
   }
 }
@@ -49,35 +58,40 @@ async function attach(event) {
   const file = event.target.files[0];
   event.target.value = "";
   if (!file || busy.value) return;
+  const active = generation;
   busy.value = true;
   error.value = "";
   try {
     const work = await readSubmissionFile(file);
+    if (active !== generation) return;
     body.value = work.text;
     filename.value = work.filename;
   } catch (problem) {
-    error.value = problem.message;
+    if (active === generation) error.value = problem.message;
   } finally {
-    busy.value = false;
+    if (active === generation) busy.value = false;
   }
 }
 
 async function submit() {
   if (busy.value || !body.value.trim()) return;
+  const active = generation;
   busy.value = true;
   error.value = "";
   try {
     const saved = await call("work", { text: body.value, filename: filename.value });
+    if (active !== generation) return;
     state.value = saved.status;
     body.value = "";
     filename.value = "";
     await nextTick();
     result.value?.focus();
   } catch (problem) {
+    if (active !== generation) return;
     if (problem.status === 404) state.value = "unavailable";
     else error.value = problem.status ? problem.message : "Связь прервалась. Повторите отправку, чтобы проверить результат.";
   } finally {
-    busy.value = false;
+    if (active === generation) busy.value = false;
   }
 }
 
@@ -86,7 +100,14 @@ function dueDate(value) {
   return day + "." + month + "." + year + ", " + value.slice(11, 16) + " по Якутску";
 }
 
-onMounted(start);
+onMounted(() => {
+  window.addEventListener("hashchange", start);
+  start();
+});
+onUnmounted(() => {
+  generation++;
+  window.removeEventListener("hashchange", start);
+});
 </script>
 
 <template>
