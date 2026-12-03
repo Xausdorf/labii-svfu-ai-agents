@@ -144,7 +144,7 @@ class ScheduleImportTests(unittest.TestCase):
         self.assertTrue(invented["warnings"])
         offline = import_schedule(document, display_name="John Smith")
         self.assertFalse(offline["calendarChanges"])
-        self.assertIn("модель", offline["warnings"][0])
+        self.assertIn("таблица с заголовками", offline["warnings"][0])
 
     def test_rejects_invalid_file_or_oversized_encoded_payload(self):
         invalid = [file("test.xlsm", b"x"), file("test.xlsx", b"invalid"), file("test.pdf", b"not pdf"),

@@ -59,7 +59,7 @@ function snapshot(chat) {
     revision: chat.revision, subjectId: chat.subjectId };
 }
 
-export function useChatHistory(request, defaultModel) {
+export function useChatHistory(request, defaultModel = () => null) {
   const profile = ref(null);
   const chats = ref([]);
   const subjects = ref([]);

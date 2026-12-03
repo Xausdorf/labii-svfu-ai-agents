@@ -50,6 +50,16 @@ class PostgresCatalog(CourseCatalog):
             raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
         return rows[0]["display_name"]
 
+    def request_profile(self, expected_owner: str | None = None) -> dict[str, bool]:
+        rows = self._read("""SELECT v.owner, p.login IS NULL AS guest,
+            EXISTS (SELECT 1 FROM demo_accounts d WHERE d.profile_id=v.owner) AS demo
+            FROM viewer v JOIN profiles p ON p.id=v.owner""")
+        if expected_owner is not None and (not rows or rows[0]["owner"] != expected_owner):
+            raise AccountError("Активный профиль изменился. Обновите страницу.", 409, "account_changed")
+        if not rows:
+            return {"guest": True, "demo": False}
+        return {"guest": rows[0]["guest"], "demo": rows[0]["demo"]}
+
     def memory_context(self, subject_id=None, expected_owner=None) -> list[dict]:
         """Read only current-session notes applicable to this subject, specific notes first."""
         if self.token_hash is None and expected_owner is None:
@@ -123,36 +133,40 @@ class PostgresCatalog(CourseCatalog):
 
 
 def seed_demo(dsn: str) -> None:
+    with connect(dsn) as db:
+        seed_catalog_examples(db)
+
+
+def seed_catalog_examples(db) -> None:
     data_dir = Path(__file__).resolve().parents[1] / "demo"
     lessons = json.loads((data_dir / "schedule.json").read_text(encoding="utf-8"))
     materials = json.loads((data_dir / "materials.json").read_text(encoding="utf-8"))
-    with connect(dsn) as db:
-        courses = {row["course_id"]: row["course"] for row in lessons}
-        for course_id, name in courses.items():
-            db.execute("""INSERT INTO catalog_courses(id, name, public_demo) VALUES (%s, %s, true)
-                          ON CONFLICT (id) DO NOTHING""", (course_id, name))
-            # A private course may already own a fixture identifier; never publish or modify it.
-            course = db.execute("SELECT public_demo FROM catalog_courses WHERE id=%s FOR SHARE", (course_id,)).fetchone()
-            if not course["public_demo"]:
-                continue
-            for row in (row for row in lessons if row["course_id"] == course_id):
-                group = row["group"]
-                db.execute("INSERT INTO catalog_groups(code) VALUES (%s) ON CONFLICT DO NOTHING", (group,))
-                db.execute("INSERT INTO catalog_course_groups VALUES (%s, %s) ON CONFLICT DO NOTHING", (course_id, group))
-                db.execute("""
-                    INSERT INTO catalog_lessons(seed_key, course_id, group_code, starts_at, ends_at, topic, kind, room)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (seed_key) DO NOTHING
-                """, (f"{course_id}/{group}/{row['start']}", course_id, group, _lesson_time(row["start"]),
-                      _lesson_time(row["end"]), row["topic"], row["kind"], row["room"]))
-            for section in materials.get(course_id, []):
-                doc_id = section["source_id"].split("#")[0]
-                db.execute("""INSERT INTO catalog_documents(id, course_id, title) VALUES (%s, %s, %s)
-                              ON CONFLICT (id) DO NOTHING""", (doc_id, course_id, section["document"]))
-                db.execute("""
-                    INSERT INTO catalog_sections(source_id, document_id, heading, content)
-                    SELECT %s, id, %s, %s FROM catalog_documents WHERE id = %s AND course_id = %s
-                    ON CONFLICT (source_id) DO NOTHING
-                """, (section["source_id"], section["section"], section["text"], doc_id, course_id))
+    courses = {row["course_id"]: row["course"] for row in lessons}
+    for course_id, name in courses.items():
+        db.execute("""INSERT INTO catalog_courses(id, name, public_demo) VALUES (%s, %s, true)
+                      ON CONFLICT (id) DO NOTHING""", (course_id, name))
+        # A private course may already own a fixture identifier; never publish or modify it.
+        course = db.execute("SELECT public_demo FROM catalog_courses WHERE id=%s FOR SHARE", (course_id,)).fetchone()
+        if not course["public_demo"]:
+            continue
+        for row in (row for row in lessons if row["course_id"] == course_id):
+            group = row["group"]
+            db.execute("INSERT INTO catalog_groups(code) VALUES (%s) ON CONFLICT DO NOTHING", (group,))
+            db.execute("INSERT INTO catalog_course_groups VALUES (%s, %s) ON CONFLICT DO NOTHING", (course_id, group))
+            db.execute("""
+                INSERT INTO catalog_lessons(seed_key, course_id, group_code, starts_at, ends_at, topic, kind, room)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (seed_key) DO NOTHING
+            """, (f"{course_id}/{group}/{row['start']}", course_id, group, _lesson_time(row["start"]),
+                  _lesson_time(row["end"]), row["topic"], row["kind"], row["room"]))
+        for section in materials.get(course_id, []):
+            doc_id = section["source_id"].split("#")[0]
+            db.execute("""INSERT INTO catalog_documents(id, course_id, title) VALUES (%s, %s, %s)
+                          ON CONFLICT (id) DO NOTHING""", (doc_id, course_id, section["document"]))
+            db.execute("""
+                INSERT INTO catalog_sections(source_id, document_id, heading, content)
+                SELECT %s, id, %s, %s FROM catalog_documents WHERE id = %s AND course_id = %s
+                ON CONFLICT (source_id) DO NOTHING
+            """, (section["source_id"], section["section"], section["text"], doc_id, course_id))
 
 
 if __name__ == "__main__":

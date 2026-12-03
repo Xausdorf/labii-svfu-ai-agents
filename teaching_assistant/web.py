@@ -1,4 +1,4 @@
-"""Локальный веб-интерфейс к инструментам преподавателя."""
+"""Веб-интерфейс ассистента преподавателя."""
 
 import argparse
 import json
@@ -24,16 +24,18 @@ from .accounts import AccountError, AccountStore, _chat_id
 from .calendar_agent import calendar_mutation
 from .chat_attachments import ChatAttachments
 from .catalog_db import PostgresCatalog
+from .contest_model import AccountModels, ContestHTTPError, ContestUnavailable
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import database_url
 from .demo import DEMO_DAY
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
-from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
+from .local_model import DEFAULT_URL, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .presentation_agent import presentation_turn
+from .presentation_store import presentation_uuid
 from .presentations import PresentationFormatError, generate_presentation
 from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
 from .schedule_import import import_schedule, read_attachment
@@ -256,20 +258,36 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
 
 
 class Handler(BaseHTTPRequestHandler):
-    models = ModelDirectory()
-    clock_mode = "demo"
+    models = AccountModels()
+    clock_mode = "live"
     public_origin: str | None = None
     presentations = PresentationDownloads()
     generating_decks = set()
     deck_lock = Lock()
 
-    def run_presentation_turn(self, payload):
+    def account_mode(self, catalog):
+        profile = catalog.request_profile(self.headers.get("X-Account-Id"))
+        if profile["guest"]:
+            return "guest"
+        return "demo" if profile["demo"] else self.models.mode
+
+    def assign_model(self, payload):
+        if isinstance(self.models, AccountModels):
+            mode = self.account_mode(self.catalog())
+            if mode == "guest":
+                raise AccountError("Войдите в аккаунт, чтобы обратиться к ассистенту.", 401, "login_required")
+            payload["model"] = "demo" if mode == "demo" else self.models.user_choice(payload.get("model"))
+        elif "model" not in payload:
+            payload["model"] = self.models.default.identifier if self.models.default else "demo"
+
+    def request_clock(self, mode):
+        return "demo" if isinstance(self.models, AccountModels) and mode == "demo" else self.clock_mode
+
+    def run_presentation_turn(self, payload, *, use_saved_model=False):
         store = AccountStore(database_url())
         token, owner = session_token(self.headers), self.headers.get("X-Account-Id")
-        state, _ = store.request("begin_presentation_turn", token, payload, owner)
-        if state["done"]:
-            return {key: state[key] for key in ("chat", "presentation")}
-        key = owner, state["chat"]["id"]
+        payload = {**payload, "explicitModel": not use_saved_model}
+        key = owner, presentation_uuid(payload.get("chatId"))
         with self.deck_lock:
             if key in self.generating_decks:
                 raise AccountError("Презентация ещё готовится. Повторите запрос чуть позже.", 409, "presentation_busy")
@@ -277,6 +295,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise AccountError("Сейчас готовятся другие презентации. Повторите чуть позже.", 429)
             self.generating_decks.add(key)
         try:
+            state, _ = store.request("begin_presentation_turn", token, payload, owner)
+            if state["done"]:
+                return {field: state[field] for field in ("chat", "presentation")}
+            if use_saved_model and isinstance(self.models, AccountModels) and payload["model"] != "demo":
+                payload["model"] = self.models.user_choice(state["chat"].get("modelId"))
             notes = self.read_memory(state["chat"]["subjectId"]) if payload["model"] != "demo" else ()
             slides, answer = presentation_turn(state, payload["question"].strip(), payload["model"], self.models, notes)
             result, _ = store.request("finish_presentation_turn", token, {**payload, "slides": slides, "answer": answer}, owner)
@@ -351,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if not doc.dialogue:
                     doc.dialogue.extend(history)
-                day = server_time(self.clock_mode).date().isoformat()
+                day = server_time(self.request_clock(payload.get("model"))).date().isoformat()
                 response = discuss_attachment(doc, question, display_name, model, day)
                 if response is not None:
                     doc.remember(question, response["answer"])
@@ -447,21 +470,33 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
             return
-        if url.path == "/api/models":
+        if url.path == "/api/models" and not isinstance(self.models, AccountModels):
             self.json_reply(200, self.models.options())
             return
-        if url.path in ("/api/workspace", "/api/calendar"):
+        if url.path in ("/api/workspace", "/api/calendar", "/api/models"):
             try:
                 query = parse_qs(url.query, keep_blank_values=True)
+                catalog = self.catalog()
                 if url.path == "/api/calendar":
-                    result = calendar(self.catalog(), query)
+                    result = calendar(catalog, query)
                 else:
                     day = query.get("day", [None])[0]
-                    result = workspace(self.catalog(), day, self.models.default, clock_mode=self.clock_mode)
+                    if isinstance(self.models, AccountModels):
+                        mode = self.account_mode(catalog)
+                        identifier = self.models.default_id if mode in ("contest", "local") else None
+                        if url.path == "/api/models":
+                            result = self.models.options(mode)
+                        else:
+                            result = workspace(catalog, day, clock_mode=self.request_clock(mode))
+                            result.update(mode=mode, model=identifier)
+                    else:
+                        result = workspace(catalog, day, self.models.default, clock_mode=self.clock_mode)
                 self.json_reply(200, result)
+            except AccountError as error:
+                self.json_reply(error.status, {"error": str(error), "code": error.code})
             except ValueError as error:
                 self.json_reply(400, {"error": str(error)})
-            except OSError:
+            except (OSError, psycopg.Error):
                 self.json_reply(503, {"error": "Учебные данные сейчас недоступны."})
             return
         if (url.path in ("/", "/hero.webp", "/licenses/google-sans.txt", "/licenses/google-sans-flex.txt")
@@ -481,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json_reply(404, {"error": "Страница не найдена."})
 
     def do_POST(self) -> None:
-        if handle_account_request(self, public_origin=self.public_origin):
+        if handle_account_request(self, public_origin=self.public_origin, presentation_model=self.assign_model):
             return
         path = urlsplit(self.path).path
         importing = path == "/api/calendar/import"
@@ -499,26 +534,26 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= limit:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("Ожидается объект JSON.")
+            use_saved_model = "model" not in payload
+            if not exporting:
+                self.assign_model(payload)
             if importing:
                 display_name = self.catalog().calendar_display_name(self.headers.get("X-Account-Id"))
                 if not IMPORT_SLOTS.acquire(blocking=False):
                     self.json_reply(429, {"error": "Сейчас разбираются другие расписания. Повторите чуть позже."})
                     return
                 try:
-                    payload = json.loads(self.rfile.read(size))
-                    if not isinstance(payload, dict):
-                        raise ValueError("Ожидается файл расписания.")
-                    model = self.models.select(payload.get("model", "demo"))
+                    model = self.models.select(payload["model"])
                     result = import_schedule(payload, display_name=display_name, model=model)
                 finally:
                     IMPORT_SLOTS.release()
                 self.json_reply(200, result)
                 return
-            payload = json.loads(self.rfile.read(size))
-            if not isinstance(payload, dict):
-                raise ValueError("Ожидается объект JSON.")
             if path == "/api/presentation-chats/turn":
-                self.json_reply(200, self.run_presentation_turn(payload))
+                self.json_reply(200, self.run_presentation_turn(payload, use_saved_model=use_saved_model))
                 return
             if exporting:
                 if not self.catalog().has_active_session():
@@ -539,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(200, generate_presentation(payload, self.models, memories=memories))
                 return
             received_at = datetime.now(timezone.utc)
-            model = self.models.select(payload["model"]) if "model" in payload else self.models.default
+            model = None if payload["model"] == "demo" else self.models.select(payload["model"])
             catalog = self.catalog()
             has_attachment = "attachment" in payload or "attachmentId" in payload
             pasted = None
@@ -554,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
-            result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
+            result = ask(catalog, payload, model, clock_mode=self.request_clock(payload["model"]), origin=origin,
                          load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
                              catalog.token_hash, content, ids))
             if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):
@@ -564,6 +599,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json_reply(error.status, {"error": str(error), "code": error.code, **error.details})
         except PresentationFormatError as error:
             self.json_reply(502, {"error": str(error)})
+        except ContestUnavailable as error:
+            self.json_reply(503, {"error": str(error), "code": "model_unavailable"})
+        except ContestHTTPError as error:
+            if error.status == 429:
+                self.json_reply(429, {"error": "Достигнут лимит конкурсного API. Попробуйте позже."})
+            else:
+                self.json_reply(502, {"error": "Конкурсный API не смог обработать запрос."})
+        except TimeoutError:
+            self.json_reply(504, {"error": "Ответ ассистента занял слишком много времени. Повторите запрос."})
         except LocalModelError as error:
             self.json_reply(502, {"error": "Не удалось получить ответ модели. Повторите запрос." if self.public_origin else str(error)})
         except (OSError, psycopg.Error):
@@ -579,16 +623,18 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--public-origin", metavar="HTTPS_ORIGIN",
                         help="внешний HTTPS-адрес интерфейса за прокси, который сохраняет Host")
-    parser.add_argument("--clock", choices=("demo", "live"), default="demo",
+    parser.add_argument("--clock", choices=("demo", "live"),
                         help="demo — 02.12.2026 в 08:00, live — текущие дата и время Якутска")
     parser.add_argument("--local-model", metavar="ID", help="идентификатор модели в LM Studio")
     parser.add_argument("--local-base-url", help="локальный адрес API LM Studio, включая /v1")
     args = parser.parse_args()
-    Handler.clock_mode = args.clock
     try:
         Handler.public_origin = https_origin(args.public_origin) if args.public_origin is not None else None
-        Handler.models = ModelDirectory(args.local_base_url or DEFAULT_URL, args.local_model,
-                                       discover=Handler.public_origin is None)
+        if not Handler.public_origin and args.local_model:
+            Handler.models = AccountModels(args.local_model.strip(), local_base_url=args.local_base_url or DEFAULT_URL)
+        else:
+            Handler.models = AccountModels()
+        Handler.clock_mode = args.clock or "live"
     except ValueError as error:
         parser.error(str(error))
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:

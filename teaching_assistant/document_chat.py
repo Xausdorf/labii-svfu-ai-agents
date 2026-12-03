@@ -324,7 +324,7 @@ def discuss_attachment(doc, question, profile_name, model, day):
     if not question:
         return _reply("Что вы хотите сделать с этим файлом?")
     if model is None:
-        return _reply("Чтобы обсудить вложение, выберите языковую модель в поле сообщения и повторите вопрос.")
+        return _reply("Для обсуждения вложений войдите в обычный аккаунт.")
     dialogue = list(doc.dialogue)
     statements = [m["content"] for m in dialogue if m["role"] == "user"] + [question]
     source = DocumentTools(json.loads(doc.data), profile_name, statements)

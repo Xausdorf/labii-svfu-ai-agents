@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { routeModel } from "./chat-models.js";
 
 const pendingKey = (owner, chatId) => "teaching-assistant.presentation-turn:" + owner + ":" + chatId;
 
@@ -17,7 +18,7 @@ function storeTurn(owner, chatId, body) {
   } catch { /* Storage is optional. */ }
 }
 
-export function usePresentationChats(history, post) {
+export function usePresentationChats(history, post, directory = () => null) {
   const decks = ref([]);
   const turns = ref(new Map());
   const chatById = id => history.chats.value.find(item => item.id === id);
@@ -28,7 +29,7 @@ export function usePresentationChats(history, post) {
     turns.value = new Map();
     for (const chat of history.chats.value.filter(item => item.type === "presentation")) {
       const body = readTurn(snapshot.profile.id, chat);
-      if (body) turns.value.set(chat.id, { body, error: "Ответ прервался. Можно продолжить с того же запроса." });
+      if (body) turns.value.set(chat.id, { body: routeModel(body, directory(), chat.modelId), error: "Ответ прервался. Можно продолжить с того же запроса." });
     }
   }
 
@@ -54,9 +55,9 @@ export function usePresentationChats(history, post) {
     const owner = currentOwner();
     if (!owner || chat.busy || chatById(chat.id) !== chat) return;
     const previous = turns.value.get(chat.id)?.body;
-    const body = retry && previous?.model === chat.modelId ? previous : {
-      chatId: chat.id, question, model: chat.modelId, requestId: crypto.randomUUID(), expectedRevision: chat.revision,
-    };
+    const body = routeModel(retry && previous ? previous : {
+      chatId: chat.id, question, requestId: crypto.randomUUID(), expectedRevision: chat.revision,
+    }, directory(), chat.modelId);
     if (!body.question?.trim()) return;
     const live = () => owner === currentOwner() && chatById(chat.id) === chat;
     turns.value.set(chat.id, { body, error: "" });

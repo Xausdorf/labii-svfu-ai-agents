@@ -6,7 +6,7 @@ import Icon from "./Icon.vue";
 const props = defineProps({
   changes: Array,
   profile: { type: Object, required: true },
-  model: String,
+  modelId: String,
   request: { type: Function, required: true },
   apply: { type: Function, required: true },
 });
@@ -60,7 +60,7 @@ async function preview() {
     const result = await props.request("/api/calendar/import", {
       method: "POST", signal: controller.signal,
       headers: { "Content-Type": "application/json", "X-Account-Id": owner },
-      body: JSON.stringify({ filename: file.value.name, content, teacher: teacher.value.trim(), model: props.model }),
+      body: JSON.stringify({ filename: file.value.name, content, teacher: teacher.value.trim(), model: props.modelId }),
     });
     if (!current) return;
     warnings.value = Array.isArray(result.warnings) ? result.warnings : [];

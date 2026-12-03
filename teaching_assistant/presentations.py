@@ -3,6 +3,7 @@
 import json
 import re
 
+from .contest_model import AccountModels
 from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError, ModelDirectory
 from .memory_prompt import memory_context, with_memory
 
@@ -145,7 +146,7 @@ def subject_brief(question, subject):
     return (f"Предмет преподавателя (JSON): {json.dumps(subject, ensure_ascii=False)}\n\n" if subject else "") + question
 
 
-def generate_presentation(payload: object, models: ModelDirectory, *, memories=(), subject_name=None, original_brief=None) -> dict:
+def generate_presentation(payload: object, models: AccountModels | ModelDirectory, *, memories=(), subject_name=None, original_brief=None) -> dict:
     if not isinstance(payload, dict) or set(payload) != {"brief", "model"}:
         raise ValueError("Передайте задание (brief) и выбранную модель (model).")
     if not valid_text(payload["brief"], MAX_BRIEF):
@@ -154,7 +155,7 @@ def generate_presentation(payload: object, models: ModelDirectory, *, memories=(
     model = models.select(payload["model"])
     if model is None:
         if " ".join(brief.casefold().split()) != "sql join":
-            raise ValueError("Для своей темы выберите языковую модель. В деморежиме доступен готовый пример «SQL JOIN».")
+            raise ValueError("В деморежиме доступен готовый пример «SQL JOIN». Для своей темы войдите в обычный аккаунт.")
         slides = [{"title": title, "body": body} for title, body in SQL_EXAMPLE]
     else:
         context = memory_context(memories)

@@ -2,23 +2,34 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from secrets import token_urlsafe
 from unittest.mock import patch
 
-from teaching_assistant.local_model import ModelDirectory
+from teaching_assistant.contest_model import AccountModels
+from teaching_assistant.db import connect
+from teaching_assistant.provision_demo import provision_demo
 from web_fixture import WebWorkflowTestCase
 
 
 class CalendarWorkflowTests(WebWorkflowTestCase):
     def test_upload_preview_confirm_retry_and_read_in_chat(self):
+        password = token_urlsafe(24)
+        provision_demo(self.dsn, password)
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", AccountModels()))
+        self.enterContext(patch("teaching_assistant.contest_model.HTTPSConnection",
+                                side_effect=AssertionError("Demo must work offline")))
         status, account, headers = self.call("/api/account")
         self.assertEqual(status, 200)
-        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        guest = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        status, jury, headers = self.call("/api/account/login", {"login": "demo", "password": password}, guest)
+        self.assertEqual(status, 200)
+        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": jury["profile"]["id"]}
         data = ("Дата;Начало;Конец;Предмет;Группа;Преподаватель\n"
                 "2026-12-10;10:00;11:30;Термодинамика;ИС-42;Тестова Анна Ивановна\n"
                 "2026-12-10;12:00;13:30;Химия;ИС-41;Васильев Пётр Андреевич").encode()
-        upload = {"filename": "расписание.csv", "content": base64.b64encode(data).decode(), "model": "demo"}
+        upload = {"filename": "расписание.csv", "content": base64.b64encode(data).decode()}
         status, _, _ = self.call("/api/calendar/import", upload)
-        self.assertEqual(status, 409)
+        self.assertEqual(status, 401)
         status, prompt, _ = self.call("/api/calendar/import", upload, session)
         self.assertEqual(status, 200)
         self.assertTrue(prompt["needsTeacher"])
@@ -32,8 +43,7 @@ class CalendarWorkflowTests(WebWorkflowTestCase):
         for expected in ({"applied": 1, "skipped": 0}, {"applied": 0, "skipped": 1}):
             status, result, _ = self.call("/api/calendar/apply", {"changes": [change]}, session)
             self.assertEqual((status, result), (200, expected))
-        status, answer, _ = self.call("/api/ask", {"question": "Расписание на 10 декабря", "day": "2026-11-28",
-                                                    "model": "demo"}, session)
+        status, answer, _ = self.call("/api/ask", {"question": "Расписание на 10 декабря", "day": "2026-11-28"}, session)
         self.assertEqual(status, 200)
         self.assertIn("Термодинамика", answer["answer"])
         self.assertNotIn("Химия", answer["answer"])
@@ -65,10 +75,17 @@ class CalendarWorkflowTests(WebWorkflowTestCase):
             thread = threading.Thread(target=provider.serve_forever, kwargs={"poll_interval": 0.02})
             thread.start()
             try:
-                models = ModelDirectory(f"http://127.0.0.1:{provider.server_port}/v1", "fixture", discover=False)
+                models = AccountModels("fixture", local_base_url=f"http://127.0.0.1:{provider.server_port}/v1")
                 with patch.object(self.server.RequestHandlerClass, "models", models):
                     _, account, headers = self.call("/api/account")
-                    session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+                    guest = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+                    status, account, headers = self.call("/api/account/register",
+                        {"login": "teacher", "displayName": "Преподаватель", "password": token_urlsafe(24)}, guest)
+                    self.assertEqual(status, 200)
+                    owner = account["profile"]["id"]
+                    session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": owner}
+                    with connect(self.dsn) as db:
+                        db.execute("INSERT INTO catalog_course_access VALUES (%s, 'analytics')", (owner,))
                     request = {"question": "Перенеси пару для ПИ-22 2 декабря на 14:00",
                                "day": "2026-11-28", "model": "fixture"}
                     status, preview, _ = self.call("/api/ask", request, session)

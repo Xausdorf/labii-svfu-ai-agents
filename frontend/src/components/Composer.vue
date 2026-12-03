@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from "vue";
 import { attachmentTypes, fileError, preparePhoto } from "../calendar-proposal.js";
+import ModelPicker from "./ModelPicker.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
-  disabled: Boolean, showExample: Boolean, modelLabel: String, modelId: String,
-  models: { type: Array, default: () => [] },
+  disabled: Boolean, showExample: Boolean, demo: Boolean,
+  models: Array, modelId: String,
 });
 const emit = defineEmits(["send", "stop", "select-model"]);
 const draft = defineModel("draft", { type: String, default: "" });
@@ -15,7 +16,11 @@ const preparing = ref(false);
 let selection = 0;
 onBeforeUnmount(() => { selection++; });
 const input = ref(null);
-const example = "Что нужно сдать группе ИС-21 по SQL JOIN?";
+const demoExamples = [
+  { label: "Расписание пар", question: "Какие у меня занятия 2 декабря 2026 года?" },
+  { label: "Задание для группы", question: "Что нужно сдать группе ИС-21 по SQL JOIN?" },
+  { label: "Срок сдачи", question: "Когда сдать практику по SQL JOIN группе ИС-21?" },
+];
 const limit = 2000;
 const length = computed(() => [...draft.value.trim()].length);
 const nearLimit = computed(() => length.value >= limit - 200);
@@ -24,9 +29,9 @@ const canSend = computed(() => !preparing.value && (length.value || attachment.v
 function focus() { input.value?.focus({ preventScroll: true }); }
 defineExpose({ focus });
 
-function useExample() {
+function useExample(question) {
   if (draft.value.trim()) return;
-  draft.value = example;
+  draft.value = question;
   focus();
 }
 
@@ -103,11 +108,7 @@ function enter(event) {
     <input ref="fileInput" hidden type="file" :accept="attachmentTypes" @change="attach($event.target.files)">
     <button type="button" class="attach-schedule" title="Прикрепить файл" aria-label="Прикрепить файл"
       :disabled="disabled" @click="fileInput.click()"><Icon name="paperclip" /></button>
-    <select v-if="models.length" class="model-label model-select" aria-label="Модель ответа"
-      :value="modelId" :disabled="disabled" @change="emit('select-model', $event.target.value)">
-      <option v-for="model in models" :key="model.id" :value="model.id" :disabled="model.disabled">{{ model.label }}</option>
-    </select>
-    <span v-else class="model-label">{{ modelLabel }}</span>
+    <ModelPicker v-if="!demo" :models="models" :model-id="modelId" :disabled="disabled" @select="emit('select-model', $event)" />
     <button v-if="disabled" type="button" class="send-button" aria-label="Остановить ответ" title="Остановить ответ"
       @click="emit('stop')"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" /></svg></button>
     <button v-else type="submit" class="send-button" aria-label="Отправить сообщение" :disabled="!canSend"><Icon name="send" /></button>
@@ -116,9 +117,9 @@ function enter(event) {
     {{ length }} из {{ limit }} символов<span v-if="length > limit">. Сократите сообщение, чтобы отправить.</span>
   </p>
   <span class="sr-only" role="status">{{ length > limit ? "Длина сообщения превышает 2000 символов." : "" }}</span>
-  <div v-if="showExample" class="composer-example">
-    <button :style="{ visibility: draft.trim() || attachment ? 'hidden' : 'visible' }" type="button" @click="useExample">
-      <span>Например</span> {{ example }}
+  <div v-if="showExample && demo && !draft.trim() && !attachment" class="composer-example" role="group" aria-label="Примеры вопросов">
+    <button v-for="example in demoExamples" :key="example.label" type="button" @click="useExample(example.question)">
+      {{ example.label }}
     </button>
   </div>
 </template>
@@ -132,6 +133,5 @@ function enter(event) {
 .attachment-error { margin: .25rem 0; color: var(--error); }
 .composer-limit { margin: .35rem .4rem 0; color: var(--secondary); font-size: .9rem; }
 .composer-limit.exceeded { color: var(--error); }
-.model-select:disabled { cursor: default; }
 </style>
 

@@ -35,7 +35,7 @@
 :root[data-low-vision] .chat-message { font-size: 1.1rem; line-height: 1.65; }
 :root[data-low-vision] .chat-message.assistant { max-width: min(100%, 62ch); }
 :root[data-low-vision] .composer textarea { font-size: 1.1rem; line-height: 1.5; }
-:root[data-low-vision] :is(.model-label, .composer-example button, .composer-example button span,
+:root[data-low-vision] :is(.composer-example button,
   .source-detail, .choice-button, .chat-pending, .connection-error, .low-vision-toggle) {
   font-size: 1rem;
 }
