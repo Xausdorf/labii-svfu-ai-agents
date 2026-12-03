@@ -28,7 +28,7 @@ from .calendar_agent import calendar_mutation
 from .chat_attachments import ChatAttachments
 from .catalog_db import PostgresCatalog
 from .contest_model import AccountModels, ContestHTTPError, ContestUnavailable
-from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
+from .courses import NUMBERED_LESSON, CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import connect, database_url
 from .demo import DEMO_DAY
 from .document_chat import HomeworkLookup, discuss_attachment, pasted_table, review_request
@@ -42,12 +42,12 @@ from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalMod
 from .tool_journal import journal_tool_calls
 from .memory_extraction import extract_memories
 from .material_requests import conflict_reply, submission_requirements
-from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
+from .presentation import PRESENTATION_INSTRUCTIONS, PRESENTATION_PLAN_REFERENCE, material_url, presentation_tool
 from .source_links import render_source_links
 from .presentation_agent import presentation_turn
 from .presentation_store import presentation_uuid
-from .presentations import PresentationFormatError, generate_presentation
-from .schedule_chat import CalendarDateQuestion, ScheduleChoiceRequired, named_groups, schedule_call
+from .presentations import PresentationFormatError, draft_presentation, generate_presentation
+from .schedule_chat import CalendarDateQuestion, ScheduleChoiceRequired, named_groups, schedule_call, visible_group_codes
 from .schedule_import import import_schedule, read_attachment
 
 
@@ -63,8 +63,15 @@ logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 LESSON_REFERENCE = re.compile(
     r"\b(?:(?:к|по|для|из|на основе)\s+(?:ней|не[её]|нему|него)\b|"
-    r"(?:эт\w*|тому|той|сохран[её]нн\w*|составленн\w*)\s+(?:пар|практик|план|заняти|задани|урок)\w*)",
+    r"(?:эт\w*|тому|той|сохран[её]нн\w*|составленн\w*)\s+(?:же\s+)?(?:пар|практик|план|заняти|задани|урок)\w*)",
     re.I,
+)
+PRESENTATION_COURSE_REFERENCE = re.compile(
+    r"\b(?:к|для|по|из|на основе)\s+"
+    r"(?:(?:ближайш|следующ|сегодняшн|завтрашн|моей|моему|нашей|нашему)\w*\s+)?"
+    r"(?:пар[еуы]|заняти[еяю]|практик[еи]|урок[ауе]|задани[яю]|план[ауе]\s+занятия|"
+    r"курс[ауе]|групп[еуы]|дисциплин[еы]|предмет[ауе]|методичк[еи]|"
+    r"материал(?:ам|ов)\s+(?:курс|заняти|предмет)\w*)\b"
 )
 
 
@@ -196,10 +203,11 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
                                               for value in choice.values())):
         raise ValueError("Выберите вариант расписания из списка.")
     words = question.casefold().replace("‑", "-").replace("–", "-")
+    slides = is_presentation_request(words)
     now = server_time(clock_mode)
     day = selected_day(payload.get("day", now.date().isoformat()))
     anchor = reference_time(day, now)
-    mentioned_groups = named_groups(words)
+    mentioned_groups = visible_group_codes(words, catalog) if slides and save_presentation else named_groups(words)
     if mentioned_groups:
         group = mentioned_groups[0] if len(mentioned_groups) == 1 else None
     history = chat_history(payload.get("history", []))
@@ -216,7 +224,6 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
     deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|когда сдат", words))
     material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
-    slides = is_presentation_request(words)
     try:
         schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor,
                                                                              history=history, choice=choice)
@@ -247,6 +254,14 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
             conflict = conflict_reply(result, question, sources, day, model=model, origin=origin) if material or deadline else None
             result["answer"] = conflict or render_source_links(result["answer"], sources, origin=origin)
         return result
+    if not (group or mentioned_groups or choice or LESSON_REFERENCE.search(words)
+            or (history and PRESENTATION_PLAN_REFERENCE.search(words))
+            or NUMBERED_LESSON.search(words) or PRESENTATION_COURSE_REFERENCE.search(words)):
+        draft = draft_presentation(model, question, memories=memories, history=history)
+        content = build_edited_presentation({"theme": "cobalt", "slides": draft["slides"]})
+        return {"answer": f"Готова презентация «{draft['title']}».", "sources": [], "trace": [], "choices": [],
+                "presentation": save_presentation(content, [])}
+
     found, exports = {}, []
 
     def capture_sources(sources):

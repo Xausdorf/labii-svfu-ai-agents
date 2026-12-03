@@ -4,7 +4,7 @@ import json
 import re
 
 from .contest_model import AccountModels
-from .local_model import LocalModelError, ModelDirectory
+from .local_model import LocalModelError, LocalModelTruncated, ModelDirectory
 from .memory_prompt import memory_context, with_memory
 
 
@@ -130,6 +130,18 @@ def subject_brief(question, subject):
     return (f"Предмет преподавателя (JSON): {json.dumps(subject, ensure_ascii=False)}\n\n" if subject else "") + question
 
 
+def draft_presentation(model, brief, *, memories=(), history=()):
+    context = memory_context(memories)
+    messages = [{"role": "system", "content": INSTRUCTIONS}, *history, {"role": "user", "content": brief}]
+    try:
+        message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
+        slides = model_slides(message)
+    except (LocalModelTruncated, PresentationFormatError):
+        fallback = [{"role": "system", "content": PLAIN_SLIDES}, *messages[1:]]
+        slides = plain_slides(model.complete(with_memory(fallback, context), [], max_tokens=3072))
+    return {"title": slides[0]["title"], "slides": slides}
+
+
 def generate_presentation(payload: object, models: AccountModels | ModelDirectory, *, memories=(), subject_name=None, original_brief=None) -> dict:
     if not isinstance(payload, dict) or set(payload) != {"brief", "model"}:
         raise ValueError("Передайте задание (brief) и выбранную модель (model).")
@@ -137,16 +149,6 @@ def generate_presentation(payload: object, models: AccountModels | ModelDirector
         raise ValueError(f"Введите задание длиной от 1 до {MAX_BRIEF} символов.")
     brief = payload["brief"].strip()
     model = models.select(payload["model"])
-    context = memory_context(memories)
     if original_brief and brief != original_brief:
         brief = f"Исходное задание: {original_brief}\n\nТекущая просьба преподавателя: {brief}"
-    brief = subject_brief(brief, subject_name)
-    messages = [{"role": "system", "content": INSTRUCTIONS},
-                {"role": "user", "content": brief}]
-    message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
-    try:
-        slides = model_slides(message)
-    except PresentationFormatError:
-        messages = [{"role": "system", "content": PLAIN_SLIDES}, {"role": "user", "content": brief}]
-        slides = plain_slides(model.complete(with_memory(messages, context), [], max_tokens=3072))
-    return {"title": slides[0]["title"], "slides": slides}
+    return draft_presentation(model, subject_brief(brief, subject_name), memories=memories)

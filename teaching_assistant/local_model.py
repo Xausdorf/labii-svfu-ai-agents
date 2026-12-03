@@ -15,10 +15,10 @@ from .courses import CourseCatalog, course_tools, reference_time, submission_for
 from .harness import Call, Observation, Tool, ToolSpec, run
 from .memory_prompt import memory_context, with_memory
 from .presentation import (
-    LIMITS, PRESENTATION_DRAFT, SOURCE_LIMIT, explicit_presentation_sources,
+    LIMITS, PRESENTATION_DRAFT, PRESENTATION_PLAN_REFERENCE, SOURCE_LIMIT, explicit_presentation_sources,
     presentation_draft, presentation_fields, presentation_source_excerpts,
 )
-from .schedule_chat import GROUP_CODE, describe_schedule, lesson_options, named_groups
+from .schedule_chat import describe_schedule, lesson_options, named_groups, visible_group_codes
 from .source_links import material_citation
 from .tool_journal import ToolTrace
 
@@ -35,10 +35,9 @@ def is_presentation_request(question: str) -> bool:
     return bool(re.search(r"\bpptx\b|\bслайд\w*|\bпрезентаци\w*", question.casefold()))
 
 
-def _single_group(text: str) -> str | None:
-    words = text.casefold().replace("–", "-").replace("‑", "-")
-    groups = set(GROUP_CODE.findall(words))
-    return next(iter(groups)).upper() if len(groups) == 1 else None
+def _single_group(text: str, catalog: CourseCatalog) -> str | None:
+    groups = visible_group_codes(text, catalog)
+    return groups[0] if len(groups) == 1 else None
 
 
 class LocalModelError(RuntimeError):
@@ -200,11 +199,15 @@ class LocalModel:
         deck_request = is_presentation_request(question) and any(
             tool.spec.name == "export_presentation" for tool in (tools or ()))
         slides_followup = deck_request and bool(lesson_draft or dialogue and
-            re.search(r"(?:к|по|для)\s+(?:это\w*|тому|обсуждённо\w*)", question.casefold()))
-        deck_group = group or _single_group(question) or (lesson_draft["group"] if lesson_draft else None)
+            (PRESENTATION_PLAN_REFERENCE.search(question)
+             or re.search(r"(?:к|по|для)\s+(?:это\w*|тому|обсуждённо\w*)", question.casefold())))
+        deck_group = group or (_single_group(question, catalog) if deck_request else None)
+        if not deck_group and lesson_draft:
+            deck_group = lesson_draft["group"]
         if slides_followup and not deck_group:
-            deck_group = next((_single_group(message["content"]) for message in reversed(dialogue)
-                               if message["role"] == "user" and _single_group(message["content"])), None)
+            deck_group = next((candidate for message in reversed(dialogue)
+                               if message["role"] == "user"
+                               and (candidate := _single_group(message["content"], catalog))), None)
         deck_course = lesson_draft["courseId"] if lesson_draft else None
         deck_source = None
         deck_search_results = {}
