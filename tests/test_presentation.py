@@ -113,6 +113,15 @@ class PresentationTests(unittest.TestCase):
                       if shape.has_text_frame and shape.text.startswith("SELECT ")]
         self.assertEqual(code_boxes, [first, second])
 
+    def test_longer_query_stays_whole_when_it_fits_at_a_smaller_font(self):
+        first = "SELECT\n" + ",\n".join(f"    column_{i}" for i in range(12)) + "\nFROM courses;"
+        second = "SELECT id\nFROM enrollments;"
+        deck = self.example_deck(first + "\n" + second)
+        code_boxes = [shape.text for slide in deck.slides for shape in slide.shapes
+                      if shape.has_text_frame and any(run.font.name == "Courier New"
+                                                     for run in shape.text_frame.paragraphs[0].runs)]
+        self.assertEqual(code_boxes, [first, second])
+
     def test_long_example_without_breaks_distributes_lines_across_slides(self):
         lines = [f"print(records[{i}].description, records[{i}].category, records[{i}].formatted_display_name)"
                  for i in range(11)]

@@ -223,7 +223,7 @@ def _example_slides(deck, code, explanation):
             if layout is None:
                 continue
             (count, singles, splits, height_squared), pages = layout
-            score = (count + (not inline_note), singles, count, -size, splits, height_squared)
+            score = (count + (not inline_note), singles, count, splits, -size, height_squared)
             if best is None or score < best[0]:
                 best = score, size, inline_note, pages
     if best is None:
