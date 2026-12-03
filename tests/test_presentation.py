@@ -12,6 +12,7 @@ from pptx import Presentation
 from teaching_assistant.courses import Catalog
 from teaching_assistant.harness import Call, run
 from teaching_assistant.local_model import LocalModel
+from teaching_assistant.presentation import build_presentation, material_url
 from teaching_assistant.web import Handler, PresentationDownloads, ask
 
 
@@ -35,8 +36,6 @@ def tool_call(name, **arguments):
 
 class PresentationTests(unittest.TestCase):
     def test_editable_deck_has_bounded_shapes_and_catalog_link(self):
-        from teaching_assistant.presentation import build_presentation, material_url
-
         source = CATALOG.search_course(course_id="db", query="JOIN")[0]
         url = material_url("https://teacher.example", source["source_id"])
         args = {key: value for key, value in FIELDS.items() if key != "source_ids"}
@@ -66,6 +65,63 @@ class PresentationTests(unittest.TestCase):
         self.assertIn(FIELDS["example_code"], text)
         self.assertEqual(links, {"Практикум по базам данных · Практика 4": url})
         self.assertIn("source=db%2Fpracticum%23practice-4", url)
+
+    def example_deck(self, code, note=FIELDS["example"]):
+        source = {"document": "Методичка по SQL", "section": "Текст документа"}
+        args = {key: value for key, value in FIELDS.items() if key != "source_ids"}
+        return Presentation(BytesIO(build_presentation(
+            **{**args, "example_code": code, "example": note},
+            sources=[(source, "https://teacher.example/materials")],
+        )))
+
+    def test_cover_uses_lesson_title_without_catalog_section(self):
+        deck = self.example_deck(FIELDS["example_code"])
+        self.assertEqual([shape.text for shape in deck.slides[0].shapes if shape.has_text_frame and shape.text],
+                         ["SQL JOIN"])
+        self.assertIn("Методичка по SQL · Текст документа",
+                      [shape.text for shape in deck.slides[-1].shapes if shape.has_text_frame])
+
+    def test_join_example_fits_on_one_slide_with_labeled_result(self):
+        code = (
+            "SELECT c.title, e.group_name\nFROM courses AS c\n"
+            "INNER JOIN enrollments AS e ON e.course_id = c.id\nORDER BY c.id;\n\n"
+            "SELECT c.title, e.group_name\nFROM courses AS c\n"
+            "LEFT JOIN enrollments AS e ON e.course_id = c.id\nORDER BY c.id;"
+        )
+        note = ("В courses есть курс «Статистика» без записей в enrollments. INNER JOIN возвращает два курса, "
+                "LEFT JOIN — три, включая «Статистику» с NULL в group_name.")
+        deck = self.example_deck(code, note)
+        examples = [slide for slide in deck.slides if slide.shapes.title.text.startswith("Пример")]
+        self.assertEqual(len(examples), 1)
+        content = [shape for shape in examples[0].shapes if shape.has_text_frame and shape.text]
+        self.assertEqual([shape.text for shape in content], ["Пример", code, "Данные и результат", note])
+        for before, after in zip(content, content[1:]):
+            self.assertLessEqual(before.top + before.height, after.top)
+        self.assertLessEqual(content[-1].top + content[-1].height, deck.slide_height)
+
+    def test_long_join_example_splits_between_complete_queries(self):
+        select = "SELECT c.title, e.group_name, c.id, e.course_id"
+        common = ("FROM courses AS c\n{join} JOIN enrollments AS e\n"
+                  "    ON e.course_id = c.id\nWHERE c.active = true\n"
+                  "ORDER BY c.id\nLIMIT 10;")
+        first = select + "\n" + common.format(join="INNER").replace("WHERE c.active = true\n", "")
+        second = select + "\n" + common.format(join="LEFT").replace(
+            "ORDER BY", "  AND c.archived = false\n  AND c.visible = true\nORDER BY"
+        )
+        deck = self.example_deck(first + "\n\n" + second)
+        code_boxes = [shape.text for slide in deck.slides for shape in slide.shapes
+                      if shape.has_text_frame and shape.text.startswith("SELECT ")]
+        self.assertEqual(code_boxes, [first, second])
+
+    def test_long_example_without_breaks_distributes_lines_across_slides(self):
+        lines = [f"print(records[{i}].description, records[{i}].category, records[{i}].formatted_display_name)"
+                 for i in range(11)]
+        deck = self.example_deck("\n".join(lines))
+        pages = [shape.text.splitlines() for slide in deck.slides for shape in slide.shapes
+                 if shape.has_text_frame and shape.text.startswith("print(")]
+        self.assertEqual([line for page in pages for line in page], lines)
+        self.assertEqual(len(pages), 2)
+        self.assertLessEqual(abs(len(pages[0]) - len(pages[1])), 2)
 
     def test_invalid_tool_fields_give_repair_hint_without_writing_artifact(self):
         from teaching_assistant.presentation import presentation_tool
