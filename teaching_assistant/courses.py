@@ -55,6 +55,11 @@ SEARCH_CONTEXT = frozenset({
 NUMBERED_LESSON = re.compile(r"\b(?:практик[аиуе]|занятие|урок)\s+(?:№\s*)?\d+\b")
 
 
+def name_words(text: str) -> list[str]:
+    return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
+            for word in re.findall(r"\w+", text.casefold())]
+
+
 def search_terms(query: str) -> set[str]:
     words = query.casefold() if isinstance(query, str) else ""
     terms = set(re.findall(r"\w+", words))

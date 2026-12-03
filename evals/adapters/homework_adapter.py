@@ -16,8 +16,17 @@ class HomeworkCatalog:
         self.catalog = catalog
         self.invoke = invoke
 
+    def list_courses(self):
+        return self.catalog.list_courses()
+
     def get_schedule(self, **filters):
-        rows = self.invoke("get_schedule", self.catalog.get_schedule, **filters)
+        return self._schedule(self.catalog.get_schedule, **filters)
+
+    def schedule_between(self, start, end, **filters):
+        return self._schedule(self.catalog.schedule_between, start=start, end=end, **filters)
+
+    def _schedule(self, read, **filters):
+        rows = self.invoke("get_schedule", read, **filters)
         # PostgreSQL lessons have an ID. File fixtures need a stable reference for the same contract.
         return [
             {**row, "id": row.get("id") or uuid5(NAMESPACE_OID, json.dumps(row, sort_keys=True)).hex}

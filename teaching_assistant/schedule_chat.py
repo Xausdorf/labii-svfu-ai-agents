@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 
 from .calendar_dates import CalendarDateQuestion, WEEKDAY, calendar_date
 
-from .courses import CourseCatalog, reference_time, schedule_end
+from .courses import CourseCatalog, name_words, reference_time, schedule_end
 from .harness import Call
 
 
@@ -24,10 +24,6 @@ def named_groups(text: str) -> tuple[str, ...]:
 
 
 def course_filter(question: str, courses) -> str | None:
-    def name_words(text: str) -> list[str]:
-        return [re.sub(r"(ами|ями|ам|ям|ах|ях|ом|ой|[аеиуыюя])$", "", word)
-                for word in re.findall(r"\w+", text.casefold())]
-
     words = name_words(question)
     for course in courses:
         name = name_words(course["name"])

@@ -7,9 +7,10 @@ from uuid import uuid4
 
 from .account_errors import AccountError
 from .calendar_dates import CalendarDateQuestion, DAY_OF_MONTH, ISO, MONTH, NUMERIC, RELATIVE, WEEKDAY, calendar_date
-from .courses import YAKUTSK
+from .courses import YAKUTSK, name_words
 from .homework_store import MAX_SUBMISSION, criteria, review_items, text
 from .local_model import LocalModelError, is_presentation_request
+from .schedule_chat import ROLLING_WEEK, course_filter, named_groups
 
 
 CREATE = re.compile(r"(?:подготов|состав|созда|сдела|придума|сгенерир|сохран)\w*.*(?:задани|практик|домашн|\bдз\b)", re.I | re.S)
@@ -31,9 +32,12 @@ DATE_EXPRESSION = (
     rf"(?:\s+(?:и|или|по)\s+{DATE_TOKEN})*(?:\s+(?:этого|следующего|прошлого)\s+месяца)?"
 )
 LESSON_DATE = re.compile(
-    rf"(?:\b(?:на|занятие|урок|пару|практику)|{GROUP.pattern})\s+(?P<date>{DATE_EXPRESSION})(?!\s*%)",
+    rf"(?:\b(?:на|в|занятие|урок|пару|практику)|{GROUP.pattern},?)\s+(?P<date>{DATE_EXPRESSION})(?!\s*%)",
     re.I,
 )
+LESSON_WEEK = re.compile(r"\b(?:на|в)\s+(?:(?:следующ|ближайш|эт|прошл)\w*\s+)?недел\w*\b", re.I)
+COURSE_REQUEST = re.compile(r"\b(?:курсу|курса|дисциплине|предмету)\s+", re.I)
+TOPIC_REQUEST = re.compile(r"\b(?:на\s+тему|по\s+(?!(?:курсу|дисциплине|предмету|расписанию)\b)[«\"]?[a-zа-яё])")
 DEADLINE = re.compile(
     r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дат[ау]\s+сдачи|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
     rf"(?P<date>{DATE_EXPRESSION})"
@@ -206,12 +210,28 @@ def _has_student_condition(content):
             and "\x00" not in body and not ASSIGNMENT_BRIEF.search(body))
 
 
+def _topic_lessons(lessons, question):
+    words = name_words(question)
+    joins = JOIN_TOPIC.search(question)
+    aggregation = "агрегац" in question
+    matches = []
+    for row in lessons:
+        topic = row["topic"].casefold()
+        name = name_words(topic)
+        if ((name and any(words[index:index + len(name)] == name for index in range(len(words))))
+                or (joins and JOIN_TOPIC.search(topic)) or (aggregation and "агрегац" in topic)):
+            matches.append(row)
+    return matches
+
+
 def draft_reply(catalog, payload, model, day, save):
     question = payload["question"].strip()
     if payload.get("group") is not None and not isinstance(payload["group"], str):
         raise AccountError("Укажите группу.")
-    mentioned = GROUP.search(question.replace("–", "-").replace("‑", "-"))
-    group = mentioned.group().upper() if mentioned else payload.get("group")
+    groups = named_groups(question)
+    if len(groups) > 1:
+        return _reply("Укажите одну группу для черновика задания.")
+    group = groups[0] if groups else payload.get("group")
     anchor = date.fromisoformat(day)
     due_clause = _deadline_clause(question)
     deadline = _due_at(due_clause, anchor)
@@ -220,30 +240,45 @@ def draft_reply(catalog, payload, model, day, save):
         lesson_question = question[:due_clause.start()] + " " + question[due_clause.end():]
     try:
         explicit_dates = " или ".join(match["date"] for match in LESSON_DATE.finditer(lesson_question))
-        lesson_day = calendar_date(explicit_dates, anchor, allow_day_of_month=True) or anchor
+        requested_day = calendar_date(explicit_dates, anchor, allow_day_of_month=True)
     except CalendarDateQuestion as error:
         return _reply(str(error))
-    lessons = catalog.get_schedule(day=lesson_day.isoformat(), group=group)
-    words = question.casefold()
-    topical = [row for row in lessons if row["topic"].casefold() in words
-               or (JOIN_TOPIC.search(words) and JOIN_TOPIC.search(row["topic"]))
-               or ("агрегац" in words and "агрегац" in row["topic"].casefold())]
-    explicit_topic = bool(re.search(r"\bjoin\b|агрегац", words))
+    if requested_day is None and (LESSON_WEEK.search(lesson_question) or ROLLING_WEEK.search(lesson_question.casefold())):
+        return _reply("Уточните дату занятия для черновика задания.")
+    lesson_day = requested_day or anchor
+    words = lesson_question.casefold()
+    course_id = course_filter(words, catalog.list_courses()) if COURSE_REQUEST.search(words) else None
+    filters = {"group": group, "course_id": course_id}
+    lessons = catalog.get_schedule(day=lesson_day.isoformat(), **filters)
+    topical = _topic_lessons(lessons, words)
+    explicit_topic = TOPIC_REQUEST.search(words) or JOIN_TOPIC.search(words) or "агрегац" in words
     candidates = topical if topical or explicit_topic else lessons
     requested = payload.get("homeworkLesson")
     if requested:
         candidates = [row for row in candidates if row["id"] == requested]
+    missing_group = bool(candidates) and not any(row["group"] for row in candidates)
+    candidates = [row for row in candidates if row["group"]]
+    outside_day = not candidates and requested_day is None
+    if outside_day:
+        # With no date in the question, only a topic match can justify using another day.
+        candidates = [row for row in _topic_lessons(catalog.schedule_between(date.min, date.max, **filters), words)
+                      if row["group"] and (not requested or row["id"] == requested)]
     if not candidates:
-        return _reply("На выбранную дату подходящего занятия нет. Выберите другую дату или создайте задание вручную.")
+        if missing_group:
+            return _reply("В расписании не указана группа. Выберите курс и группу в редакторе задания.")
+        if requested_day is not None:
+            return _reply(f"На {requested_day:%d.%m.%Y} подходящего занятия нет. Укажите другую дату занятия.")
+        group_label = f" для {group}" if group else ""
+        return _reply(f"В доступном расписании{group_label} подходящего занятия нет. "
+                      "Уточните тему, дату занятия или код группы.")
     if len(candidates) > 1:
         return _reply("Выберите занятие для задания.", options=[
             {"lesson": row["id"], "group": row["group"],
-             "label": f"{row['course']} · {row['group']} · {row['start'][11:16]} · {row['topic']}"}
-            for row in candidates if row["group"]
+             "label": f"{row['course']} · {row['group']} · "
+                      f"{datetime.fromisoformat(row['start']):%d.%m.%Y %H:%M} · {row['topic']}"}
+            for row in candidates
         ])
     lesson = candidates[0]
-    if not lesson["group"]:
-        return _reply("В расписании не указана группа. Выберите курс и группу в редакторе задания.")
     course = lesson["course_id"]
     sources = [{**item, "course_id": course}
                for item in catalog.search_course(course_id=course, query=lesson["topic"])][:12]
@@ -279,6 +314,8 @@ def draft_reply(catalog, payload, model, day, save):
         "dueAt": deadline, "aiDraft": True, "plan": plan,
     })
     notes = []
+    if outside_day:
+        notes.append(f"Занятие в расписании — {datetime.fromisoformat(lesson['start']):%d.%m.%Y в %H:%M} по Якутску.")
     if not sources:
         notes.append("По этой теме материалы курса не найдены.")
     if use_join_example:
