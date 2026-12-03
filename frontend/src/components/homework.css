@@ -3,8 +3,8 @@
   min-height: 0;
   overflow: auto;
   container-type: inline-size;
-  --hw-rule: var(--glass-divider, var(--stroke));
 }
+.homework, .hw-dialog { --hw-rule: var(--glass-divider, var(--stroke)); }
 .hw-inner {
   width: min(100%, 70rem);
   margin-inline: auto;
@@ -54,7 +54,8 @@
 .hw-button:not(.hw-primary):hover:enabled { background: var(--control-hover, var(--user-fill)); }
 .hw-primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .hw-primary:hover:enabled { background: var(--button-hover); }
-.homework button:disabled { cursor: default; opacity: .7; }
+.hw-danger { color: var(--error); }
+:is(.homework, .hw-dialog) button:disabled { cursor: default; opacity: .7; }
 .hw-text-action { border: 0; background: transparent; padding: 0; text-align: start; }
 .hw-text-action:hover:enabled { text-decoration: underline; text-underline-offset: .16em; }
 .hw-icon-button { width: 2.75rem; flex: none; padding: 0; }
@@ -236,6 +237,8 @@
   margin-block: 1rem;
 }
 .hw-preview-meta div + div { margin: 0; }
+.hw-dialog :is(h2, h3, p, dd) { overflow-wrap: anywhere; }
+.hw-dialog > p { margin-block: .75rem; }
 .hw-dialog section { margin-block: .8rem; }
 .hw-dialog section h3 { margin-block-end: .24rem; }
 .hw-dialog .hw-actions { padding-block-start: .65rem; border-block-start: 1px solid var(--hw-rule); }

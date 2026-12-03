@@ -43,11 +43,25 @@ def schedule_filters(course_id: str | None, group: str | None) -> tuple[str | No
     return course_id.strip() if course_id else None, group.strip() if group else None
 
 
+# These words often describe the question or the lesson type, not its topic.
+SEARCH_CONTEXT = frozenset({
+    "а", "в", "для", "и", "к", "как", "на", "надо", "нужно", "о", "об", "по", "про", "что",
+    "задание", "задания", "материал", "материалы", "сдавать", "сдать", "сдача", "сдачи",
+    "практика", "практике", "практику", "практическая", "практической", "практическое",
+    "работа", "работе", "работу",
+})
+
+
+NUMBERED_LESSON = re.compile(r"\b(?:практик[аиуе]|занятие|урок)\s+(?:№\s*)?\d+\b")
+
+
 def search_terms(query: str) -> set[str]:
-    terms = set(re.findall(r"\w+", query.casefold())) if isinstance(query, str) else set()
+    words = query.casefold() if isinstance(query, str) else ""
+    terms = set(re.findall(r"\w+", words))
     if not terms:
         raise ValueError("Укажите слова для поиска по курсу.")
-    return terms
+    keywords = set(re.findall(r"\w+", NUMBERED_LESSON.sub(" ", words))) - SEARCH_CONTEXT
+    return keywords or terms
 
 
 def matching_fragments(fragments, terms: set[str]) -> list[dict[str, str]]:
@@ -197,12 +211,12 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
     )
     search = ToolSpec(
         name="search_course",
-        description="Найти фрагменты в материалах одного курса по всем указанным словам.",
+        description="Найти фрагменты в материалах одного курса по ключевым словам темы.",
         parameters={
             "type": "object",
             "properties": {
                 "course_id": {"type": "string", "description": "Идентификатор курса из расписания или активного предмета."},
-                "query": {"type": "string", "description": "Точные слова из материала, например JOIN."},
+                "query": {"type": "string", "description": "Короткий запрос с терминами темы, например JOIN."},
             },
             "required": ["course_id", "query"],
             "additionalProperties": False,

@@ -2,6 +2,8 @@
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import HomeworkReview from "./HomeworkReview.vue";
+import HomeworkPublication from "./HomeworkPublication.vue";
+import { dueLabel } from "../homework.js";
 import HomeworkSubmissions from "./HomeworkSubmissions.vue";
 import { readSubmissionFile } from "../submission-file.js";
 import "./homework.css";
@@ -35,12 +37,10 @@ const error = ref("");
 const notice = ref("");
 const conflict = ref(null);
 const preview = ref(null);
-const previewDialog = ref(null);
-const previewControl = ref(null);
+const deleteDialog = ref(null);
 const editor = ref(null);
 const reviewEditor = ref(null);
 const baseline = ref("");
-const previewError = ref("");
 let loadVersion = 0;
 let seed = null;
 
@@ -68,11 +68,6 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 
 function recipient(course) { return JSON.stringify([course.id, course.group]); }
 function sourceUrl(id) { return "/api/materials?source=" + encodeURIComponent(id); }
-function dueLabel(value) {
-  if (!value) return "Срок не задан";
-  const [year, month, day] = value.slice(0, 10).split("-");
-  return day + "." + month + "." + year + ", " + value.slice(11, 16);
-}
 function publicationLink(id) {
   const url = new URL(window.location.href);
   url.searchParams.set("view", "homework");
@@ -81,8 +76,8 @@ function publicationLink(id) {
 }
 
 function readAssignment(assignment) {
-  const { id, version, title, body, format, courseId, group, subjectId, dueAt, lessonId, aiDraft, publicationId, sourceIds, criteria } = assignment;
-  draft.value = { id, version, title, body, format, courseId, group, subjectId, lessonId, aiDraft, publicationId,
+  const { id, version, title, body, format, courseId, course, group, subjectId, dueAt, lessonId, aiDraft, publicationId, sourceIds, criteria } = assignment;
+  draft.value = { id, version, title, body, format, courseId, course, group, subjectId, lessonId, aiDraft, publicationId,
     dueAt: dueAt?.slice(0, 16) || "", sourceIds: [...sourceIds], criteria: criteria.map(item => ({ ...item })) };
   baseline.value = JSON.stringify(draft.value);
 }
@@ -220,58 +215,36 @@ function openPreview() {
       readAssignment(result.assignment);
       return;
     }
-    previewError.value = "";
     preview.value = result;
-    await nextTick();
-    previewDialog.value?.showModal();
   });
 }
 
-function closePreview() {
-  previewDialog.value?.close();
+async function finishPreview(assignment, published, cancelError) {
+  if (assignment) readAssignment(assignment);
   preview.value = null;
-}
-
-async function cancelPreview() {
-  await run("cancel", async () => {
-    const { assignment, token } = preview.value;
-    const result = await props.call("cancel", { id: assignment.id, version: assignment.version, token });
-    if (result.assignment.publicationId) readAssignment(result.assignment);
-    closePreview();
-    if (props.selected === "new" && draft.value.version) emit("open", draft.value.id);
-  });
-  if (!preview.value) {
+  if (props.selected === "new" && draft.value.version) emit("open", draft.value.id);
+  if (cancelError) error.value = cancelError;
+  if (published) {
     await nextTick();
-    previewControl.value?.focus({ preventScroll: true });
+    notice.value = "Задание опубликовано для " + assignment.group + ".";
+    document.getElementById("homework-heading")?.focus({ preventScroll: true });
   }
 }
 
-function publish() {
-  return run("publish", async () => {
-    const { assignment, token } = preview.value;
-    previewError.value = "";
-    let result;
+function removeAssignment() {
+  const { id, version, publicationId } = draft.value;
+  return run("delete", async () => {
     try {
-      result = await props.call("confirm", { id: assignment.id, version: assignment.version, token });
+      await props.call("delete", { id, version, published: Boolean(publicationId) });
     } catch (problem) {
-      if (!problem.status || problem.status >= 500) {
-        previewError.value = "Проверяем статус публикации…";
-        result = await props.call("detail", { id: assignment.id }).catch(() => null);
-        if (!result?.assignment.publicationId || result.assignment.version !== assignment.version) {
-          previewError.value = "Статус пока не подтверждён. Повторите подтверждение.";
-          return;
-        }
-      } else {
-        previewError.value = problem.message;
-        return;
+      if (problem.code !== "homework_unavailable") {
+        deleteDialog.value?.close();
+        throw problem;
       }
     }
-    readAssignment(result.assignment);
-    closePreview();
-    if (props.selected === "new") emit("open", result.assignment.id);
-    await nextTick();
-    notice.value = "Задание опубликовано для " + result.assignment.group + ".";
-    document.getElementById("homework-heading")?.focus({ preventScroll: true });
+    deleteDialog.value?.close();
+    baseline.value = JSON.stringify(draft.value);
+    openList();
   });
 }
 
@@ -342,15 +315,19 @@ async function refreshReviews() {
           </button>
           <p v-else-if="subject && !allSubjects" class="hw-muted hw-scope">{{ subject.name }}</p>
           <h1 id="homework-heading" tabindex="-1">{{ selected ? (draft?.title || "Новое задание") : "Домашние задания" }}</h1>
-          <p v-if="draft?.group" class="hw-meta">{{ recipients.find(r => r.id === draft.courseId && r.group === draft.group)?.name }} <span>{{ draft.group }}</span></p>
+          <p v-if="draft?.group" class="hw-meta">{{ recipients.find(r => r.id === draft.courseId && r.group === draft.group)?.name || draft.course }} <span>{{ draft.group }}</span></p>
         </div>
         <div v-if="!selected" class="hw-actions">
           <button type="button" class="hw-button" :aria-pressed="choosingReview" @click="chooseReview">Проверить работу</button>
           <button type="button" class="hw-button hw-primary" @click="startNew()"><Icon name="plus" />Создать задание</button>
         </div>
-        <span v-else-if="draft" class="hw-status" :class="{ 'is-published': draft.publicationId }">
-          <Icon :name="draft.publicationId ? 'check' : 'pencil'" />{{ draft.publicationId ? "Опубликовано" : "Черновик" }}
-        </span>
+        <div v-else-if="draft" class="hw-actions">
+          <span class="hw-status" :class="{ 'is-published': draft.publicationId }">
+            <Icon :name="draft.publicationId ? 'check' : 'pencil'" />{{ draft.publicationId ? "Опубликовано" : "Черновик" }}
+          </span>
+          <button v-if="draft.version && stage === 'assignment'" type="button" class="hw-text-action hw-danger"
+            :disabled="loading || Boolean(pending)" @click="deleteDialog?.showModal()">Удалить задание</button>
+        </div>
       </header>
 
       <p v-if="loading" class="hw-notice" role="status">Загружаем {{ selected ? "задание" : "список" }}…</p>
@@ -485,33 +462,25 @@ async function refreshReviews() {
             </div>
             <div class="hw-actions hw-editor-actions">
               <button type="submit" class="hw-button">{{ pending === "save" ? "Сохраняем…" : "Сохранить черновик" }}</button>
-              <button ref="previewControl" type="button" class="hw-button hw-primary" @click="openPreview">{{ pending === "preview" ? "Готовим…" : "Предпросмотр публикации" }}</button>
+              <button type="button" class="hw-button hw-primary" @click="openPreview">{{ pending === "preview" ? "Готовим…" : "Предпросмотр публикации" }}</button>
             </div>
           </fieldset>
         </form>
       </template>
     </div>
 
-    <dialog v-if="preview" ref="previewDialog" class="hw-dialog" aria-labelledby="hw-preview" @cancel.prevent="cancelPreview">
-      <div class="hw-dialog-head">
-        <div><p class="hw-muted">Предпросмотр публикации</p><h2 id="hw-preview">{{ preview.assignment.title }}</h2></div>
-        <button type="button" class="hw-button hw-icon-button" aria-label="Закрыть предпросмотр" :disabled="Boolean(pending)" @click="cancelPreview"><Icon name="close" /></button>
-      </div>
-      <dl class="hw-details hw-preview-meta">
-        <div><dt>Курс</dt><dd>{{ preview.assignment.course }}</dd></div>
-        <div><dt>Группа</dt><dd>{{ preview.assignment.group }}</dd></div>
-        <div><dt>Срок сдачи</dt><dd>{{ dueLabel(preview.assignment.dueAt) }} по Якутску</dd></div>
-      </dl>
-      <section><h3>Условие</h3><p class="hw-read-text">{{ preview.assignment.body }}</p></section>
-      <section><h3>Формат сдачи</h3><p>{{ preview.assignment.format }}</p></section>
-      <section><h3>Критерии</h3><dl class="hw-rubric-read">
-        <div v-for="(item, index) in preview.assignment.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} балл.</dd></div>
-      </dl></section>
-      <p v-if="previewError || error" class="hw-error" role="status">{{ previewError || error }}</p>
+    <HomeworkPublication v-if="preview" :preview="preview" :call="call"
+      @cancelled="(assignment, error) => finishPreview(assignment, false, error)" @published="finishPreview($event, true)" />
+
+    <dialog v-if="draft?.version" ref="deleteDialog" class="hw-dialog" aria-labelledby="hw-delete"
+      @cancel="pending && $event.preventDefault()">
+      <h2 id="hw-delete">Удалить задание?</h2>
+      <p>«{{ draft.title }}» исчезнет из списка. Связанные работы и отзывы будут удалены.</p>
+      <p v-if="draft.publicationId">Выданные студентам ссылки перестанут работать.</p>
       <footer class="hw-actions">
-        <button type="button" class="hw-button" :disabled="Boolean(pending)" autofocus @click="cancelPreview">Вернуться к редактированию</button>
-        <button type="button" class="hw-button hw-primary" :disabled="Boolean(pending)" @click="publish">
-          {{ pending === "publish" ? "Публикуем…" : "Опубликовать для " + preview.assignment.group }}
+        <button type="button" class="hw-button" autofocus :disabled="Boolean(pending)" @click="deleteDialog.close()">Отмена</button>
+        <button type="button" class="hw-button hw-danger" :disabled="Boolean(pending)" @click="removeAssignment">
+          {{ pending === "delete" ? "Удаляем…" : "Удалить задание" }}
         </button>
       </footer>
     </dialog>

@@ -71,6 +71,71 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(outcomes[0]["assignment"]["body"], "Актуальное условие")
         self.post("homework/save", edited, 409)
 
+    def test_chat_previews_and_confirms_existing_homework(self):
+        draft = self.draft()
+        chat = {"model": "demo", "day": "2026-12-02", "homeworkId": draft["id"]}
+        incomplete = self.post("ask", {**chat, "question": "Опубликуй это задание для ИС-21"})
+        self.assertIn("Срок сдачи", incomplete["answer"])
+        self.assertNotIn("homeworkPreviewVersion", incomplete)
+        mismatch = self.post("ask", {**chat, "question": "Опубликуй для ПИ-22, срок сдачи 6 декабря 2026 в 18:00"})
+        self.assertIn("ИС-21", mismatch["answer"])
+        self.assertNotIn("homeworkPreviewVersion", mismatch)
+        self.assertIsNone(self.post("homework/detail", {"id": draft["id"]})["assignment"]["dueAt"])
+
+        response = self.post("ask", {**chat, "question": "Опубликуй это задание для ИС-21, дата сдачи 6 декабря 2026, 18:00"})
+        preview = self.post("homework/preview", {"id": draft["id"], "version": response["homeworkPreviewVersion"]})
+        assignment = preview["assignment"]
+        self.assertEqual(assignment["dueAt"], "2026-12-06T18:00:00+09:00")
+        self.assertIsNone(assignment["publicationId"])
+        self.assertIsNone(self.post("homework/detail", {"id": draft["id"]})["assignment"]["publicationId"])
+        ref = {"id": assignment["id"], "version": assignment["version"], "token": preview["token"]}
+        self.post("homework/confirm", ref, 404, session=self.other)
+        self.assertEqual(self.post("homework/confirm", ref)["assignment"]["publicationId"], draft["id"])
+        self.assertNotIn("homeworkPreviewVersion", self.post("ask", {**chat, "question": "Теперь опубликуй это задание"}))
+
+    def test_chat_can_prepare_and_preview_in_one_request(self):
+        result = self.post("ask", {
+            "question": "Подготовь практику по JOIN для ИС-21 до 6 декабря 2026 в 18:00 и опубликуй задание",
+            "model": "demo", "day": "2026-12-02", "homeworkRequestId": str(uuid4()),
+        })
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual(result["homeworkPreviewVersion"], draft["version"])
+        self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
+        self.assertIsNone(draft["publicationId"])
+
+    def test_delete_is_versioned_and_invalidates_submission_links(self):
+        draft = self.draft(dueAt=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat())
+        ref = {"id": draft["id"], "version": draft["version"]}
+        self.post("homework/delete", {**ref, "published": False}, 404, self.other)
+        self.post("homework/delete", {**ref, "published": False, "version": 0}, 409)
+        token = self.post("homework/preview", ref)["token"]
+        self.post("homework/confirm", {**ref, "token": token})
+        self.post("homework/delete", {**ref, "published": False}, 409)
+        ref["published"] = True
+        link = self.post("homework/create-link", {"id": draft["id"], "label": "Студент"})
+        student = {"token": link["token"]}
+        self.post("submit/view", student)
+        self.post("homework/delete", ref)
+        self.post("homework/delete", ref, 404)
+        self.assertEqual(self.post("homework/list", {})["assignments"], [])
+        self.post("homework/detail", {"id": draft["id"]}, 404)
+        self.post("homework/confirm", {**ref, "token": token}, 404)
+        self.post("submit/view", student, 404)
+        self.post("submit/work", {**student, "text": "SELECT 1"}, 404)
+
+    def test_delete_still_works_after_removing_the_last_lesson(self):
+        lesson = self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
+            "course": "Физкультура", "group": "ИС-21", "start": "2026-12-10T09:00:00+09:00",
+            "end": "2026-12-10T10:30:00+09:00"})
+        draft = self.draft(courseId="personal:Физкультура")
+        self.post("calendar/delete", lesson)
+        self.assertIn(draft["id"], {row["id"] for row in self.post("homework/list", {})["assignments"]})
+        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"]["course"], "Физкультура")
+        ref = {"id": draft["id"], "version": draft["version"]}
+        self.post("homework/preview", ref, 404)
+        self.post("homework/delete", {**ref, "published": False})
+        self.post("homework/detail", {"id": draft["id"]}, 404)
+
     def test_chat_draft_and_review(self):
         chat = {"question": "Подготовь практику по JOIN для ИС-21", "model": "demo", "day": "2026-12-02",
                 "homeworkRequestId": str(uuid4())}
@@ -164,6 +229,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "model": "demo", "homeworkId": draft["id"],
         })
         self.assertEqual(change["homeworkId"], draft["id"])
+        self.assertIn("homeworkPreviewVersion", change)
         draft = self.post("homework/detail", {"id": draft["id"]})["assignment"]
         self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
         self.assertIsNone(draft["publicationId"])

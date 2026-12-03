@@ -25,7 +25,7 @@ ACTIONS = {
     "/api/presentation-chats/move": "move_presentation_chat",
     **{"/api/course-materials/" + action: "materials_" + action for action in ("list", "detail", "upload", "edit")},
     **{"/api/homework/" + name: "homework_" + name.replace("-", "_") for name in (
-        "list", "detail", "save", "preview", "cancel", "confirm", "get-review", "save-review",
+        "list", "detail", "save", "delete", "preview", "cancel", "confirm", "get-review", "save-review",
         "links", "create-link", "revoke-link", "submission",
     )},
 }

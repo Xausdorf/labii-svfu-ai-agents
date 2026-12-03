@@ -88,12 +88,17 @@ def require_recipient(db, owner, course, group):
         raise AccountError("Курс или группа недоступны.", 404, "recipient_unavailable")
 
 
-def current(db, owner, identifier):
-    row = db.execute(RECIPIENTS + """
-        SELECT a.*, r.name FROM homework_assignments a
-        JOIN recipients r ON (r.id, r.group_code) = (a.course_id, a.group_code)
-        WHERE a.owner=%s AND a.id=%s LIMIT 1 FOR UPDATE OF a
-    """, (owner, owner, identifier)).fetchone()
+# Keep owned records accessible when their calendar group is no longer available.
+RECIPIENT_NAME = "COALESCE(r.name, CASE WHEN a.course_id LIKE 'personal:%%' THEN substr(a.course_id, 10) ELSE a.course_id END)"
+
+
+def current(db, owner, identifier, *, allow_inactive_recipient=False):
+    row = db.execute(RECIPIENTS + f"""
+        SELECT a.*, {RECIPIENT_NAME} AS name FROM homework_assignments a
+        LEFT JOIN recipients r ON (r.id, r.group_code) = (a.course_id, a.group_code)
+        WHERE a.owner=%s AND a.id=%s AND (%s OR r.id IS NOT NULL)
+        LIMIT 1 FOR UPDATE OF a
+    """, (owner, owner, identifier, allow_inactive_recipient)).fetchone()
     if not row:
         raise AccountError("Задание недоступно.", 404, "homework_unavailable")
     return row
@@ -107,11 +112,11 @@ def verify_version(row, data):
 
 def list_assignments(db, owner, data):
     subject = data.get("subjectId")
-    rows = db.execute(RECIPIENTS + """
+    rows = db.execute(RECIPIENTS + f"""
         SELECT DISTINCT ON (a.updated_at, a.id) a.id::text, a.subject_id::text AS "subjectId",
-            a.content->>'title' AS title, a.content->>'dueAt' AS "dueAt", a.group_code AS "group", r.name AS course,
-            CASE WHEN a.published_at IS NOT NULL THEN a.id::text END AS "publicationId"
-        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+            a.content->>'title' AS title, a.content->>'dueAt' AS "dueAt", a.group_code AS "group",
+            {RECIPIENT_NAME} AS course, CASE WHEN a.published_at IS NOT NULL THEN a.id::text END AS "publicationId"
+        FROM homework_assignments a LEFT JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
         WHERE a.owner=%s AND (%s::uuid IS NULL OR a.subject_id=%s)
         ORDER BY a.updated_at DESC, a.id DESC
     """, (owner, owner, key(subject) if subject else None, subject)).fetchall()
@@ -119,7 +124,7 @@ def list_assignments(db, owner, data):
 
 
 def detail(db, owner, data):
-    row = current(db, owner, key(data.get("id")))
+    row = current(db, owner, key(data.get("id")), allow_inactive_recipient=True)
     reviews = db.execute("""
         SELECT id::text, filename, assignment_version AS "assignmentVersion", updated_at::text AS "updatedAt"
         FROM homework_reviews WHERE assignment_id=%s ORDER BY updated_at DESC, id
@@ -171,6 +176,16 @@ def save(db, owner, data, *, generated=False):
                 version=version+1, confirmation=NULL, updated_at=clock_timestamp() WHERE id=%s
         """, (subject, course, group, Jsonb(content), identifier))
     return {"assignment": assignment(current(db, owner, identifier))}
+
+
+def delete(db, owner, data):
+    row = current(db, owner, key(data.get("id")), allow_inactive_recipient=True)
+    verify_version(row, data)
+    if data.get("published") is not bool(row["published_at"]):
+        raise AccountError("Статус задания изменился. Откройте актуальную версию.", 409, "homework_conflict",
+                           assignment=assignment(row))
+    db.execute("DELETE FROM homework_assignments WHERE id=%s AND owner=%s", (row["id"], owner))
+    return {"deleted": True}
 
 
 def preview(db, owner, data):
@@ -275,7 +290,7 @@ def save_review(db, owner, data):
 
 
 HOMEWORK_ACTIONS = {
-    "homework_list": list_assignments, "homework_detail": detail, "homework_save": save,
+    "homework_list": list_assignments, "homework_detail": detail, "homework_save": save, "homework_delete": delete,
     "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
     "homework_get_review": get_review, "homework_save_review": save_review,
     "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),

@@ -11,6 +11,7 @@ const props = defineProps({
   day: { type: String, required: true }, today: { type: String, required: true },
   now: String, lessons: { type: Array, default: () => [] },
   courses: { type: Array, default: () => [] },
+  subjects: { type: Array, default: () => [] },
   hiddenGroups: { type: Array, default: () => [] }, loading: Boolean, error: String,
   saveLesson: Function, deleteLesson: Function,
   profile: Object, modelId: String, request: Function, applyCalendar: Function,
@@ -225,7 +226,7 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
     <CalendarProposalDialog v-if="importing" :profile="profile" :model-id="modelId" :request="request" :apply="applyCalendar"
       @close="importing = false" @applied="imported" />
     <CalendarEventEditor v-if="editor" :lesson="editor.lesson" :day="editor.day" :start-minute="editor.startMinute"
-      :courses="courses" :groups="groups" :save="save" :remove="editor.lesson && deleteLesson ? remove : undefined"
+      :courses="courses" :subjects="subjects" :groups="groups" :save="save" :remove="editor.lesson && deleteLesson ? remove : undefined"
       @close="editor = null" @saved="finishEdit" />
   </div>
 </template>

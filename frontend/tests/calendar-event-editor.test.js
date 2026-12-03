@@ -13,6 +13,13 @@ test("форма занятия использует якутские дату �
   const dates = html => [...html.matchAll(/<input\b[^>]*type="datetime-local"[^>]*>/g)]
     .map(match => match[0].match(/\bvalue="([^"]+)"/)[1]);
   assert.deepEqual(dates(await render({ startMinute: 1410 })), ["2026-12-02T23:30", "2026-12-03T01:00"]);
+  const withSubjects = await render({
+    courses: [{ name: "ИИ агенты" }, { name: "Физкультура" }],
+    subjects: [{ name: "Физкультура" }, { name: "Алгебра" }],
+  });
+  assert.match(withSubjects, /<option value="Алгебра"/);
+  assert.match(withSubjects, /<option value="ИИ агенты"/);
+  assert.equal((withSubjects.match(/<option value="Физкультура"/g) || []).length, 1);
   const lesson = {
     id: "catalog:17", course: "Алгебра", start: "2026-12-02T14:30:00Z", end: "2026-12-02T15:30:00Z",
   };

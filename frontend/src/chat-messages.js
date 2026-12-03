@@ -14,6 +14,8 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     ...(typeof calendar.presentationId === "string" ? { presentationId: calendar.presentationId } : {}),
     ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
       ? { homeworkId: calendar.homeworkId } : {}),
+    ...(Number.isSafeInteger(calendar.homeworkPreviewVersion) && calendar.homeworkPreviewVersion > 0
+      ? { homeworkPreviewVersion: calendar.homeworkPreviewVersion } : {}),
     ...(Array.isArray(calendar.homeworkOptions) ? { homeworkOptions: calendar.homeworkOptions.filter(option =>
       option && typeof option.lesson === "string" && typeof option.label === "string"
       && (option.source === undefined || typeof option.source === "string")) } : {}),
