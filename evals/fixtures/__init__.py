@@ -13,6 +13,7 @@ from teaching_assistant.harness import ToolFailure
 
 ROOT = Path(__file__).parent
 SNAPSHOTS = yaml.safe_load((ROOT / "snapshots.yaml").read_text(encoding="utf-8"))
+SNAPSHOTS.update(yaml.safe_load((ROOT / "generalization" / "snapshots.yaml").read_text(encoding="utf-8")))
 MATERIAL_VARIANTS = yaml.safe_load((ROOT / "material_variants.yaml").read_text(encoding="utf-8"))
 
 
@@ -35,6 +36,17 @@ class FixtureCatalog(Catalog):
         self.faults = {}
         schedule = self._fixture("schedule.json")
         materials = self._fixture("materials.json")
+        schedule.extend(config.get("schedule", []))
+        for course_id, fragments in config.get("materials", {}).items():
+            materials.setdefault(course_id, []).extend(dict(fragment) for fragment in fragments)
+        additions = dict(config.get("material_text_append", {}))
+        for fragments in materials.values():
+            for fragment in fragments:
+                extra = additions.pop(fragment["source_id"], None)
+                if extra:
+                    fragment["text"] += "\n" + extra
+        if additions:
+            raise ValueError("Unknown source in snapshot text additions")
         for fragment in MATERIAL_VARIANTS["distractors"]:
             materials[fragment["course"]].append({k: v for k, v in fragment.items() if k != "course"})
         if variant == "conflict":

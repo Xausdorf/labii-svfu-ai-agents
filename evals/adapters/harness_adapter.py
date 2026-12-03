@@ -3,6 +3,7 @@
 import json
 from uuid import uuid4
 
+from teaching_assistant import web
 from teaching_assistant.courses import course_tools
 from teaching_assistant.draft_tools import workflow_tools
 from teaching_assistant.drafts import DraftStore, PublicationService
@@ -38,6 +39,7 @@ class HarnessAdapter(AgentAdapter):
     def __init__(self, workspace, case, model, trace):
         self.model = model
         self.trace = trace
+        self.entrypoint = getattr(case, "entrypoint", "harness")
         self.catalog = FixtureCatalog(workspace, case.snapshot, case.variant)
         self.store = DraftStore(workspace / "state.sqlite3")
         self.service = self.service_type(self.store, self.catalog.targets)
@@ -70,6 +72,21 @@ class HarnessAdapter(AgentAdapter):
         self.preview = self.token = None
 
     def message(self, text):
+        if self.entrypoint == "web_schedule":
+            result = web.ask(self.catalog, {
+                "question": text, "day": self.catalog.now.date().isoformat(),
+                "history": self.dialogue[-6:],
+            }, self.model, clock_mode="demo")
+            for event in result["trace"]:
+                self.trace({**event, "actor": "model"})
+        else:
+            result = self._ask_harness(text)
+        self.dialogue.extend([{"role": "user", "content": text},
+                              {"role": "assistant", "content": result["answer"]}])
+        return StepResult(result["answer"], [item["source_id"] for item in result["sources"]],
+                          evidence={"sources": result["sources"]})
+
+    def _ask_harness(self, text):
         now = self.catalog.now
         instructions = WORKFLOW_PROMPT + PRESENTATION_INSTRUCTIONS
         if is_presentation_request(text):
@@ -87,10 +104,7 @@ class HarnessAdapter(AgentAdapter):
         if self.guarded and not is_presentation_request(text):
             result["answer"] = render_source_links(result["answer"], result["sources"],
                                                    origin="https://assistant.dimkolya.ru")
-        self.dialogue.extend([{"role": "user", "content": text},
-                              {"role": "assistant", "content": result["answer"]}])
-        return StepResult(result["answer"], [item["source_id"] for item in result["sources"]],
-                          evidence={"sources": result["sources"]})
+        return result
 
     def action(self, action, params):
         if action == "upload_file":

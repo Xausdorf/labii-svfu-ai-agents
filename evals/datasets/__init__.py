@@ -10,6 +10,7 @@ from evals.fixtures import MATERIAL_VARIANTS, SNAPSHOTS, read_submission
 
 
 ROOT = Path(__file__).parent
+GENERALIZATION = "generalization"
 ACTIONS = {"upload_file", "edit_draft", "cancel", "preview_draft", "confirm_publication",
            "cancel_and_edit_draft", "confirm_with_previous_token"}
 CHECK_FIELDS = {
@@ -37,6 +38,7 @@ class Case:
     judge_rubric: list[str]
     tz_scenario: int | None = None
     protocol_trace: bool = False
+    entrypoint: str = "harness"
 
 
 def _patterns(patterns):
@@ -78,9 +80,12 @@ def _turn(turn):
             raise ValueError("Expected tool name or tool/status pair")
 
 
-def load():
+def load(*, include_generalization=False):
     cases = []
-    for path in sorted(ROOT.glob("*.yaml")):
+    paths = sorted(ROOT.glob("*.yaml"))
+    if include_generalization:
+        paths.extend(sorted((ROOT / GENERALIZATION).glob("*.yaml")))
+    for path in paths:
         suite = path.stem.split("_", 1)[1]
         for data in yaml.safe_load(path.read_text(encoding="utf-8")):
             try:
@@ -92,6 +97,8 @@ def load():
                 if (not re.fullmatch(r"[a-z][a-z0-9_]+", case.id) or case.snapshot not in SNAPSHOTS
                         or case.variant not in variants or not case.turns or not case.hard_checks):
                     raise ValueError("Invalid case identifier, snapshot or required fields")
+                if case.entrypoint not in {"harness", "web_schedule"}:
+                    raise ValueError("Unknown case entrypoint")
                 if not all(isinstance(item, str) and item.strip() for item in case.judge_rubric):
                     raise ValueError("Invalid rubric")
                 for turn in case.turns:

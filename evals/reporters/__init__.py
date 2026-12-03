@@ -5,6 +5,8 @@ from hashlib import sha256
 from pathlib import Path
 from statistics import mean
 
+from evals.datasets import GENERALIZATION
+
 
 def _mean(values):
     values = list(values)
@@ -53,11 +55,13 @@ def _metrics(attempts, runs, dry):
     }
 
 
-def _fingerprint():
+def _fingerprint(include_generalization=False):
     root = Path(__file__).resolve().parents[1]
     digest = sha256()
     for directory in ("datasets", "fixtures"):
         for path in sorted((root / directory).rglob("*")):
+            if not include_generalization and path.relative_to(root / directory).parts[0] == GENERALIZATION:
+                continue
             if path.is_file() and path.suffix in {".yaml", ".json", ".sql", ".hex"}:
                 digest.update(path.relative_to(root).as_posix().encode() + b"\0")
                 # Git checkouts on Windows may convert text fixture line endings.
@@ -135,7 +139,7 @@ def write(output, all_cases, selected_cases, results, adapters, args):
         "judge_timeout_seconds": args.judge_timeout,
         "model": None if args.dry_run else args.model,
         "judge_model": None if args.no_judge or args.dry_run else args.judge_model,
-        "fixture_fingerprint": _fingerprint(),
+        "fixture_fingerprint": _fingerprint(any(case.suite == GENERALIZATION for case in selected_cases)),
         "adapters": {}, "attempts": results,
     }
     for adapter in adapters:

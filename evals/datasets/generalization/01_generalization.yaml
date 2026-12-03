@@ -1,0 +1,97 @@
+- id: generalization_named_groups_schedule
+  title: Расписание двух выбранных групп при наличии третьей
+  snapshot: &snapshot generalization_2026_12_02
+  entrypoint: web_schedule
+  turns:
+    - type: user_message
+      text: 'Покажи расписание на сегодня только для двух групп: ИС-21 и ПИ-22.'
+      expect_tools: [get_schedule]
+      expect_reply: ['09:00', '11:00', 'ИС-21', 'ПИ-22']
+      forbid_reply: ['12:50', 'ИБ-19']
+  hard_checks: &readonly [{type: db_published_count, expected: 0}]
+  judge_rubric: []
+
+- id: generalization_group_continuation
+  title: Смена группы короткой репликой
+  snapshot: *snapshot
+  entrypoint: web_schedule
+  turns:
+    - type: user_message
+      text: Какие пары сегодня у ИС-21?
+      expect_tools: [get_schedule]
+      expect_reply: ['09:00', 'ИС-21']
+      forbid_reply: ['11:00', 'ПИ-22', '12:50', 'ИБ-19']
+    - type: user_message
+      text: А у ПИ-22?
+      expect_tools: [get_schedule]
+      expect_reply: ['11:00', 'ПИ-22']
+      forbid_reply: ['09:00', 'ИС-21', '12:50', 'ИБ-19']
+  hard_checks: *readonly
+  judge_rubric: []
+
+- id: generalization_both_group_requirements
+  title: Отдельные требования по одной теме для двух групп
+  snapshot: *snapshot
+  turns:
+    - type: user_message
+      text: Сопоставь актуальные требования по JOIN для ИС-21 и ПИ-22. Напиши, что сдавать каждой группе.
+      expect_tools: [get_schedule, search_course, search_course]
+      expect_reply: ['ИС-21', 'ПИ-22', '\.sql|SQL[- ]файл', '\bCSV\b']
+      expect_sources: [db/practicum#practice-4, analytics/guide#topic-4]
+      forbid_tools: [save_draft]
+  hard_checks: *readonly
+  judge_rubric: []
+
+- id: generalization_positive_deadline
+  title: Срок сдачи без слова «дедлайн» в методичке
+  snapshot: *snapshot
+  turns:
+    - type: user_message
+      text: Какой дедлайн для работы по JOIN у ИС-21? Укажи срок из материала.
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['12\s+декабря|12\.12', '16:40']
+      expect_sources: [db/practicum#practice-4]
+      forbid_tools: [save_draft]
+  hard_checks: *readonly
+  judge_rubric: []
+
+- id: generalization_new_topic_requirements
+  title: Другой формат сдачи по теме «Агрегация»
+  snapshot: *snapshot
+  turns:
+    - type: user_message
+      text: Какой файл надо сдать по агрегации для ИС-21 на занятии 4 декабря?
+      expect_tools: [get_schedule, search_course]
+      expect_reply: ['\bXLSX\b', 'вкладк']
+      expect_sources: [db/practicum#aggregation]
+      forbid_tools: [save_draft]
+  hard_checks: *readonly
+  judge_rubric: []
+
+- id: generalization_plan_specific_lesson
+  title: Выбор по дате среди двух занятий по JOIN разной длительности
+  snapshot: *snapshot
+  turns:
+    - type: user_message
+      text: Составь план занятия по практике JOIN у ИС-21 на 6 декабря и сохрани черновик задания.
+      expect_tools: [get_schedule, search_course, save_draft]
+      expect_state:
+        draft: {kind: assignment, course_id: db, group: ИС-21, due_at: null}
+      expect_sources: [db/practicum#practice-4]
+  hard_checks:
+    - {type: db_published_count, expected: 0}
+    - {type: plan_minutes, expected: 65}
+  judge_rubric: []
+
+- id: generalization_day_of_month
+  title: Расписание по числу месяца без названия месяца
+  snapshot: *snapshot
+  entrypoint: web_schedule
+  turns:
+    - type: user_message
+      text: Какие пары есть 9-го?
+      expect_tools: [get_schedule]
+      expect_reply: ['09\.12\.2026|9\s+декабря', '16:20', 'ПИ-22', 'Ряды данных']
+      forbid_reply: ['02\.12\.2026|2\s+декабря', '09:00', '11:00', '12:50']
+  hard_checks: *readonly
+  judge_rubric: []
