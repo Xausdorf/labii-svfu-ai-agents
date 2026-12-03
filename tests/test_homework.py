@@ -160,6 +160,74 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(self.post("homework/get-review", {"assignmentId": draft["id"], "id": saved["id"]})["review"],
                          saved)
 
+    def test_chat_finds_group_lesson_outside_selected_day(self):
+        result = self.post("ask", {"question": "Подготовь практику по JOIN для ПИ-22",
+                                   "model": "demo", "day": "2026-12-03"})
+        self.assertIn("homeworkId", result, result)
+        self.assertIn("02.12.2026", result["answer"])
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual((draft["courseId"], draft["group"]), ("analytics", "ПИ-22"))
+        self.assertEqual(draft["sourceIds"], ["analytics/guide#topic-4"])
+        self.assertIsNone(draft["dueAt"])
+        self.assertIsNone(draft["publicationId"])
+
+    def test_chat_offers_dated_options_and_keeps_chosen_lesson(self):
+        future = self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
+            "course": "Базы данных", "group": "ИС-21", "topic": "SQL JOIN",
+            "start": "2026-12-07T10:00:00+09:00", "end": "2026-12-07T11:05:00+09:00"})
+        prompt = {"question": "Подготовь практику по JOIN для ИС-21 до 8 декабря в 18:00",
+                  "model": "demo", "day": "2026-12-04"}
+        options = self.post("ask", prompt)
+        self.assertNotIn("homeworkId", options)
+        self.assertEqual(len(options["homeworkOptions"]), 2, options)
+        old, new = options["homeworkOptions"]
+        self.assertIn("02.12.2026", old["label"])
+        self.assertIn("07.12.2026", new["label"])
+        self.assertEqual(new["lesson"], future["id"])
+        result = self.post("ask", {**prompt, "homeworkLesson": new["lesson"]})
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual(draft["lessonId"], future["id"])
+        self.assertEqual(draft["dueAt"], "2026-12-08T18:00:00+09:00")
+        self.assertIn("65 минут", result["answer"])
+
+    def test_chat_respects_explicit_lesson_date_and_group(self):
+        prompt = {"model": "demo", "day": "2026-12-03"}
+        dated = self.post("ask", {**prompt, "question": "Подготовь практику по JOIN для ИС-21 на 2 декабря"})
+        self.assertIn("homeworkId", dated, dated)
+        for question in (
+            "Подготовь практику по JOIN для ИС-21 на завтра",
+            "Подготовь практику по JOIN для ПИ-22 в пятницу",
+            "Подготовь практику по JOIN для ИС-21 на следующей неделе",
+            "Подготовь практику по JOIN для ИС-21 и ПИ-22",
+            "Подготовь практику по JOIN для ИС-22",
+        ):
+            with self.subTest(question=question):
+                result = self.post("ask", {**prompt, "question": question})
+                self.assertNotIn("homeworkId", result)
+                self.assertEqual(result["homeworkOptions"], [])
+
+    def test_chat_prefers_requested_topic_to_an_unrelated_lesson_today(self):
+        lesson = self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
+            "course": "Базы данных", "group": "ИС-21", "topic": "Нормализация",
+            "start": "2026-12-07T10:00:00+09:00", "end": "2026-12-07T11:05:00+09:00"})
+        condition = {"title": "Нормализация", "body": "Разложите таблицу на две и укажите ключи.",
+                     "format": "", "criteria": []}
+        with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
+            LocalModel, "complete", return_value={"content": dumps(condition)},
+        ):
+            result = self.post("ask", {"question": "Подготовь практику по нормализации для ИС-21",
+                                       "model": "fixture", "day": "2026-12-04"})
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual(draft["lessonId"], lesson["id"])
+        self.assertIn("65 минут", result["answer"])
+
+    def test_chat_searches_only_the_named_course_on_other_dates(self):
+        result = self.post("ask", {"question": "Подготовь практику по JOIN по курсу «Анализ данных»",
+                                   "model": "demo", "day": "2026-12-03"})
+        self.assertIn("homeworkId", result, result)
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual((draft["courseId"], draft["group"]), ("analytics", "ПИ-22"))
+
     def test_join_without_materials_replaces_a_model_planning_note_with_an_exercise(self):
         lesson = {"id": "personal:" + str(uuid4()), "revision": 0, "course": "Учебный курс", "group": "ИС-21",
                   "topic": "JOIN", "room": "404", "start": "2026-12-03T23:51:00+09:00",
