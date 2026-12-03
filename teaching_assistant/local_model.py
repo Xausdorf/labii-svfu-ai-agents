@@ -213,6 +213,9 @@ class LocalModel:
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
         comparison_groups = named_groups(question) if guarded and needs_material and not deck_request else ()
         comparison_courses, searched_courses = set(), set()
+        search_active_course = (guarded and deadline_only and material_course and not schedule and not deck_request
+                                and not group and not comparison_groups
+                                and not re.search(r"\b(?:курс|предмет|дисциплин|заняти|пар[аеуы]|лекци)\w*", question, re.I))
         if len(comparison_groups) > 1:
             messages[-1]["content"] += (
                 f"\nДля сравнения выбраны группы {', '.join(comparison_groups)}. "
@@ -331,6 +334,7 @@ class LocalModel:
                     raise LocalModelError("Модель не ответила по полученному расписанию.")
                 return answer.strip()
             require_search = False
+            search_exhausted = False
             suggest_export = False
             was_export = last and last.call.name == "export_presentation" and last.error not in {
                 "tool_not_available", "unknown_tool",
@@ -370,10 +374,14 @@ class LocalModel:
                         attempts = sum(s.call.name == "search_course" and isinstance(s.call.arguments, dict) and
                                        s.call.arguments.get("course_id") == last.call.arguments["course_id"] for s in history)
                         if attempts >= 2:
-                            return "Раздел по этой теме не найден. Уточните название практики или укажите методичку для проверки срока."
-                        require_search = True
-                        messages.append({"role": "user", "content": "По этому запросу раздел не найден. Повтори search_course "
-                                         "по названию темы занятия без слова об искомом сроке, группы и названия курса."})
+                            search_exhausted = True
+                            messages.append({"role": "user", "content": "Оба поиска вернули пустые результаты. Объясни "
+                                             "преподавателю, почему срок пока не удалось проверить, и спроси, по какому "
+                                             "материалу его искать. Не делай вывод о содержимом отсутствующего раздела."})
+                        else:
+                            require_search = True
+                            messages.append({"role": "user", "content": "По этому запросу раздел не найден. Повтори search_course "
+                                             "по названию темы занятия без слова об искомом сроке, группы и названия курса."})
                     elif guarded and deadline_only and not pending:
                         messages.append({"role": "user", "content": "Ответь на вопрос о дедлайне. Используй "
                                          "только поле text из найденного материала. Дата занятия в расписании "
@@ -463,7 +471,8 @@ class LocalModel:
                         "у которых ещё не получены материалы.",
                     })
                 advertised = [{"type": "function", "function": asdict(spec)} for spec in specs
-                              if (not schedule or spec.name == schedule.name)
+                              if not search_exhausted and (not schedule or spec.name == schedule.name)
+                              and (not search_active_course or history or spec.name == "search_course")
                               and (not guarded or not deck_request or history or
                                    spec.name == ("search_course" if lesson_draft else "get_schedule"))
                               and (not require_search or spec.name == "search_course")
@@ -478,6 +487,8 @@ class LocalModel:
                         return recover_export()
                     raise
                 calls = message.get("tool_calls")
+                if search_exhausted and calls:
+                    raise LocalModelError("Модель не завершила ответ по результатам поиска.")
                 if grounded_export and not calls and len(history) < 5:
                     reply = message.get("content") or ""
                     if (not isinstance(reply, str) or PRESENTATION_CLAIM.search(reply)
@@ -529,6 +540,8 @@ class LocalModel:
                     raise LocalModelError("Модель вернула некорректный tool_call.") from error
                 messages.append({**message, "tool_calls": normalized_calls})
             last_id, action = pending.popleft()
+            if search_active_course and action.name == "search_course":
+                action = replace(action, argument_overrides={"course_id": material_course})
             if schedule:
                 if pending or action.name != schedule.name or not isinstance(action.arguments, dict):
                     raise LocalModelError("Модель не запросила расписание для выбранного периода.")

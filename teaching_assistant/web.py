@@ -33,8 +33,10 @@ from .db import connect, database_url
 from .demo import DEMO_DAY
 from .document_chat import HomeworkLookup, discuss_attachment, pasted_table, review_request
 from .edited_presentation import build_edited_presentation
-from .homework_agent import (PUBLISH, analyze, draft_reply, due_time_question, homework_intent,
+from .homework_agent import (PUBLISH, analyze, draft_for_deadline, draft_reply, due_summary, due_time_question, homework_intent,
                              publication_command_text, requested_due, wants_draft_publication, wants_publication)
+from .homework_commands import deadline_command
+from .homework_target import resolve_draft_target
 from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, LocalModelTimeout, is_presentation_request
 from .tool_journal import journal_tool_calls
@@ -242,7 +244,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
                            memories=memories, **context)
         if not slides and schedule is None:
             sources = result.get("sources", ())
-            conflict = conflict_reply(result, question, sources, day) if material or deadline else None
+            conflict = conflict_reply(result, question, sources, day, model=model, origin=origin) if material or deadline else None
             result["answer"] = conflict or render_source_links(result["answer"], sources, origin=origin)
         return result
     found, exports = {}, []
@@ -366,31 +368,91 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             HOMEWORK_SLOTS.release()
 
-    def preview_homework(self, identifier, question, now, *, version=None):
+    def homework_deadline_turn(self, catalog, payload, command, select_model):
+        catalog.calendar_display_name(self.headers.get("X-Account-Id"))
+        question = payload["question"]
+        now = server_time(self.request_clock())
+        identifier, version = payload.get("homeworkId"), payload.get("homeworkVersion")
+        # Older clients may send a draft from earlier in the chat after reviewing a different assignment.
+        if payload.get("chatId") and payload.get("attachmentId"):
+            scope = catalog.token_hash, self.headers.get("X-Account-Id"), _chat_id(payload["chatId"])
+            review = self.attachments.review_context(scope, payload["attachmentId"])
+            if review.get("attachmentExpired"):
+                # With no selected assignment, cited course material can still resolve a new draft.
+                if identifier or not payload.get("materialContext"):
+                    payload = {**payload, "homeworkReviewUnbound": True}
+            elif review.get("homeworkReviewUnbound"):
+                payload = {**payload, "homeworkReviewUnbound": True}
+            elif review and (review["homeworkId"] != identifier or version is None):
+                identifier, version = review["homeworkId"], review["homeworkVersion"]
+        if payload.get("homeworkReviewUnbound") is True:
+            identifier = version = None
+        creating = None
+        if not identifier or payload.get("homeworkChoice") is not None:
+            target, result = resolve_draft_target(catalog, payload, self.homework_action,
+                                                  kind="announcement" if "объявлени" in question.casefold() else "assignment")
+            if target:
+                identifier, version = target["id"], target["version"]
+            else:
+                creating = result.pop("newDraftContext", None)
+                if creating is None:
+                    return result
+        prompt = payload.get("homeworkDeadlinePrompt")
+        pending_date = None
+        if identifier and command and prompt in ("save", "preview"):
+            pending_date = self.homework_action("detail", {"id": identifier})["assignment"].get("requestedDueDate")
+        due = command.parse(now, pending_date=pending_date) if command else requested_due(question, now)
+        preview = command is None or command.preview
+        if creating is None:
+            return self.preview_homework(identifier, question, now, version=version, due=due, preview=preview,
+                                         keep_deadline=bool(command and not wants_publication(question)))
+        if not HOMEWORK_SLOTS.acquire(blocking=False):
+            raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
+        try:
+            return draft_for_deadline(
+                catalog, payload, creating, select_model(), now, due,
+                lambda data: self.homework_action("generated", data)["assignment"],
+                (lambda key, rev: self.preview_homework(key, question, now, version=rev, due=due)) if preview else None,
+            )
+        finally:
+            HOMEWORK_SLOTS.release()
+
+    def preview_homework(self, identifier, question, now, *, version=None, due=None, preview=True, keep_deadline=False):
         reply = {"sources": []}
         if not identifier:
             return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
         try:
-            due, date_only = requested_due(question, now)
+            deadline, date_only = due if due is not None else requested_due(question, now)
             words = question.casefold()
             expected_kind = "announcement" if "объявлени" in words else "assignment" if re.search(r"задани|домашн|\bдз\b", words) else None
-            state = self.homework_action("preview_chat", {
+            state = self.homework_action("preview_chat" if preview else "due_chat", {
                 "id": identifier, "groups": named_groups(question), "version": version,
-                "dueAt": due, "requestedDueDate": date_only, "expectedKind": expected_kind,
+                "dueAt": deadline, "requestedDueDate": date_only, "expectedKind": expected_kind, "keepDeadline": keep_deadline,
                 "announcementDate": announcement_date(question, now.date()),
             })
         except AccountError as error:
             if error.code not in {"homework_incomplete", "homework_due_required", "homework_group_mismatch", "homework_kind_mismatch"}:
                 raise
-            return {**reply, "answer": str(error), "homeworkId": identifier}
+            result = {**reply, "answer": str(error), "homeworkId": identifier}
+            if error.code == "homework_due_required" or "dueAt" in error.details.get("missing", ()):
+                result["homeworkDeadlinePrompt"] = "preview"
+                if error.details.get("version") is not None:
+                    result["homeworkVersion"] = error.details["version"]
+            return result
         draft = state["assignment"]
-        reply.update(homeworkId=draft["id"], homeworkKind=draft.get("kind", "assignment"))
+        reply.update(homeworkId=draft["id"], homeworkKind=draft.get("kind", "assignment"), homeworkVersion=draft["version"])
         if state.get("needsDueTime"):
-            return {**reply, "answer": due_time_question(draft["requestedDueDate"])}
+            return {**reply, "answer": due_time_question(draft["requestedDueDate"]),
+                    "homeworkDeadlinePrompt": "preview" if preview else "save"}
         if draft["publicationId"]:
             return {**reply, "answer": f"«{draft['title']}» уже опубликовано для {draft['group']}. ID: {draft['publicationId']}.",
                     "publicationId": draft["publicationId"]}
-        return {**reply, "answer": f"Проверьте «{draft['title']}» для {draft['group']} в предпросмотре. "
+        deadline_note = due_summary(draft["dueAt"]) + " " if draft.get("dueAt") else ""
+        if state.get("incomplete"):
+            return {**reply, "answer": deadline_note + state["incomplete"]}
+        if not preview:
+            return {**reply, "answer": f"Черновик «{draft['title']}» для {draft['group']} сохранён. " + deadline_note.strip()}
+        return {**reply, "answer": deadline_note + f"Проверьте «{draft['title']}» для {draft['group']} в предпросмотре. "
                                    "Там можно подтвердить публикацию или вернуться к правкам.",
                 "homeworkPreviewVersion": draft["version"], "homeworkPreview": state}
 
@@ -507,6 +569,9 @@ class Handler(BaseHTTPRequestHandler):
                 response = discuss_attachment(doc, question, display_name, model, day, review=review, homework=homework)
                 if response is not None:
                     doc.reviewing = review
+                    if review:
+                        doc.reviewed_homework = homework.reference if homework else None
+                        response.update(doc.homework_context())
                     doc.remember(question, response["answer"])
                     response["attachmentId"] = key
                 return response
@@ -753,6 +818,20 @@ class Handler(BaseHTTPRequestHandler):
             pasted = None
             if not has_attachment and payload.get("chatId") and self.headers.get("X-Account-Id"):
                 pasted = pasted_table(payload.get("question"))
+            # Only the teacher's current message can authorize a draft change. A document may remain
+            # attached to the conversation after an earlier turn about the course material.
+            if self.headers.get("X-Account-Id") and "attachment" not in payload and pasted is None:
+                question = payload.get("question")
+                awaiting = payload.get("homeworkDeadlinePrompt") if payload.get("homeworkId") else False
+                if awaiting not in ("save", "preview"):
+                    awaiting = False
+                command = deadline_command(question, awaiting_deadline=awaiting)
+                publish = isinstance(question, str) and len(question) <= 2000 and wants_publication(publication_command_text(question))
+                if command or publish:
+                    if size > 16384:
+                        raise AccountError("Проверьте размер запроса.", 413)
+                    self.json_reply(200, self.homework_deadline_turn(catalog, payload, command, select_model))
+                    return
             if has_attachment or pasted is not None:
                 select_model()
                 result = self.ask_about_attachment(catalog, payload, model, pasted)

@@ -4,11 +4,25 @@ export const emptyAnswer = "Ассистент вернул пустой отв�
 export const interruptedAnswer = "Ответ прервался при обновлении страницы.";
 export const connectionError = "Нет связи с сервером. Проверьте соединение и повторите запрос.";
 const homeworkKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const validVersion = version => Number.isSafeInteger(version) && version > 0;
 // Older clients saved these two gateway responses without the server's error code.
 const legacyProviderErrors = new Set([
   "Выбранная модель недоступна. Попробуйте другую модель.",
   "Сбой на стороне конкурсного API. Повторите запрос позже.",
 ]);
+
+function validMaterialContext(context) {
+  if (!context || (context.question !== undefined && typeof context.question !== "string")) return false;
+  return (typeof context.question === "string" && typeof context.topic === "string") || (Array.isArray(context.source_ids) && context.source_ids.length > 0
+    && context.source_ids.every(id => typeof id === "string" && id.trim()));
+}
+
+function validHomeworkOption(option) {
+  if (typeof option?.label !== "string" || !option.label.trim()) return false;
+  if (option.id !== undefined) return typeof option.id === "string" && homeworkKey.test(option.id) && validVersion(option.version);
+  const fields = [option.lesson, option.source, option.group].filter(value => value != null);
+  return fields.length > 0 && fields.every(value => typeof value === "string" && value.trim());
+}
 
 export function assistantMessage(text, sources, choices, question, day, presentation, calendar = {}) {
   return {
@@ -20,8 +34,7 @@ export function assistantMessage(text, sources, choices, question, day, presenta
       option && typeof option.courseId === "string" && typeof option.label === "string" && option.label.trim()
       && (option.lessonId === undefined || typeof option.lessonId === "string")
       && (option.aliases === undefined || (Array.isArray(option.aliases) && option.aliases.every(a => typeof a === "string")))) } : {}),
-    ...(typeof calendar.materialContext?.question === "string" && typeof calendar.materialContext?.topic === "string"
-      ? { materialContext: calendar.materialContext } : {}),
+    ...(validMaterialContext(calendar.materialContext) ? { materialContext: calendar.materialContext } : {}),
     ...(Array.isArray(calendar.materialOptions) ? { materialOptions: calendar.materialOptions.filter(option =>
       option && typeof option.id === "string" && typeof option.label === "string"
       && (option.source === undefined || (typeof option.source === "string" && typeof option.question === "string"
@@ -32,16 +45,17 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     ...(typeof calendar.scheduleLesson?.id === "string" && calendar.scheduleLesson.id.length > 0
       && calendar.scheduleLesson.id.length <= 180 && /^\d{4}-\d{2}-\d{2}$/u.test(calendar.scheduleLesson.day)
       ? { scheduleLesson: { id: calendar.scheduleLesson.id, day: calendar.scheduleLesson.day } } : {}),
-    ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
+    ...(calendar.homeworkReviewUnbound === true ? { homeworkReviewUnbound: true } : {}),
+    ...(calendar.homeworkReviewUnbound !== true && typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
       ? { homeworkId: calendar.homeworkId } : {}),
     ...(calendar.homeworkKind === "announcement" ? { homeworkKind: "announcement" } : {}),
     ...(Array.isArray(calendar.announcementOptions) ? { announcementOptions: calendar.announcementOptions.filter(option =>
       option && ["courseId", "group", "label"].every(key => typeof option[key] === "string")) } : {}),
-    ...(Number.isSafeInteger(calendar.homeworkPreviewVersion) && calendar.homeworkPreviewVersion > 0
+    ...(validVersion(calendar.homeworkVersion) ? { homeworkVersion: calendar.homeworkVersion } : {}),
+    ...(["save", "preview"].includes(calendar.homeworkDeadlinePrompt) ? { homeworkDeadlinePrompt: calendar.homeworkDeadlinePrompt } : {}),
+    ...(validVersion(calendar.homeworkPreviewVersion)
       ? { homeworkPreviewVersion: calendar.homeworkPreviewVersion } : {}),
-    ...(Array.isArray(calendar.homeworkOptions) ? { homeworkOptions: calendar.homeworkOptions.filter(option =>
-      option && typeof option.lesson === "string" && typeof option.label === "string"
-      && (option.source === undefined || typeof option.source === "string")) } : {}),
+    ...(Array.isArray(calendar.homeworkOptions) ? { homeworkOptions: calendar.homeworkOptions.filter(validHomeworkOption) } : {}),
     ...(calendar.calendarClarification === true ? { calendarClarification: true } : {}),
     ...(validChanges(calendar.calendarChanges) ? { calendarChanges: calendar.calendarChanges } : {}),
     ...(typeof calendar.attachmentId === "string" && calendar.attachmentId.length <= 128 && calendar.attachmentId

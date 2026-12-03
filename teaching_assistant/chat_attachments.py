@@ -17,6 +17,8 @@ class ChatAttachment:
     dialogue: deque = field(default_factory=lambda: deque(maxlen=16))
     busy: Lock = field(default_factory=Lock)
     reviewing: bool = False
+    # The assignment and revision actually shown by the last review of this file.
+    reviewed_homework: tuple[str, int] | None = None
     homework_id: str | None = None
     homework_condition: str = ""
     homework_choices: list = field(default_factory=list)
@@ -26,6 +28,14 @@ class ChatAttachment:
         if question:
             self.dialogue.append({"role": "user", "content": question})
         self.dialogue.append({"role": "assistant", "content": answer[:600]})
+
+    def homework_context(self):
+        if not self.reviewing:
+            return {}
+        if not self.reviewed_homework:
+            return {"homeworkReviewUnbound": True}
+        identifier, version = self.reviewed_homework
+        return {"homeworkId": identifier, "homeworkVersion": version, "homeworkKind": "assignment"}
 
 
 class ChatAttachments:
@@ -56,3 +66,20 @@ class ChatAttachments:
             self._items[key] = (now + self.ttl, scope, item[2])
             self._items.move_to_end(key)
             return key, item[2]
+
+    def review_context(self, scope, key):
+        """Return the reviewed assignment, an explicit unbound marker, or no review context."""
+        if not isinstance(key, str) or len(key) != 32:
+            return {}
+        try:
+            _, doc = self.get(scope, key)
+        except AccountError as error:
+            if error.code == "attachment_expired":
+                return {"attachmentExpired": True}
+            raise
+        if not doc.busy.acquire(blocking=False):
+            raise AccountError("Дождитесь предыдущего ответа по этому файлу.", 409, "attachment_busy")
+        try:
+            return doc.homework_context()
+        finally:
+            doc.busy.release()

@@ -1,6 +1,6 @@
 """Tools for the draft workflow. Uploaded SQL is only read as text."""
 
-from .harness import Tool, ToolFailure, ToolSpec
+from teaching_assistant.harness import Tool, ToolFailure, ToolSpec
 
 
 MATERIALS_URL = "https://materials.example.invalid/"
@@ -58,10 +58,17 @@ def workflow_tools(service, *, source_ids, uploaded_file, on_preview, allow_publ
         "source_ids": STRINGS,
         "plan": {"type": "array", "items": OBJECT,
                  "description": "Этапы занятия. У каждого title, minutes (целое), activity."},
-        "criteria": {"type": "array", "items": OBJECT,
-                     "description": "Для SQL ключи id (inner_join, left_join, comparison), "
-                                    "status (met, missing, incorrect), evidence, suggestion."},
-        "rubric_max": {"type": "object", "description": "Максимумы correctness и comparison."},
+        "criteria": {"type": "array", "items": {"anyOf": [{
+            "type": "object", "properties": {
+                "title": STRING, "status": {"enum": ["met", "missing", "incorrect"]},
+                "evidence": STRING, "suggestion": STRING},
+            "required": ["title", "status", "evidence", "suggestion"], "additionalProperties": False}, {
+            "type": "object", "properties": {"title": STRING, "max": {"type": "integer", "minimum": 1}},
+            "required": ["title", "max"], "additionalProperties": False}]},
+            "description": "Проверь требования задания по работе студента. Укажи название требования, статус, "
+                           "точную цитату или конкретный пропуск и совет при необходимости."},
+        "rubric_max": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                       "description": "Названия критериев из источника и максимальный балл по каждому."},
         "submission": {"type": "string", "description": "Имя прочитанного файла для черновика отзыва."},
     }
     return (

@@ -23,8 +23,16 @@ class CalendarAgentTests(unittest.TestCase):
         loader = patch.object(self.catalog, "_load", return_value=rows)
         loader.start()
         self.addCleanup(loader.stop)
+        self.model = Mock()
+        def propose_change(messages, tools):
+            function = tools[0]["function"]
+            fixed = {field: prop["enum"][0] for field, prop in function["parameters"]["properties"].items()
+                     if "enum" in prop}
+            return {"tool_calls": [{"function": {"name": function["name"], "arguments": json.dumps(fixed)}}]}
+        self.model.complete.side_effect = propose_change
 
     def propose(self, text, **kwargs):
+        kwargs.setdefault("model", self.model)
         return calendar_mutation(text, self.day, self.catalog, **kwargs)
 
     def test_named_date_reference_and_weekday(self):
@@ -60,8 +68,12 @@ class CalendarAgentTests(unittest.TestCase):
         self.assertEqual(change["lesson"]["end"], "2026-12-02T15:30:00+09:00")
         now = datetime.fromisoformat("2026-12-02T10:40:00+09:00")
         change, = calendar_mutation("Отмени ближайшую пару по базам данных", now.date(),
-                                    self.catalog, now=now)["calendarChanges"]
+                                    self.catalog, self.model, now=now)["calendarChanges"]
         self.assertEqual((change["action"], change["lesson"]["id"]), ("delete", "catalog:3"))
+
+    def test_calendar_cannot_report_a_tool_proposal_without_a_model(self):
+        with self.assertRaisesRegex(LocalModelError, "подключите языковую модель"):
+            self.propose("Перенеси завтрашнюю пару с ИС-21 на 14:00", model=None)
 
     def test_clarifies_before_deleting_and_preserves_move_destination_across_replies(self):
         for question, action in (("Удали пару", "delete"), ("Перенеси пару на 14:00", "update")):

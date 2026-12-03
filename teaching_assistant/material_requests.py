@@ -104,7 +104,7 @@ def _conflicting_facts(sources, day):
     return conflicts
 
 
-def conflict_reply(result, question, sources, day):
+def conflict_reply(result, question, sources, day, *, model, origin):
     if not sources or len({s['course_id'] for s in sources}) != 1:
         return None
     try:
@@ -113,8 +113,12 @@ def conflict_reply(result, question, sources, day):
         return str(error) + "\n\n" + "\n".join("- " + material_citation(s) for s in sources)
     if conflicts:
         involved = [s for s in sources if any(s["source_id"] in values for values in conflicts.values())]
+        fields = {name: list(values) for name, values in conflicts.items()}
+        status, answer, _ = _answer_from_sources(model, question, involved, day, conflicts=fields)
+        if status != "conflict":
+            raise LocalModelError("Модель не смогла сопоставить противоречащие друг другу требования.")
         return _source_choice(result, sources[0]["course_id"], question, involved,
-                              "В методичках различаются " + ", ".join(conflicts) + ".")
+                              render_source_links(answer, (), origin=origin))
     return None
 
 
@@ -127,7 +131,10 @@ def _cited_answer(answer, sources, origin):
     return "\n\n".join(filter(None, (clean, "\n".join("- " + material_citation(s) for s in sources))))
 
 
-def _answer_from_sources(model, question, sources, day):
+def _answer_from_sources(model, question, sources, day, *, conflicts=None):
+    evidence_request = {"question": question, "date": day.isoformat(), "sources": sources}
+    if conflicts:
+        evidence_request["verified_conflicts"] = conflicts
     messages = [
         {"role": "system", "content": (
             "Ответь преподавателю на русском по приведённым разделам одного выбранного курса. "
@@ -136,10 +143,12 @@ def _answer_from_sources(model, question, sources, day):
             "и спроси недостающие данные. Молчание источника не отменяет возможного требования. "
             "При несовместимых требованиях без установленного приоритета кратко опиши расхождение и верни "
             "status=conflict и идентификаторы спорящих разделов. Разные части одного задания могут дополнять друг друга. "
+            "Если есть verified_conflicts, сверка уже выявила разные значения в перечисленных разделах. "
+            "Для каждого такого поля приведи конкретные требования каждого источника. "
+            "Выбор источника предложит интерфейс. "
             "Верни JSON с полями status (answer, missing или conflict), answer (текст без ссылок) и "
             "source_ids (массив точных идентификаторов разделов, на которые опирается ответ).")},
-        {"role": "user", "content": json.dumps({"question": question, "date": day.isoformat(), "sources": sources},
-                                              ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(evidence_request, ensure_ascii=False)},
     ]
     reply = model.complete(messages, [], json_mode=True)
     evidence = {s["source_id"]: s for s in sources}
@@ -312,7 +321,7 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         result["materialContext"] = {"topic": topic, "question": original, "course_id": selected}
         if chosen is not None:
             result["materialContext"]["source_id"] = chosen
-        conflict = conflict_reply(result, original, sources, day)
+        conflict = conflict_reply(result, original, sources, day, model=model, origin=origin)
         if conflict:
             return conflict
         status, answer, evidence = _answer_from_sources(model, original, sources, day)

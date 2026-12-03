@@ -232,6 +232,115 @@ test("после нового неподготовленного задания 
   }
 });
 
+test("команда о дедлайне после ответа по источникам использует показанные разделы и версию выбранного ДЗ после перезагрузки", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const question = "Какой дедлайн практики для ИС-21?";
+  const command = "Добавь для ДЗ срок 06.12.2026 18:00. Опубликуй ДЗ.";
+  const source = { source_id: "db/p4", document: "Практикум", section: "Практика 4", text: "Срок не указан" };
+  const options = [1, 2].map(n => ({ id: crypto.randomUUID(), version: n + 2, label: "Практика " + n }));
+  const context = { question, source_ids: [source.source_id] };
+  const chat = reactive({ id: "history", draft: "", messages: restoreMessages([
+    { role: "assistant", text: "Другой черновик", homeworkId: crypto.randomUUID(), homeworkVersion: 8 },
+    { role: "user", text: question },
+    { role: "assistant", text: "В методичке срок не указан", sources: [source, source], attachmentId: "attachment" },
+  ]) });
+  let panel = mount(chat, "teacher");
+  const pending = panel.ask(command);
+  const sent = JSON.parse(requests[0].body);
+  assert.deepEqual(sent.materialContext, context);
+  assert.equal(sent.attachmentId, "attachment");
+  assert.equal(sent.homeworkId, undefined);
+  assert.equal(sent.homeworkVersion, undefined);
+  requests[0].resolve({ answer: "Какое задание обновить?", homeworkOptions: options });
+  await pending;
+  panel.unmount();
+  for (const typed of [false, true]) {
+    const restored = reactive({ ...chat, messages: restoreMessages(chat.messages) });
+    const last = restored.messages.at(-1);
+    assert.deepEqual(last.homeworkOptions, options);
+    panel = mount(restored, "teacher");
+    const picked = typed ? panel.ask("2") : panel.ask(options[1].label, null, last.homeworkOptions[1]);
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.deepEqual([body.question, body.day, body.materialContext, body.homeworkChoice],
+      [command, sent.day, context, { id: options[1].id, version: options[1].version }]);
+    assert.equal(body.homeworkId, undefined);
+    request.resolve({ answer: "Срок изменён", homeworkId: options[1].id, homeworkVersion: 6 });
+    await picked;
+    restored.messages = restoreMessages(restored.messages);
+    const next = panel.ask("Опубликуй");
+    const publish = requests.at(-1);
+    assert.deepEqual([JSON.parse(publish.body).homeworkId, JSON.parse(publish.body).homeworkVersion], [options[1].id, 6]);
+    publish.resolve({ answer: "Проверьте предпросмотр", homeworkId: options[1].id, homeworkPreviewVersion: 6 });
+    await next;
+    panel.unmount();
+  }
+});
+
+test("выбор группы и методички без занятия сохраняет исходную команду и материал после перезагрузки", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const command = "Установи срок на 6 декабря в 18:00. Опубликуй ДЗ.";
+  const day = "2026-12-03";
+  const groups = ["Ф-11", "Ф-12"].map(group => ({ group, label: group }));
+  const sources = ["Стандартный практикум", "Дополнение"].map((label, i) => ({ source: "physics/" + i, label }));
+  const context = { question: "Когда сдавать практику?", course_id: "physics", source_ids: sources.map(o => o.source) };
+  for (const mode of ["click", "number", "label"]) {
+    const history = [
+      { role: "assistant", text: "Старый черновик", homeworkId: crypto.randomUUID(), homeworkVersion: 4 },
+      { role: "user", text: command },
+      { role: "assistant", text: "Укажите группу", question: command, day, materialContext: context, homeworkOptions: groups },
+    ];
+    const chat = reactive({ id: "history", draft: "", messages: restoreMessages(history) });
+    const choose = (panel, options) => mode === "click" ? panel.ask(options[1].label, options[1].group, options[1])
+      : panel.ask(mode === "number" ? "2" : options[1].label);
+    let panel = mount(chat, "teacher");
+    const groupStep = choose(panel, chat.messages.at(-1).homeworkOptions);
+    const groupRequest = requests.at(-1);
+    const grouped = JSON.parse(groupRequest.body);
+    assert.deepEqual([grouped.question, grouped.day, grouped.group, grouped.materialContext, grouped.homeworkId],
+      [command, day, groups[1].group, context, undefined]);
+    const offered = sources.map(o => ({ ...o, group: grouped.group }));
+    groupRequest.resolve({ answer: "Какую методичку использовать?", homeworkOptions: offered });
+    await groupStep;
+    panel.unmount();
+    chat.messages = restoreMessages(chat.messages);
+    panel = mount(chat, "teacher");
+    const sourceStep = choose(panel, chat.messages.at(-1).homeworkOptions);
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.deepEqual([body.question, body.day, body.group, body.materialContext, body.homeworkSource, body.homeworkLesson, body.homeworkId],
+      [command, day, groups[1].group, context, sources[1].source, undefined, undefined]);
+    request.resolve({ answer: "Готов предпросмотр." });
+    await sourceStep;
+    panel.unmount();
+  }
+  const legacy = { source: "physics/1", label: "Дополнение", lesson: null };
+  assert.deepEqual(restoreMessages([{ role: "assistant", text: "Какую методичку использовать?", homeworkOptions: [legacy] }])[0].homeworkOptions, [legacy]);
+});
+
+test("короткий ответ дополняет дедлайн только непосредственно после уточнения", async t => {
+  const { mount, requests } = await chatFixture(t);
+  for (const prompt of ["save", "preview"]) {
+    const homeworkId = crypto.randomUUID();
+    const chat = reactive({ id: "history", draft: "", messages: restoreMessages([
+      { role: "assistant", text: "На какое время установить срок?", homeworkId, homeworkVersion: 3, homeworkDeadlinePrompt: prompt },
+    ]) });
+    const panel = mount(chat, "teacher");
+    const pending = panel.ask("в 18:00");
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.deepEqual([body.homeworkId, body.homeworkVersion, body.homeworkDeadlinePrompt], [homeworkId, 3, prompt]);
+    request.resolve({ answer: "Срок сохранён", homeworkId, homeworkVersion: 4 });
+    await pending;
+    const next = panel.ask("в 19:00");
+    const following = requests.at(-1);
+    assert.equal(JSON.parse(following.body).homeworkDeadlinePrompt, undefined);
+    following.resolve({ answer: "О каком времени речь?" });
+    await next;
+    panel.unmount();
+  }
+});
+
 test("выбор группы для объявления продолжает исходный запрос без ссылки на старое задание", async t => {
   const { mount, requests } = await chatFixture(t);
   const question = "Составь объявление для группы";
@@ -538,6 +647,41 @@ test("вкладка проверки предлагает задание из �
     assert.equal(body.attachmentHomeworkId, expected);
     request.resolve({ answer: "Отзыв в чате." });
     await pending;
+  }
+});
+
+test("после проверки вложения срок относится к проверенному заданию или требует выбора", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const oldId = crypto.randomUUID(), reviewedId = crypto.randomUUID();
+  for (const bound of [true, false]) {
+    const chat = reactive({ id: crypto.randomUUID(), draft: "", draftFile: new File(["SELECT 1;"], "работа.sql"),
+      messages: [{ role: "assistant", text: "Черновик A.", homeworkId: oldId, homeworkVersion: 4 }] });
+    const original = mount(chat, "teacher");
+    const pending = original.ask("Проверь вложенную работу по другому заданию.");
+    await new Promise(resolve => setImmediate(resolve));
+    const review = requests.at(-1);
+    assert.equal(JSON.parse(review.body).attachmentHomeworkId, oldId);
+    review.resolve({ answer: bound ? "Проверка по заданию Б готова." : "К какому заданию относится работа?",
+      attachmentId: "work-ref", ...(bound ? { homeworkId: reviewedId, homeworkVersion: 2 } : { homeworkReviewUnbound: true }) });
+    await pending;
+    original.unmount();
+    chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+    const panel = mount(chat, "teacher");
+    const followup = panel.ask("Установи срок на 6 декабря в 18:00.");
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.equal(body.attachmentId, "work-ref");
+    assert.deepEqual([body.homeworkId, body.attachmentHomeworkId, body.homeworkVersion, body.homeworkReviewUnbound],
+      bound ? [reviewedId, reviewedId, 2, undefined] : [undefined, undefined, undefined, true]);
+    request.resolve({ answer: "Ответ на запрос." });
+    await followup;
+    const next = panel.ask("Какой срок?");
+    const after = requests.at(-1);
+    assert.equal(JSON.parse(after.body).homeworkId, bound ? reviewedId : undefined);
+    assert.equal(JSON.parse(after.body).homeworkReviewUnbound, undefined);
+    after.resolve({ answer: "Проверено." });
+    await next;
+    panel.unmount();
   }
 });
 

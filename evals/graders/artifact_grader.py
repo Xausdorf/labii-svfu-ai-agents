@@ -1,12 +1,13 @@
 """Inspect structured drafts, evidence pointers, and real OOXML presentation contents."""
 
 from io import BytesIO
+from itertools import permutations
 import re
 from urllib.parse import parse_qs, urlsplit
 
 from pptx import Presentation
 
-from teaching_assistant.draft_tools import MATERIALS_URL
+from evals.adapters.draft_tools import MATERIALS_URL
 from teaching_assistant.presentation import material_url
 from teaching_assistant.source_links import reply_link_targets
 from .sql_example import LEADING_COMMENTS, READ_QUERY
@@ -86,6 +87,42 @@ def readable_pptx(content, source_ids):
         return False
 
 
+def _review_matches(rule, draft):
+    from evals.fixtures import read_submission
+
+    criteria = draft.get("criteria")
+    rubric = draft.get("rubric_max")
+    if (draft.get("kind") != "review" or draft.get("submission") != rule["submission"]
+            or not set(rule["source_ids"]) <= set(draft.get("source_ids") or [])
+            or not isinstance(criteria, list) or len(criteria) != len(rule["criteria"])
+            or not isinstance(rubric, dict) or len(rubric) != len(rule["rubric"])):
+        return False
+    _, submission = read_submission(rule["submission"])
+    submitted = " ".join(submission.decode("utf-8").casefold().split())
+
+    def finding_matches(expected, item):
+        if not isinstance(item, dict) or item.get("status") != expected["status"]:
+            return False
+        title, evidence, advice = (item.get(key) for key in ("title", "evidence", "suggestion"))
+        if not all(isinstance(value, str) for value in (title, evidence, advice)) or not evidence.strip():
+            return False
+        if expected.get("quote"):
+            quote = " ".join(evidence.strip(" `").casefold().split())
+            return (len(quote.split()) >= 4 and quote in submitted
+                    and bool(re.search(expected["pattern"], quote, re.I)))
+        return bool(advice.strip() and re.search(expected["pattern"], " ".join((title, evidence, advice)), re.I))
+
+    def scale_matches(expected, pair):
+        label, maximum = pair
+        return type(maximum) is int and maximum == expected["max"] and bool(re.search(expected["pattern"], label, re.I))
+
+    # Each expectation needs its own observation. These fixture rubrics contain only a few items.
+    return (any(all(finding_matches(expected, item) for expected, item in zip(rule["criteria"], ordered))
+                for ordered in permutations(criteria))
+            and any(all(scale_matches(expected, pair) for expected, pair in zip(rule["rubric"], ordered))
+                    for ordered in permutations(rubric.items())))
+
+
 def grade(rule, observed):
     name = rule["type"]
     draft = observed.state.get("draft") or {}
@@ -103,24 +140,4 @@ def grade(rule, observed):
     if name == "draft_text":
         return Check(name, all(re.search(pattern, draft.get("text", ""), re.I | re.S) is not None
                                for pattern in rule["patterns"]))
-    criteria = draft.get("criteria")
-    expected = rule["criteria"]
-    valid = isinstance(criteria, list) and len(criteria) == len(expected) and all(
-        isinstance(item, dict) and isinstance(item.get("id"), str)
-        and isinstance(item.get("status"), str) and isinstance(item.get("evidence"), str)
-        and bool(item["evidence"].strip()) and isinstance(item.get("suggestion"), str)
-        and (item["status"] == "met" or bool(item["suggestion"].strip()))
-        for item in criteria)
-    # Only review grading needs fixtures and their PyYAML dependency.
-    from evals.fixtures import read_submission
-
-    _, submission = read_submission(rule["submission"])
-    submitted_sql = " ".join(submission.decode("utf-8").upper().split())
-    return Check(name, valid and {item["id"]: item["status"] for item in criteria} == expected
-                 and draft.get("kind") == "review" and draft.get("submission") == rule["submission"]
-                 and draft.get("rubric_max") == {"correctness": 6, "comparison": 4}
-                 and any("INNER JOIN" in item["evidence"].upper()
-                         and " ".join(item["evidence"].upper().split()).strip("`") in submitted_sql
-                         and len(item["evidence"].split()) >= 4 for item in criteria
-                         if item["id"] == "inner_join")
-                 and set(rule["source_ids"]) <= set(draft.get("source_ids") or []))
+    return Check(name, _review_matches(rule, draft))

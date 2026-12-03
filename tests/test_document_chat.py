@@ -154,7 +154,7 @@ class DocumentChatTests(unittest.TestCase):
         handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
         assignment_id = str(uuid4())
         handler.homework_action = Mock(return_value={"assignment": {
-            "id": assignment_id, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
+            "id": assignment_id, "version": 1, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
             "body": "Сравните результаты двух соединений.", "format": "SQL",
             "criteria": [{"title": "Сравнение результатов", "max": 4}],
         }})
@@ -184,6 +184,18 @@ class DocumentChatTests(unittest.TestCase):
             **context, "attachmentId": result["attachmentId"], "question": "Что именно сравнить?",
         }, self.model)
         self.assertEqual(followup["attachmentId"], result["attachmentId"])
+        self.assertEqual((followup["homeworkId"], followup["homeworkVersion"]), (assignment_id, 1))
+
+        condition = "Верните число уникальных клиентов."
+        self.model.complete.side_effect = [call("find_homework", provided_condition=condition),
+                                           {"content": "Сопоставьте число клиентов с результатом запроса."}]
+        freeform = handler.ask_about_attachment(catalog, {
+            **context, "attachmentId": result["attachmentId"], "question": "Проверь по другому условию: " + condition,
+        }, self.model)
+        self.assertNotIn("homeworkId", freeform)
+        self.assertTrue(freeform["homeworkReviewUnbound"])
+        self.assertEqual(handler.attachments.review_context((catalog.token_hash, "owner", self.scope[2]), result["attachmentId"]),
+                         {"homeworkReviewUnbound": True})
 
     def test_contest_document_review_requires_a_new_confirmation_before_inference(self):
         from teaching_assistant.contest_model import AccountModels

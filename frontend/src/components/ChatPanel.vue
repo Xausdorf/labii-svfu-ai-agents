@@ -91,6 +91,7 @@ function homeworkCall(action, data) {
 
 function published(assignment, message = publication.value?.message) {
   delete message.homeworkPreviewVersion;
+  message.homeworkVersion = assignment.version;
   message.text = (assignment.kind === "announcement" ? "Объявление" : "Задание") + " опубликовано для " + assignment.group
     + ".\n\nID публикации: " + assignment.publicationId;
   props.persist(props.chat);
@@ -98,7 +99,13 @@ function published(assignment, message = publication.value?.message) {
   nextTick(() => composer.value?.focus?.());
 }
 
-function cancelHomeworkPreview(_assignment, error) {
+function cancelHomeworkPreview(assignment, error) {
+  const message = publication.value?.message;
+  if (assignment && assignment.id === message?.homeworkId && assignment.version !== message.homeworkPreviewVersion) {
+    message.homeworkVersion = assignment.version;
+    message.homeworkPreviewVersion = assignment.version;
+    props.persist(props.chat);
+  }
   if (error) previewError.value = { message: publication.value.message, text: error };
   publication.value = null;
 }
@@ -125,6 +132,14 @@ async function showHomeworkPreview(message) {
 function normalized(text) {
   return text.trim().toLowerCase().replace(/[–‑]/g, "-")
     .replace(/^(?:для\s+)?(?:групп[аы]\s+)?/u, "").replace(/[.!?]$/, "");
+}
+
+function citedMaterial(message, previous) {
+  if (message?.role !== "assistant" || message.homeworkReviewUnbound) return;
+  const ids = [...new Set((message.sources || []).map(source => source.source_id).filter(id => typeof id === "string" && id.trim()))];
+  if (!ids.length) return message.materialContext;
+  const question = message.question || (previous?.role === "user" ? previous.text : undefined);
+  return { question, ...message.materialContext, source_ids: ids };
 }
 
 async function scrollToReply() {
@@ -155,6 +170,10 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
     && chat.messages.at(-2)?.text === text) return retry();
   const reply = normalized(text);
+  if (!choice && !file && last?.homeworkOptions?.length) {
+    const matches = last.homeworkOptions.filter((option, i) => normalized(option.label) === reply || String(i + 1) === reply);
+    if (matches.length === 1) homeworkOption = matches[0];
+  }
   let scheduleMatches = [];
   if (!file && !choice && last?.scheduleOptions?.length) {
     scheduleMatches = last.scheduleOptions.filter((option, i) => [option.label, ...(option.aliases || []), String(i + 1)]
@@ -168,8 +187,9 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   }
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
-  const group = !file && !attachmentId && !last?.calendarClarification && !last?.scheduleOptions?.length && !last?.materialOptions?.length && !last?.materialContext && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
-    || (last?.question && matchingCourse?.group));
+  const context = citedMaterial(last, chat.messages.at(-2));
+  const group = homeworkOption ? homeworkOption.group : !file && !attachmentId && !last?.calendarClarification && !last?.scheduleOptions?.length && !last?.materialOptions?.length && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+    || (!context && last?.question && matchingCourse?.group));
   const scheduleFollowup = scheduleOption || scheduleMatches.length;
   const question = materialOption?.question || ((group || homeworkOption || materialOption || scheduleFollowup) && last?.question) || text;
   const day = ((group || homeworkOption || materialOption || scheduleFollowup || last?.calendarClarification) && last?.day) || props.day;
@@ -180,16 +200,21 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     }));
 
   if (modelId.value) chat.modelId = modelId.value;
-  const lastHomework = chat.messages.findLast(message => message.homeworkId || Array.isArray(message.homeworkOptions)
-    || Array.isArray(message.announcementOptions));
+  const lastHomework = chat.messages.findLast(message => message.homeworkId || message.homeworkReviewUnbound || Array.isArray(message.homeworkOptions)
+    || Array.isArray(message.announcementOptions) || citedMaterial(message));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
-    homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
+    homeworkRequestId: crypto.randomUUID(),
+    ...(lastHomework?.homeworkId ? { homeworkId: lastHomework.homeworkId,
+      homeworkVersion: lastHomework.homeworkVersion ?? lastHomework.homeworkPreviewVersion } : {}),
     ...((file || attachmentId) && last?.homeworkId ? { attachmentHomeworkId: last.homeworkId } : {}),
+    ...(attachmentId && last?.homeworkReviewUnbound ? { homeworkReviewUnbound: true } : {}),
+    ...(!file && !choice && last?.homeworkId && last.homeworkDeadlinePrompt ? { homeworkDeadlinePrompt: last.homeworkDeadlinePrompt } : {}),
     ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
     ...(scheduleOption ? { scheduleChoice: { courseId: scheduleOption.courseId, lessonId: scheduleOption.lessonId } } : {}),
-    ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
+    ...(homeworkOption?.id ? { homeworkChoice: { id: homeworkOption.id, version: homeworkOption.version } }
+      : homeworkOption ? { homeworkLesson: homeworkOption.lesson || undefined, homeworkSource: homeworkOption.source } : {}),
     ...(materialOption ? { materialCourse: materialOption.id, materialSource: materialOption.source } : {}),
-    ...(!file && !choice && last?.materialContext ? { materialContext: last.materialContext } : {}),
+    ...(!file && (!choice || homeworkOption) && context ? { materialContext: context } : {}),
     ...(announcementOption ? { announcementCourse: announcementOption.courseId } : {}),
     chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) }, props.directory, chat.modelId);
   chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });
@@ -272,7 +297,11 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     if (typeof result?.answer !== "string" || !result.answer.trim()) throw new Error(emptyAnswer);
     if (controller.signal.aborted) return;
     chat.retryFile = null;
-    finish(assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result));
+    const message = assistantMessage(result.answer, result.sources, result.choices, payload.question, payload.day, result.presentation, result);
+    if (!message.materialContext && payload.materialContext && message.homeworkOptions?.length) {
+      message.materialContext = payload.materialContext;
+    }
+    finish(message);
     // Keep the confirmation token in this open dialog only. Saved chats retain the version for reopening.
     const preview = result.homeworkPreview;
     if (chat === props.chat && scroll.value?.isConnected && !publication.value && preview?.token
@@ -336,7 +365,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             </details>
           </div>
           <div v-if="!profile?.guest && message.homeworkOptions?.length && index === messages.length - 1" class="message-choices">
-            <button v-for="option in message.homeworkOptions" :key="option.source || option.lesson" type="button"
+            <button v-for="option in message.homeworkOptions" :key="option.id || option.source || option.lesson || option.group" type="button"
               class="choice-button" :disabled="busy" @click="ask(option.label, option.group, option)">{{ option.label }}</button>
           </div>
           <div v-else-if="!profile?.guest && message.announcementOptions?.length && index === messages.length - 1" class="message-choices">

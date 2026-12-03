@@ -102,6 +102,8 @@ def write_response(handler, content):
 
 
 PUBLICATION_TOOLS = {
+    "homework_draft_targets": "find_homework_drafts",
+    "homework_due_chat": "set_draft_deadline",
     "homework_preview": "preview_publication",
     "homework_preview_chat": "preview_publication",
     "homework_cancel": "cancel_publication",

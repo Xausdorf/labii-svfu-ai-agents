@@ -5,8 +5,6 @@ from uuid import uuid4
 
 from teaching_assistant import web
 from teaching_assistant.courses import course_tools
-from teaching_assistant.draft_tools import workflow_tools
-from teaching_assistant.drafts import DraftStore, PublicationService
 from teaching_assistant.local_model import is_presentation_request
 from teaching_assistant.presentation import PRESENTATION_INSTRUCTIONS, presentation_tool
 from teaching_assistant.source_links import render_source_links
@@ -14,6 +12,8 @@ from teaching_assistant.source_links import render_source_links
 from evals.fixtures import FixtureCatalog, read_submission
 
 from . import AgentAdapter, Observation, StepResult
+from .draft_tools import workflow_tools
+from .drafts import DraftStore, PublicationService
 from .homework_adapter import ask_homework
 
 
