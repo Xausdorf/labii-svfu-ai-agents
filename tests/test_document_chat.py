@@ -40,11 +40,17 @@ class DocumentChatTests(unittest.TestCase):
         self.model.complete.return_value = call("continue_chat")
         self.assertIsNone(self.discuss("Какая у меня пара завтра по календарю?"))
 
-    def test_profile_identity_is_provided_and_all_rows_checked_without_a_name_prompt(self):
+    def test_calendar_keeps_profile_name_on_server_and_checks_all_rows_without_a_name_prompt(self):
         self.model.complete.return_value = call("preview_teacher_timetable")
         result = self.discuss("Выдели мои пары и подготовь их к добавлению")
         self.assertEqual([x["lesson"]["course"] for x in result["calendarChanges"]], ["Керамика"])
-        self.assertIn("Ольга Усова", json.dumps(self.model.complete.call_args.args[0], ensure_ascii=False))
+        messages = self.model.complete.call_args.args[0]
+        self.assertNotIn("Ольга Усова", json.dumps(messages, ensure_ascii=False))
+        initial = json.loads(messages[1]["content"].split("\n", 1)[1])
+        self.assertTrue(initial["profile_has_teacher"])
+        self.assertNotIn("profile_match_lines", initial)
+        source = DocumentTools(self.rows, "Ольга Усова", [])
+        self.assertEqual(source.read(match_profile=True)["profile_match_lines"], [1])
         self.assertEqual([e["tool"] for e in result["trace"]], ["preview_teacher_timetable"])
 
     def test_unknown_profile_and_followup_with_name_given_by_user(self):

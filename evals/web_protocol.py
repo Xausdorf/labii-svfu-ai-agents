@@ -27,6 +27,7 @@ from teaching_assistant.db import connect, migrate
 from teaching_assistant.provision_demo import provision_demo
 from teaching_assistant.web import Handler
 from tests.pg_fixture import isolated_database
+from evals.graders.web_review import check_inner_only_review
 
 
 PRACTICE = "db/practicum#practice-4"
@@ -291,11 +292,8 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
         review_ui.get_by_role("button", name="Проверить работу").click()
     review = analyzed.value.json()["review"]
     expect(review_ui.get_by_role("heading", name="Черновик отзыва")).to_be_visible()
-    texts = " ".join(row["comment"] for row in review["items"])
     assert any(t["provider"] == provider for t in completions[before_review:])
-    assessment = " ".join([texts, review["summary"]]).casefold()
-    assert "inner join" in assessment and "left join" in assessment, assessment
-    assert re.search("сравн|сопостав|различ", assessment) and re.search("пропущ|отсутств|не (сдел|пред|выполн|срав|прив|опис|реализ)|нет", assessment), assessment
+    check_inner_only_review(review)
     article = review_ui.locator('a[href*="practice-4"]').first
     expect(article).to_be_visible()
     criteria_url = article.get_attribute("href")
@@ -306,13 +304,19 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     assert published_count(dsn) == 1
     passed(10, "SQL передан через интерфейс проверки работ. Черновик отметил INNER JOIN, пропущенные LEFT JOIN и сравнение, дал рекомендации. Ссылка открыла критерии.")
 
-    page.goto(chat_url)
+    page.goto(base)
+    page.get_by_role("button", name="Новый чат", exact=True).click()
+    expect(page.locator(".chat-message.assistant")).to_have_count(0)
+    source_deadline = "Какой дедлайн сдачи практики по SQL JOIN для ИС-21 указан в методичке?"
     with patch.object(PostgresCatalog, "search_course", side_effect=TimeoutError):
-        outage = ask("Когда сдать практику по SQL JOIN группе ИС-21?")
-    assert "недоступ" in outage["answer"].casefold() and not outage["sources"]
+        outage = ask(source_deadline)
+    assert "недоступ" in outage["answer"].casefold() and not outage["sources"], (outage["answer"], outage["sources"])
     assert any(step["status"] != "ok" for step in outage["trace"])
-    recovered = ask("Когда сдать практику по SQL JOIN группе ИС-21?")
-    assert recovered["sources"] and re.search(r"не (?:указ|задан|установ|определ|привед|наш)|отсутств|нет срок|срока нет", recovered["answer"].casefold())
+    recovered = ask(source_deadline)
+    recovered_ids = [s["source_id"] for s in recovered["sources"]]
+    assert PRACTICE in recovered_ids and re.search(
+        r"не (?:указ|задан|установ|определ|привед|наш|содерж|регламент)|отсутств|нет (?:сведени|информаци|срок)|срока нет",
+        recovered["answer"].casefold()), (recovered["answer"], recovered_ids)
     passed("Сбой источника", "Тестовый тайм-аут поиска показал ошибку источника без придуманного срока. После восстановления тот же вопрос снова нашёл методичку.")
 
     with connect(dsn) as db:

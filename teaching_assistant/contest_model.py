@@ -134,6 +134,9 @@ class AccountModels:
             option = {"id": key, "label": label}
             if key != self.local_id:
                 option["requiresSyntheticWork"] = True
+            elif self.local.identifier not in self.labels:
+                # Chats saved before local:workstation used the runtime's model identifier.
+                option["aliases"] = [self.local.identifier]
             models.append(option)
         return {"models": models, "defaultId": next(iter(labels), None)}
 
@@ -143,6 +146,8 @@ class AccountModels:
             raise ValueError("Проверьте идентификатор модели.")
         if requested == WORKSTATION_MODEL and not self.local:
             raise ContestUnavailable("Локальная модель на ПК отключена. Выберите другую модель для отправки.")
+        if self.local and requested == self.local.identifier and requested not in self.labels:
+            return self.local_id
         return requested if requested in self.labels else self.default_id
 
     def select(self, identifier):

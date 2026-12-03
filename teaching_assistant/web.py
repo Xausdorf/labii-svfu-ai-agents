@@ -380,12 +380,8 @@ class Handler(BaseHTTPRequestHandler):
             if selection.get("requiresSyntheticWork") and payload.get("synthetic") is not True:
                 raise AccountError("Для отправки в конкурсный API подтвердите, что работа синтетическая "
                                    "и не содержит персональных данных.", 422, "synthetic_work_required")
-        draft = self.homework_action("detail", {"id": payload.get("id")})["assignment"]
-        if draft.get("kind") == "announcement":
-            raise AccountError("Объявления не принимают работы.", 422, "announcement_no_submissions")
-        if type(payload.get("version")) is not int or draft["version"] != payload["version"]:
-            raise AccountError("Задание изменилось. Откройте актуальную версию.", 409, "homework_conflict",
-                               assignment=draft)
+        draft = self.homework_action("review_context", {"id": payload.get("id"),
+                                                        "version": payload.get("version")})["assignment"]
         if not HOMEWORK_SLOTS.acquire(blocking=False):
             raise AccountError("Сейчас проверяются другие работы. Повторите запрос чуть позже.", 429)
         try:

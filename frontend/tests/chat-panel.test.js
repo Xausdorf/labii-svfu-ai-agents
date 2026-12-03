@@ -43,8 +43,8 @@ test("гостю доступен вход, жюри — примеры, пре�
   const guest = await page({ guest: true });
   assert.match(guest, /Войдите, чтобы начать чат/);
   assert.doesNotMatch(guest, /id="chat-form"|Примеры вопросов/);
-  const pc = { id: "local:workstation", label: "GigaChat 4 · 37B · на ПК" };
-  const jury = await page({ demo: true }, { defaultId: pc.id, models: [pc] });
+  const pc = { id: "local:workstation", label: "GigaChat 4 · 37B · на ПК", aliases: ["old-local-id"] };
+  const jury = await page({ demo: true }, { defaultId: small, models: [models.models[0]] });
   assert.match(jury, /Примеры вопросов/);
   assert.match(jury, /Расписание пар/);
   const teacher = await page({ guest: false, demo: false });
@@ -52,12 +52,14 @@ test("гостю доступен вход, жюри — примеры, пре�
   assert.doesNotMatch(teacher, /Примеры вопросов/);
   assert.ok(teacher.includes(large) && teacher.includes(small));
   assert.doesNotMatch(guest, /Модель ответа|GigaChat 4/);
-  assert.ok(jury.includes(pc.label));
+  assert.ok(jury.includes(models.models[0].label));
   const local = await page({}, { defaultId: pc.id, models: [pc] });
   assert.ok(local.includes(pc.label));
   assert.doesNotMatch(local, /<select|конкурсный API/);
   const mixed = await page({}, { defaultId: pc.id, models: [pc, ...models.models] });
   assert.match(mixed, /<select[^>]*value="local:workstation"/);
+  chat.modelId = "old-local-id";
+  assert.match(await page({}, { defaultId: small, models: [...models.models, pc] }), /<select[^>]*value="local:workstation"/);
   chat.modelId = pc.id;
   const removed = await page({});
   assert.match(removed, /<select[^>]*value="local:workstation"/);

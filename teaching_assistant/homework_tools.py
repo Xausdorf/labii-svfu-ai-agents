@@ -1,9 +1,10 @@
 """Model-selected tools for drafting an assignment in an authenticated course."""
 
 import json
+import re
 from datetime import datetime
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
 
 from .local_model import LocalModelError
 
@@ -39,7 +40,13 @@ DRAFT_TOOLS = [
                                 "minutes": {"type": "integer", "minimum": 1, "maximum": 1440}}), 1, 12),
     }),
 ]
-VALIDATORS = {tool["function"]["name"]: Draft202012Validator(tool["function"]["parameters"]) for tool in DRAFT_TOOLS}
+# Validate the representation the assignment store can persist, including JSON strings.
+_invalid_text = re.compile(r"[\x00\ud800-\udfff]")
+_validator = validators.extend(Draft202012Validator, type_checker=Draft202012Validator.TYPE_CHECKER.redefine_many({
+    "integer": lambda _, value: type(value) is int,
+    "string": lambda _, value: isinstance(value, str) and not _invalid_text.search(value),
+}))
+VALIDATORS = {tool["function"]["name"]: _validator(tool["function"]["parameters"]) for tool in DRAFT_TOOLS}
 SYSTEM = (
     "Подготовь преподавателю занятие и задание через инструменты. Запрашивай по одному инструменту за ход. "
     "Проверь расписание и материалы. Идентификаторы бери из ответов инструментов. "

@@ -162,7 +162,7 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
   const group = !file && !attachmentId && !last?.calendarClarification && !last?.materialOptions?.length && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
-    || (!props.profile?.demo && last?.question && matchingCourse?.group));
+    || (last?.question && matchingCourse?.group));
   const question = materialOption?.question || ((group || homeworkOption || materialOption) && last?.question) || text;
   const day = ((group || homeworkOption || materialOption || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);

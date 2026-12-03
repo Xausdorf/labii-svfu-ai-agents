@@ -41,6 +41,11 @@ def text(value, label, limit, *, required=False):
     return value.strip()
 
 
+def submission_text(value):
+    text(value, "Текст работы", MAX_SUBMISSION, required=True)
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def criteria(value):
     if not isinstance(value, list) or len(value) > 20:
         raise AccountError("Добавьте до 20 критериев.")
@@ -159,6 +164,12 @@ def detail(db, owner, data):
         WHERE course_id=%s AND source_id=ANY(%s) ORDER BY document, section
     """, (owner, row["course_id"], row["content"]["sourceIds"])).fetchall()
     return {"assignment": assignment(row), "reviews": reviews, "sources": sources}
+
+
+def review_context(db, owner, data):
+    row = current_homework(db, owner, key(data.get("id")))
+    verify_version(row, data)
+    return {"assignment": assignment(row)}
 
 
 def save(db, owner, data, *, generated=False):
@@ -363,7 +374,7 @@ def save_review(db, owner, data):
         rubric = row["content"]["criteria"]
         if not rubric:
             raise AccountError("Укажите критерии в задании.", 422, "homework_incomplete")
-        submission = text(data.get("text"), "Работа", MAX_SUBMISSION, required=True)
+        submission = submission_text(data.get("text"))
         filename = text(data.get("filename", ""), "Имя файла", 180)
     items = review_items(data.get("items"), rubric, len(submission.split("\n")))
     summary = text(data.get("summary", ""), "Общий отзыв", 4000)
@@ -387,5 +398,6 @@ HOMEWORK_ACTIONS = {
     "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
     "homework_preview_chat": preview_from_chat,
     "homework_get_review": get_review, "homework_save_review": save_review,
+    "homework_review_context": review_context,
     "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),
 }

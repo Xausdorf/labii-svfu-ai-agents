@@ -62,6 +62,35 @@ class HomeworkLessonDates(unittest.TestCase):
             draft_reply(self.catalog, question, None, "2026-12-02", self.saved.append)
         self.assertEqual(self.saved, [])
 
+    def test_explicit_course_name_cannot_substitute_for_an_unrelated_topic(self):
+        path = self.catalog.data_dir / "schedule.json"
+        row = json.loads(path.read_text(encoding="utf-8"))[0]
+        row.update(course="Алгоритмы", topic="Алгоритмы сортировки")
+        path.write_text(json.dumps([row]), encoding="utf-8")
+        reply = self.reply("Подготовь практику по рекурсии по курсу «Алгоритмы» для Э-12")
+        self.assertNotIn("homeworkId", reply)
+        self.assertEqual(self.saved, [])
+
+    def test_invalid_tool_payload_can_be_corrected_before_saving(self):
+        class InvalidFirstDraft(ClassroomFixtureModel):
+            def complete(self, messages, tools, **kwargs):
+                reply = super().complete(messages, tools, **kwargs)
+                function = reply["tool_calls"][0]["function"]
+                if function["name"] == "save_draft" and len(messages) == 6:
+                    args = json.loads(function["arguments"])
+                    args["criteria"] = [{"title": "Проверка", "max": 8.0}]
+                    args["plan"][0]["activity"] += "\x00"
+                    function["arguments"] = json.dumps(args)
+                return reply
+        def save(data):
+            self.saved.append(data)
+            return data
+        reply = draft_reply(self.catalog, {"question": "Подготовь практику по нормализации для Э-12"},
+                            InvalidFirstDraft(), "2026-12-02", save)
+        self.assertEqual([(event["tool"], event["status"]) for event in reply["trace"]][-2:],
+                         [("save_draft", "invalid_arguments"), ("save_draft", "ok")])
+        self.assertEqual(len(self.saved), 1)
+
     def test_plan_uses_the_selected_topic_duration_and_material_on_another_course(self):
         question = "«План и практическое задание по нормализации для Э-12 на 6 декабря»"
         self.assertTrue(homework_intent(question))

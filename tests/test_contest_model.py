@@ -108,6 +108,12 @@ class ContestModelTests(unittest.TestCase):
         with self.assertRaises(ContestUnavailable):
             AccountModels().user_choice(WORKSTATION_MODEL)
 
+    def test_existing_workstation_chat_keeps_its_original_provider(self):
+        models = AccountModels("old-local-id", hosted_mode="mixed")
+        self.assertEqual(models.user_choice("old-local-id"), WORKSTATION_MODEL)
+        option = next(row for row in models.options("mixed")["models"] if row["id"] == WORKSTATION_MODEL)
+        self.assertIn("old-local-id", option["aliases"])
+
     def test_localhost_without_key_uses_account_policy_and_local_override_is_explicit(self):
         for args, mode in [([], "contest"), (["--local-model", "gigachat-teacher"], "local")]:
             with (patch.object(sys, "argv", ["web", *args]), patch.object(web, "ThreadingHTTPServer"),

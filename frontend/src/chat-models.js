@@ -4,7 +4,7 @@ export function selectedModel(directory, preferred) {
   const options = directory?.models || [];
   // Keep the choice on an existing local chat even if the server now only offers paid models.
   if (preferred === workstationModel && options.length) return preferred;
-  return options.find(item => item.id === preferred)?.id
+  return options.find(item => item.id === preferred || item.aliases?.includes(preferred))?.id
     ?? options.find(item => item.id === directory.defaultId)?.id
     ?? options[0]?.id;
 }
