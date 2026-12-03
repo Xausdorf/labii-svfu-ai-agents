@@ -1,0 +1,28 @@
+{
+  "tools": [
+    {
+      "request_id": "c8a7d6befa6047979f305845ae1c2632",
+      "trace_id": "9ee2fbbcce9e43e99aba9ab3f790f13a",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "c8a7d6befa6047979f305845ae1c2632",
+      "trace_id": "9ee2fbbcce9e43e99aba9ab3f790f13a",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "c8a7d6befa6047979f305845ae1c2632",
+      "trace_id": "9ee2fbbcce9e43e99aba9ab3f790f13a",
+      "tool": "search_course",
+      "status": "ok"
+    },
+    {
+      "request_id": "c8a7d6befa6047979f305845ae1c2632",
+      "trace_id": "9ee2fbbcce9e43e99aba9ab3f790f13a",
+      "tool": "save_draft",
+      "status": "ok"
+    }
+  ]
+}

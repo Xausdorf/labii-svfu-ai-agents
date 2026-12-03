@@ -11,7 +11,8 @@ from .account_errors import AccountError
 from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
 from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES
-from .courses import CourseCatalog, YAKUTSK, _lesson_time, fragment_matches, matching_fragments, schedule_filters, search_terms
+from .courses import (CourseCatalog, YAKUTSK, _lesson_time, fragment_matches, matching_fragments,
+                      material_topic_terms, schedule_filters, search_terms)
 from .db import connect, database_url
 from .memory import MAX_SCOPE_NOTES, memory_subject
 
@@ -121,14 +122,15 @@ class PostgresCatalog(CourseCatalog):
         """, (course_id,))
         if not rows:
             raise ValueError("Курс недоступен.")
-        curated = matching_fragments((row for row in rows if row["uploaded"] is False), terms)
-        private = matching_fragments((row for row in rows if row["uploaded"] is True), terms)
+        found = matching_fragments((row for row in rows if row["source_id"] is not None), terms)
+        curated = [row for row in found if row["uploaded"] is False]
+        private = [row for row in found if row["uploaded"] is True]
         results = curated + private[:6]
         return [{key: value for key, value in row.items() if key != "uploaded"} for row in results]
 
     def matching_material_courses(self, query: str) -> list[dict[str, str]]:
         # A C-locale PostgreSQL cluster does not casefold Cyrillic. Share search_course's Unicode matching.
-        terms = search_terms(query)
+        terms = material_topic_terms(search_terms(query))
         matches = {}
         with connect(self.dsn) as db, db.cursor(name="material_candidates") as cursor:
             cursor.itersize = 64

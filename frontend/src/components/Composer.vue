@@ -108,7 +108,7 @@ function enter(event) {
     <input ref="fileInput" hidden type="file" :accept="attachmentTypes" @change="attach($event.target.files)">
     <button type="button" class="attach-schedule" title="Прикрепить файл" aria-label="Прикрепить файл"
       :disabled="disabled" @click="fileInput.click()"><Icon name="paperclip" /></button>
-    <ModelPicker v-if="!demo" :models="models" :model-id="modelId" :disabled="disabled" @select="emit('select-model', $event)" />
+    <ModelPicker :models="models" :model-id="modelId" :disabled="disabled" @select="emit('select-model', $event)" />
     <button v-if="disabled" type="button" class="send-button" aria-label="Остановить ответ" title="Остановить ответ"
       @click="emit('stop')"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" /></svg></button>
     <button v-else type="submit" class="send-button" aria-label="Отправить сообщение" :disabled="!canSend"><Icon name="send" /></button>

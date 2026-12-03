@@ -61,14 +61,16 @@ class PresentationTests(unittest.TestCase):
                 for expected in [self.request["brief"], "Физика", notes[0]["text"]]:
                     self.assertIn(expected, prompt)
 
-    def test_upstream_failure_does_not_trigger_a_second_generation(self):
+    def test_gateway_retry_exhaustion_does_not_start_a_repair_generation(self):
         with (patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
               patch("teaching_assistant.contest_model.HTTPSConnection") as https):
             https.return_value.getresponse.return_value.status = 502
             with self.assertRaises(ContestHTTPError) as caught, self.assertLogs("teaching_assistant.contest_model"):
                 generate_presentation({**self.request, "model": DEFAULT_CHAT_MODEL}, AccountModels())
             self.assertEqual(caught.exception.status, 502)
-            https.return_value.request.assert_called_once()
+            attempts = https.return_value.request.call_args_list
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
 
     def test_lm_studio_fenced_content_receives_the_same_slide_validation(self):
         payload = json.dumps({"slides": self.slides}, ensure_ascii=False, indent=2)
@@ -86,14 +88,16 @@ class PresentationTests(unittest.TestCase):
                   self.assertRaises(PresentationFormatError)):
                 generate_presentation(self.request, self.models)
 
-    def test_offline_mode_only_serves_marked_sql_example(self):
-        with patch.object(LocalModel, "complete") as complete:
-            example = generate_presentation({"brief": "  Sql   JOIN ", "model": "demo"}, self.models)
-            self.assertIn("демонстрационный пример", example["slides"][0]["body"])
-            self.assertTrue(all(slide["body"] for slide in example["slides"]))
-            with self.assertRaisesRegex(ValueError, "готовый пример «SQL JOIN»"):
-                generate_presentation({**self.request, "model": "demo"}, self.models)
-            complete.assert_not_called()
+    def test_old_demo_selection_uses_the_configured_model_for_every_topic(self):
+        for brief in ("SQL JOIN", "Птицы Якутии"):
+            with self.subTest(brief=brief), patch.object(LocalModel, "complete", autospec=True,
+                    return_value={"content": json.dumps({"slides": self.slides})}) as complete:
+                deck = generate_presentation({"brief": brief, "model": "demo"}, self.models)
+                complete.assert_called_once()
+                self.assertEqual(complete.call_args.args[0].identifier, "local-test")
+                self.assertEqual(deck["slides"], self.slides)
+        with self.assertRaises(LocalModelError):
+            generate_presentation({"brief": "SQL JOIN", "model": "demo"}, ModelDirectory(discover=False))
 
     def test_unescaped_formula_in_tool_arguments_recovers_using_same_model(self):
         broken = {"tool_calls": [{"function": {"name": "submit_presentation",
@@ -118,7 +122,7 @@ class PresentationTests(unittest.TestCase):
 
     def test_validates_request_before_generation(self):
         invalid = [None, [], {}, {"brief": "Тема"}, {**self.request, "extra": "n/a"},
-                   {**self.request, "model": "other"}, {**self.request, "model": None}]
+                   {**self.request, "model": "other"}, {**self.request, "model": []}]
         invalid.extend({**self.request, "brief": brief} for brief in (True, None, " ", "а" * (MAX_BRIEF + 1), "\ud800"))
         with patch.object(LocalModel, "complete") as complete:
             for request in invalid:

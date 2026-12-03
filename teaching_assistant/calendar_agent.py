@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 
 from .calendar_dates import CalendarDateQuestion, calendar_date
 from .courses import YAKUTSK, reference_time
-from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError
+from .local_model import LocalModelError
 from .schedule_chat import course_filter
 
 
@@ -130,7 +130,7 @@ def _model_fields(model, action, question, fixed, proposed, editable):
               "Скопируй обязательные аргументы из схемы. Сведения о предмете (course), группе (group), "
               "аудитории (room), виде (kind), теме (topic) указывай только дословно из просьбы преподавателя. "
               "Пропусти неизвестные поля. Окончательное подтверждение выполнит преподаватель.")
-    message = model.complete([{"role": "system", "content": prompt}, *CALENDAR_TOOL_EXAMPLE,
+    message = model.complete([{"role": "system", "content": prompt},
                               {"role": "user", "content": question}], [tool])
     try:
         calls = message["tool_calls"]

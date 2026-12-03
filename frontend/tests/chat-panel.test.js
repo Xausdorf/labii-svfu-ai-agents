@@ -4,12 +4,17 @@ import { createRenderer, h, reactive, ssrContextKey } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createServer } from "vite";
 import { restoreMessages } from "../src/chat-messages.js";
-import { workstationModel } from "../src/chat-models.js";
+import { routeModel, workstationModel } from "../src/chat-models.js";
 
 const small = "GigaChat/GigaChat-4-37B-A3";
 const large = "GigaChat/GigaChat-4-708B-A41";
 const models = { defaultId: small, models: [{ id: small, label: "GigaChat 4 · 37B" }, { id: large, label: "GigaChat 4 · 708B" }] };
 const mixed = { defaultId: workstationModel, models: [{ id: workstationModel, label: "GigaChat на ПК" }, ...models.models] };
+
+test("при повторе старого запроса жюри используется назначенная сервером модель", () => {
+  const jury = { defaultId: small, models: [models.models[0]], fixedModel: true };
+  assert.equal(routeModel({ model: workstationModel }, jury).model, small);
+});
 
 test("восстановленный ответ показывает формулы, таблицу, код и источник в одном сообщении", async t => {
   const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
@@ -43,20 +48,23 @@ test("гостю доступен вход, жюри — примеры, пре�
   const guest = await page({ guest: true });
   assert.match(guest, /Войдите, чтобы начать чат/);
   assert.doesNotMatch(guest, /id="chat-form"|Примеры вопросов/);
-  const jury = await page({ demo: true });
+  const pc = { id: "local:workstation", label: "GigaChat 4 · 37B · на ПК", aliases: ["old-local-id"] };
+  const jury = await page({ demo: true }, { defaultId: small, models: [models.models[0]] });
   assert.match(jury, /Примеры вопросов/);
   assert.match(jury, /Расписание пар/);
   const teacher = await page({ guest: false, demo: false });
   assert.match(teacher, /id="chat-form"/);
   assert.doesNotMatch(teacher, /Примеры вопросов/);
   assert.ok(teacher.includes(large) && teacher.includes(small));
-  for (const html of [guest, jury]) assert.doesNotMatch(html, /Модель ответа|GigaChat 4/);
-  const pc = { id: "local:workstation", label: "GigaChat 4 · 37B · на ПК" };
+  assert.doesNotMatch(guest, /Модель ответа|GigaChat 4/);
+  assert.ok(jury.includes(models.models[0].label));
   const local = await page({}, { defaultId: pc.id, models: [pc] });
   assert.ok(local.includes(pc.label));
   assert.doesNotMatch(local, /<select|конкурсный API/);
   const mixed = await page({}, { defaultId: pc.id, models: [pc, ...models.models] });
   assert.match(mixed, /<select[^>]*value="local:workstation"/);
+  chat.modelId = "old-local-id";
+  assert.match(await page({}, { defaultId: small, models: [...models.models, pc] }), /<select[^>]*value="local:workstation"/);
   chat.modelId = pc.id;
   const removed = await page({});
   assert.match(removed, /<select[^>]*value="local:workstation"/);

@@ -5,6 +5,7 @@ import re
 import ssl
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import psycopg
 
@@ -100,6 +101,37 @@ def write_response(handler, content):
         handler.close_connection = True
 
 
+PUBLICATION_TOOLS = {
+    "homework_preview": "preview_publication",
+    "homework_preview_chat": "preview_publication",
+    "homework_cancel": "cancel_publication",
+    "homework_confirm": "publish",
+}
+
+
+def request_with_publication_audit(store, action, token, data, expected_owner, log_message):
+    tool = PUBLICATION_TOOLS.get(action)
+    if tool is None:
+        return store.request(action, token, data, expected_owner)
+    # Separate HTTP attempts have distinct request IDs but share a trace for the draft.
+    # Only a normalized, namespaced identifier can leave the request in the journal.
+    try:
+        draft = UUID(str(data.get("id")))
+        trace_id = uuid5(NAMESPACE_URL, f"homework-publication/{draft}").hex
+    except ValueError:
+        trace_id = uuid4().hex
+    outcome = "error"
+    try:
+        result, cookie = store.request(action, token, data, expected_owner)
+        outcome = result.pop("_publication_outcome", "ok")
+        return result, cookie
+    except AccountError as error:
+        outcome = f"http_{error.status}"
+        raise
+    finally:
+        log_message("request_id=%s trace_id=%s tool=%s status=%s", uuid4().hex, trace_id, tool, outcome)
+
+
 def handle_account_request(handler, *, public_origin: str | None = None, presentation_model=None):
     action = ACTIONS.get(urlsplit(handler.path).path)
     if action is None:
@@ -114,7 +146,8 @@ def handle_account_request(handler, *, public_origin: str | None = None, present
         expected_owner = handler.headers.get("X-Account-Id") if handler.command == "POST" else None
         if action == "create_presentation_chat" and presentation_model is not None:
             presentation_model(data)
-        result, cookie = AccountStore(database_url()).request(action, token, data, expected_owner)
+        result, cookie = request_with_publication_audit(
+            AccountStore(database_url()), action, token, data, expected_owner, handler.log_message)
         status = 200
     except AccountError as error:
         status, result = error.status, {"error": str(error), "code": error.code, **error.details}

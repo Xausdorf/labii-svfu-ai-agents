@@ -21,4 +21,4 @@ FROM lessons INNER JOIN courses ON lessons.course_id = courses.id;
 
 Предварительно 0 б.
 
-Критерии взяты из методички. [Практикум по базам данных, Практика 4](http://127.0.0.1:8765/api/materials?source=db%2Fpracticum%23practice-4)
+Критерии взяты из методички. [Практикум по базам данных, Практика 4](https://assistant.dimkolya.ru/api/materials?source=db%2Fpracticum%23practice-4)

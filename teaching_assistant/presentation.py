@@ -14,6 +14,7 @@ from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Inches, Pt
 
 from .harness import Tool, ToolFailure, ToolSpec
+from .sql_example import MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell, prepare_sql_example
 
 
 WIDTH, HEIGHT = 40 / 3, 7.5
@@ -28,8 +29,11 @@ PRESENTATION_INSTRUCTIONS = (
     "Для слайдов к плану возьми "
     "тему, цели, данные примера и практику из обсуждённого плана и проверь требования по материалам. "
     "Если курс или требования неоднозначны, сначала уточни выбор. "
-    "Для учебного примера используй маленькие вымышленные данные и покажи ожидаемый результат. "
-    "Код помести в example_code. В example дай две короткие фразы о данных и результате, без повторения кода. "
+    "Для учебного примера используй маленькие вымышленные данные. Код помести в example_code. "
+    "Для SQL SELECT передай входные таблицы через example_tables, по одной строке массива rows на запись. "
+    "При сравнении запросов выбери данные, на которых видно изучаемое различие. "
+    "В example сформулируй вопрос к этим данным. Таблицы результатов построит SQLite. "
+    "Для остальных примеров в example объясни результат на конкретных данных. "
     "В задании сохрани подтверждённые источником формат сдачи, критерии и баллы. "
     "При ошибке export_presentation поправь только указанное поле "
     "и повтори вызов один раз.\n"
@@ -250,7 +254,80 @@ def _body(slide, field, lines):
     _box(slide, 1.22, 2.14, 10.87, 4.16, lines, field, 28, 21, INK)
 
 
-def build_presentation(title, goals, explanation, example, exercise, *, sources, example_code=None):
+def _table_slides(deck, heading, columns, rows):
+    width, available_height = 11.69 * 72, 4.95 * 72
+    data = [columns, *[tuple(map(display_sql_cell, row)) for row in rows]]
+    for size in (20, 18, 16):
+        # Reserve enough width for the widest single word, then distribute the rest.
+        font = _font(size, True)
+        widths = []
+        for column in zip(*data):
+            words = [word for cell in column for word in cell.split()] or [""]
+            widest = max(font.getlength(word) / 4 if font else len(word) * size * 1.05 for word in words)
+            widths.append(max(76, widest + 26))
+        if sum(widths) <= width:
+            break
+    else:
+        raise PresentationError("example_tables", "сократи имена столбцов или длинные значения для показа на слайде")
+    extra = (width - sum(widths)) / len(widths)
+    widths = [item + extra for item in widths]
+    heights = []
+    for index, row in enumerate(data):
+        lines = max(_line_count(cell, w - 20, size, index == 0, False) for cell, w in zip(row, widths))
+        heights.append(max(35, ceil(lines * size * 1.27 + 13)))
+    position = 1
+    while True:
+        slide = _slide(deck, [heading + (" · продолжение" if position > 1 else "")])
+        indices = [0]
+        height = heights[0]
+        while position < len(data) and height + heights[position] <= available_height:
+            indices.append(position)
+            height += heights[position]
+            position += 1
+        if len(indices) == 1 and position < len(data):
+            raise PresentationError("example_tables", "сократи значения, чтобы строка поместилась на слайде")
+        table = slide.shapes.add_table(len(indices), len(columns), Inches(.82), Inches(1.8),
+                                       Pt(width), Pt(height)).table
+        for col, w in zip(table.columns, widths):
+            col.width = Pt(w)
+        for row_number, index in enumerate(indices):
+            table.rows[row_number].height = Pt(heights[index])
+            for col_number, value in enumerate(data[index]):
+                cell = table.cell(row_number, col_number)
+                _fill(cell, DARK if index == 0 else WHITE if index % 2 else MINT)
+                cell.margin_left = cell.margin_right = Pt(8)
+                cell.margin_top = cell.margin_bottom = Pt(3)
+                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                cell.text = value
+                frame = cell.text_frame
+                frame.word_wrap = True
+                paragraph = frame.paragraphs[0]
+                paragraph.space_before = paragraph.space_after = Pt(0)
+                paragraph.font.name, paragraph.font.size = "Arial", Pt(size)
+                paragraph.font.bold = index == 0
+                paragraph.font.color.rgb = RGBColor.from_string(WHITE if index == 0 else INK)
+        if not rows:
+            _box(slide, .85, 2.65, 10, .6, ["0 строк"], "example", 20, 20, SUBTLE)
+        if position == len(data):
+            return
+
+
+def _sql_slides(deck, example):
+    for table in example.tables:
+        _table_slides(deck, "Исходные данные · " + table.name, table.columns, table.rows)
+    for number, result in enumerate(example.results, 1):
+        code = result.query.expandtabs(4).splitlines()
+        layout = _paginate_code(code, 11.03 * 72, 18, 330, 330)
+        if layout is None:
+            raise PresentationError("example_code", "разбей длинную строку запроса")
+        for page, (lines, height) in enumerate(layout[1]):
+            slide = _slide(deck, [f"Запрос {number}" + (" · продолжение" if page else "")])
+            _panel(slide, .82, 1.8, 11.69, height / 72 + .48, DARK)
+            _box(slide, 1.13, 2.04, 11.03, height / 72, lines, "example_code", 18, 18, WHITE, code=True)
+        _table_slides(deck, f"Результат {number}", result.columns, result.rows)
+
+
+def build_presentation(title, goals, explanation, example, exercise, *, sources, example_code=None, sql_example=None):
     fields = {"title": title, "goals": goals, "explanation": explanation, "example": example, "exercise": exercise}
     content = {field: _prose(field, value, LIMITS[field]) for field, value in fields.items()}
     code = []
@@ -274,7 +351,10 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
     for label, field in (("Цели", "goals"), ("Объяснение", "explanation"),
                          ("Пример", "example"), ("Задание", "exercise")):
         if field == "example" and code:
-            _example_slides(deck, code, content[field])
+            if sql_example is None:
+                _example_slides(deck, code, content[field])
+            else:
+                _sql_slides(deck, sql_example)
             continue
         slide = _slide(deck, [label])
         if field in {"goals", "exercise"} and 2 <= len(content[field]) <= 4:
@@ -296,7 +376,7 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
 
 def presentation_tool(available_sources, origin, on_artifact):
     """Accept only catalog identifiers and assemble the only supported artifact type."""
-    def export(title, goals, explanation, example, exercise, source_ids, example_code=None):
+    def export(title, goals, explanation, example, exercise, source_ids, example_code=None, example_tables=None):
         if (not isinstance(source_ids, list) or not 1 <= len(source_ids) <= SOURCE_LIMIT
                 or not all(isinstance(item, str) for item in source_ids)):
             raise PresentationError("source_ids", f"передай от 1 до {SOURCE_LIMIT} ID из search_course")
@@ -309,7 +389,15 @@ def presentation_tool(available_sources, origin, on_artifact):
             raise PresentationError("source_ids", "выбери точные идентификаторы из поиска: " + available)
         if len({sources[key].get("course_id") for key in ids}) > 1:
             raise PresentationError("source_ids", "выбери источники одного курса")
+        if (not example_code and isinstance(example, str)
+                and re.search(r"```sql\s+select\b|(?:^|\n)\s*SELECT\s+(?:\*|\w+\.\w+).*?\bFROM\s", example, re.I | re.S)):
+            raise PresentationError("example_code", "передай SELECT в example_code, а входные данные в example_tables")
+        try:
+            sql = prepare_sql_example(example_code, example_tables)
+        except SqlExampleError as error:
+            raise PresentationError(error.field, str(error)) from None
         content = build_presentation(title, goals, explanation, example, exercise, example_code=example_code,
+                                     sql_example=sql,
                                      sources=[(sources[key], material_url(origin, key)) for key in ids])
         on_artifact(content, ids)
         return {"artifact": "presentation.pptx"}
@@ -318,15 +406,25 @@ def presentation_tool(available_sources, origin, on_artifact):
               for (key, limit), description in zip({**LIMITS, "example": 200}.items(), (
                   "Тема занятия.", "2–3 измеримые цели, каждая в новой строке.",
                   "Ключевые тезисы по теме, каждый в новой строке.",
-                  "Учебный пример: конкретные входные данные и ожидаемый результат. Две короткие фразы. Код только в example_code.",
+                  "Учебный пример. Для SELECT сформулируй вопрос к данным, для иных примеров поясни результат.",
                   "Что выполнить и что сдать. Укажи формат, пояснение, критерии и баллы, если они есть в материале. Действия в новых строках.",
               ))}
     fields["source_ids"] = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": SOURCE_LIMIT}
     fields["example_code"] = {"type": "string", "description": (
-        "Короткий фрагмент кода примера без ограды Markdown. Для SQL достаточно запросов SELECT/JOIN. "
+        "Короткий фрагмент кода примера без ограды Markdown. Для SQL передай исполнимые SELECT SQLite "
+        "через точку с запятой и заполни example_tables для таблиц из FROM. "
         "Опусти поле или передай пустую строку для примера без кода."
     )}
+    fields["example_tables"] = {
+        "type": "array", "maxItems": MAX_TABLES,
+        "description": "Для SELECT передай маленькие входные таблицы с именами из запроса. rows — массив массивов значений в порядке columns.",
+        "items": {"type": "object", "required": ["name", "columns", "rows"], "additionalProperties": False,
+                  "properties": {"name": {"type": "string"}, "columns": {"type": "array", "maxItems": MAX_COLUMNS,
+                                                                         "items": {"type": "string"}},
+                                 "rows": {"type": "array", "maxItems": MAX_INPUT_ROWS, "items": {
+                                     "type": "array", "items": {"type": ["string", "number", "null"]}}}}},
+    }
     return Tool(ToolSpec("export_presentation", "Собрать редактируемый PPTX с целями, объяснением, примером, заданием и ссылками.",
                          {"type": "object", "properties": fields,
-                          "required": [name for name in fields if name != "example_code"], "additionalProperties": False}),
+                          "required": [*LIMITS, "source_ids"], "additionalProperties": False}),
                 export)

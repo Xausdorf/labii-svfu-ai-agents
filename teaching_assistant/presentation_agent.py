@@ -116,8 +116,6 @@ def presentation_turn(state, question, identifier, models, memories):
         topics = ", ".join(s["title"] for s in slides[1:4])
         return slides, f"Готово. «{draft['title']}»\n\nСлайдов: {len(slides)}. В презентации — {topics}."
     model = models.select(identifier)
-    if model is None:
-        raise ValueError("В деморежиме слайды можно изменить вручную в редакторе.")
     slides = deck["slides"].copy()
     # Include the body of small decks. Large manually edited decks are paged by read_slides.
     outline = [s["title"][:64] for s in slides[:24]]

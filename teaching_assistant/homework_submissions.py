@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from uuid import uuid4
 
 from .account_errors import AccountError
-from .homework_store import MAX_SUBMISSION, current_homework, key, require_recipient, text
+from .homework_store import current_homework, key, require_recipient, submission_text, text
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -129,12 +129,13 @@ def public_submit(db, data):
     if set(data) - {"token", "text", "filename"}:
         raise AccountError("Проверьте формат запроса.")
     row, now = _resolve(db, data, lock=True)
-    submission = text(data.get("text"), "Текст работы", MAX_SUBMISSION, required=True).replace("\r\n", "\n").replace("\r", "\n")
+    submission = submission_text(data.get("text"))
     filename = text(data.get("filename", ""), "Имя файла", 180)
     if filename and (not filename.casefold().endswith(".sql") or re.search(r"[\\/:\x00-\x1f\x7f]", filename)):
         raise AccountError("Выберите файл .sql или вставьте работу как текст.")
     if row["submitted_at"]:
-        if (submission, filename) != (row["submission"], row["filename"]):
+        # Older records trimmed surrounding whitespace when accepting the original upload.
+        if filename != row["filename"] or row["submission"] not in (submission, submission.strip()):
             raise AccountError("По этой ссылке работа уже сдана. Для повторной сдачи обратитесь к преподавателю.",
                                409, "submission_already_received")
     else:

@@ -19,6 +19,8 @@ CHAT_MODELS = {
 }
 GATEWAY = "https://contest.ctai.dev/v1"
 TOKEN_ENV = "CTAI_API_KEY"
+RETRYABLE_GATEWAY_STATUSES = {502, 503, 504}
+MIN_RETRY_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 
 
@@ -45,10 +47,22 @@ class ContestModel(LocalModel):
             raise ContestUnavailable("Конкурсный API ещё не настроен.")
 
     def complete(self, messages, tools, *, json_mode=False, max_tokens=3072, require_tool=False, timeout=None):
-        remaining = self.deadline - monotonic()
+        start = monotonic()
+        deadline = self.deadline if timeout is None else min(self.deadline, start + timeout)
+        remaining = deadline - start
         if remaining <= 0:
             raise TimeoutError
-        connection = HTTPSConnection(self.host, timeout=remaining if timeout is None else min(remaining, timeout))
+        try:
+            return self._complete_once(messages, tools, json_mode, max_tokens, require_tool, remaining, deadline)
+        except ContestHTTPError as error:
+            remaining = deadline - monotonic()
+            if error.status not in RETRYABLE_GATEWAY_STATUSES or remaining < MIN_RETRY_SECONDS:
+                raise
+        return self._complete_once(messages, tools, json_mode, max_tokens, require_tool, remaining, deadline)
+
+    def _complete_once(self, messages, tools, json_mode, max_tokens, require_tool, remaining, deadline):
+        # Report each actual upstream request, including an explicit gateway failure with unknown usage.
+        connection = HTTPSConnection(self.host, timeout=remaining)
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"}
         usage = {}
         status_code = "transport_error"
@@ -73,7 +87,7 @@ class ContestModel(LocalModel):
                     usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             status_code = "invalid_completion"
             message = self._assistant_message(result)
-            if monotonic() >= self.deadline:
+            if monotonic() >= deadline:
                 raise TimeoutError
             status_code = "ok"
             return message
@@ -95,14 +109,15 @@ class AccountModels:
         self.local = LocalModel(local_id, local_base_url) if local_id is not None else None
         if self.local and (len(self.local.identifier) > 200 or self.local.identifier == "demo"):
             raise ValueError("Укажите действительный идентификатор языковой модели.")
+        self.mode = (hosted_mode or "local") if self.local else "contest"
+        self.local_id = (WORKSTATION_MODEL if hosted_mode else self.local.identifier) if self.local else None
+        self.default_id = self.local_id if self.mode == "local" else DEFAULT_CHAT_MODEL
+        self.labels = {}
+        if self.mode != "local":
+            self.labels.update({key: f"{label} · конкурсный API" if self.mode == "mixed" else label
+                                for key, label in CHAT_MODELS.items()})
         if self.local:
-            self.default_id = WORKSTATION_MODEL if hosted_mode else self.local.identifier
-            self.mode = hosted_mode or "local"
-            self.labels = {self.default_id: local_label or self.local.identifier}
-            if self.mode == "mixed":
-                self.labels.update({key: f"{label} · конкурсный API" for key, label in CHAT_MODELS.items()})
-        else:
-            self.default_id, self.mode, self.labels = DEFAULT_CHAT_MODEL, "contest", CHAT_MODELS
+            self.labels[self.local_id] = local_label or self.local.identifier
 
     @classmethod
     def configured(cls, local_id=None, local_base_url=DEFAULT_URL):
@@ -125,11 +140,22 @@ class AccountModels:
     def options(self, mode):
         labels = self.labels
         if mode == "demo":
-            labels = {"demo": "Деморежим"}
+            labels = {self.default_id: self.labels[self.default_id]}
         elif mode == "guest":
             labels = {}
-        return {"models": [{"id": key, "label": label} for key, label in labels.items()],
-                "defaultId": next(iter(labels), None)}
+        models = []
+        for key, label in labels.items():
+            option = {"id": key, "label": label}
+            if key != self.local_id:
+                option["requiresSyntheticWork"] = True
+            elif self.local.identifier not in self.labels:
+                # Chats saved before local:workstation used the runtime's model identifier.
+                option["aliases"] = [self.local.identifier]
+            models.append(option)
+        directory = {"models": models, "defaultId": next(iter(labels), None)}
+        if mode == "demo":
+            directory["fixedModel"] = True
+        return directory
 
     def user_choice(self, requested):
         # A chat saved with an old LM Studio instance or "demo" resumes using the default.
@@ -137,14 +163,14 @@ class AccountModels:
             raise ValueError("Проверьте идентификатор модели.")
         if requested == WORKSTATION_MODEL and not self.local:
             raise ContestUnavailable("Локальная модель на ПК отключена. Выберите другую модель для отправки.")
+        if self.local and requested == self.local.identifier and requested not in self.labels:
+            return self.local_id
         return requested if requested in self.labels else self.default_id
 
     def select(self, identifier):
-        if identifier == "demo":
-            return None
         if identifier not in self.labels:
             raise ValueError("Неизвестная языковая модель.")
         # A contest deadline belongs to one generation, never to the lifetime of the server.
-        if self.local and identifier == self.default_id:
+        if self.local and identifier == self.local_id:
             return self.local
         return ContestModel(identifier)

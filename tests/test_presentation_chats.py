@@ -39,10 +39,10 @@ class PresentationChatFlow(WebWorkflowTestCase):
         self.subject = str(uuid4())
         self.key = str(uuid4())
         self.post("/api/subjects/create", {"id": self.subject, "name": "Алгоритмы"})
-        self.data = {"chatId": self.key, "subjectId": self.subject, "model": "demo", "brief": "SQL JOIN"}
-        self.new = self.post("/api/presentation-chats/create", self.data)
         models = ModelDirectory(default_id="fixture", discover=False)
         self.enterContext(patch.object(self.server.RequestHandlerClass, "models", models))
+        self.data = {"chatId": self.key, "subjectId": self.subject, "model": "fixture", "brief": "SQL JOIN"}
+        self.new = self.post("/api/presentation-chats/create", self.data)
 
     def profile(self):
         _, state, headers = self.call("/api/account")
@@ -63,7 +63,8 @@ class PresentationChatFlow(WebWorkflowTestCase):
         self.assertEqual(self.new["chat"]["type"], "presentation")
         self.assertEqual(self.post("/api/presentation-chats/create", self.data), self.new)
         self.post("/api/presentation-chats/create", {**self.data, "chatId": str(uuid4())}, 404, self.other)
-        self.post("/api/ask", {"question": "Мы уже прошли рекурсию.", "subjectId": self.subject, "model": "demo"})
+        with patch.object(LocalModel, "complete", return_value={"content": "Учту при подготовке."}):
+            self.post("/api/ask", {"question": "Мы уже прошли рекурсию.", "subjectId": self.subject, "model": "fixture"})
         initial = self.turn(1, "Объясни графы")
         slides = [{"title": "Графы", "body": "Вершины"}, {"title": "Пример", "body": "Исходный текст"}]
         with patch.object(LocalModel, "complete", return_value={"content": json.dumps({"slides": slides})}) as model:
@@ -111,7 +112,9 @@ class PresentationChatFlow(WebWorkflowTestCase):
         self.post("/api/presentation-chats/create", self.data, 410)
 
     def test_manual_edit_while_model_works_preserves_manual_version(self):
-        ready = self.post("/api/presentation-chats/turn", self.turn(1, "SQL JOIN", "demo"))
+        slides = [{"title": "JOIN", "body": "Виды соединений"}, {"title": "Задание", "body": "Сопоставьте строки."}]
+        with patch.object(LocalModel, "complete", return_value={"content": json.dumps({"slides": slides})}):
+            ready = self.post("/api/presentation-chats/turn", self.turn(1, "SQL JOIN"))
         deck = ready["presentation"]
         def finish_after_edit(*args, **kwargs):
             self.post("/api/presentation-chats/save", {"chatId": self.key, "expectedRevision": deck["revision"],

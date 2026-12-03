@@ -1,10 +1,8 @@
 import unittest
-from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
 from teaching_assistant.courses import Catalog, course_tools
-from teaching_assistant.demo import join_requirements
 from teaching_assistant.harness import Call, Tool, ToolSpec, run
 
 
@@ -101,7 +99,13 @@ class HarnessTests(unittest.TestCase):
         for group, file_format, expected, other in cases:
             with self.subTest(group=group):
                 events = []
-                model = partial(join_requirements, group=group)
+                def model(_, _tools, history):
+                    if not history:
+                        return Call("get_schedule", {"day": "2026-12-02", "group": group})
+                    if len(history) == 1:
+                        return Call("search_course", {"course_id": history[0].value[0]["course_id"], "query": "JOIN"})
+                    return " ".join(s["text"] + " " + s["source_id"] for s in history[-1].value)
+
                 answer = run("Что сдавать по JOIN?", model, tools, on_trace=events.append)
                 self.assertIn(file_format, answer)
                 self.assertIn(expected, answer)

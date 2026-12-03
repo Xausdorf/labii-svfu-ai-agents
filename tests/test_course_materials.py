@@ -6,6 +6,7 @@ from secrets import token_urlsafe
 from unittest.mock import patch
 from uuid import uuid4
 
+from read_model_fixture import ReadModel
 from teaching_assistant.account_http import COOKIE
 from teaching_assistant.catalog_db import PostgresCatalog
 from teaching_assistant.contest_model import AccountModels
@@ -16,6 +17,12 @@ from web_fixture import WebWorkflowTestCase
 
 
 class CourseMaterialsTests(WebWorkflowTestCase):
+    def setUp(self):
+        super().setUp()
+        models = ModelDirectory(default_id="read-fixture", discover=False)
+        models.select = lambda _identifier: ReadModel()
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", models))
+
     def profile(self, registered=True):
         _, snapshot, headers = self.call("/api/account")
         session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": snapshot["profile"]["id"]}
@@ -41,7 +48,9 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         })["material"]
 
     def test_requirements_clarify_the_course_off_day_and_link_to_the_selected_section(self):
-        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", AccountModels()))
+        models = AccountModels("read-fixture", hosted_mode="local")
+        models.local = ReadModel()
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", models))
         self.enterContext(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError))
         password = token_urlsafe(24)
         provision_demo(self.dsn, password)
@@ -53,7 +62,7 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         self.assertEqual(status, 200, clarify)
         self.assertEqual({o["name"] for o in clarify["materialOptions"]}, {"Базы данных", "Анализ данных"})
         self.assertFalse(clarify["sources"])
-        self.assertEqual([e["tool"] for e in clarify["trace"]], ["get_schedule"])
+        self.assertEqual([e["tool"] for e in clarify["trace"]], ["find_material_courses"])
         history = [{"role": "user", "content": first["question"]}, {"role": "assistant", "content": clarify["answer"]}]
         for choice, source, expected in (({"question": "По анализу данных, пожалуйста"}, "analytics/guide#topic-4", "CSV"),
                                           ({"question": "Выбираю «Анализ данных» для ПИ-22. Что сдавать по JOIN?"},
@@ -62,7 +71,7 @@ class CourseMaterialsTests(WebWorkflowTestCase):
             status, result, _ = self.call("/api/ask", {**first, **choice, "history": history}, teacher)
             self.assertEqual(status, 200, result)
             self.assertEqual([s["source_id"] for s in result["sources"]], [source])
-            self.assertEqual([e["tool"] for e in result["trace"]], ["get_schedule", "search_course"])
+            self.assertEqual([e["tool"] for e in result["trace"]], (["search_course"] if "materialCourse" in choice else ["find_material_courses", "search_course"]))
             self.assertIn(expected, result["answer"])
             link = re.search(r"\]\((/api/materials\?source=[^)]*)\)", result["answer"])
             self.assertIsNotNone(link, result)

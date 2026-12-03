@@ -5,20 +5,16 @@ import sys
 from getpass import getpass
 from uuid import uuid4
 
-from psycopg.types.json import Jsonb
-
 from .accounts import AccountError, DEMO_LOGIN, _PASSWORDS, _check_password
 from .catalog_db import seed_catalog_examples
-from .courses import Catalog
 from .db import connect, database_url
-from .demo import DATA_DIR, DEMO_DAY
 
 
 PASSWORD_ENV = "TEACHING_ASSISTANT_DEMO_PASSWORD"
 
 
 def provision_demo(dsn: str, password: str) -> bool:
-    """Create the profile and example atomically. Repeated runs preserve jury edits."""
+    """Create the profile and course data atomically. Repeated runs preserve jury edits."""
     encoded = _PASSWORDS.hash(_check_password(password))
     with connect(dsn) as db:
         profile = db.execute("""INSERT INTO profiles(id, login, display_name, password_hash)
@@ -33,15 +29,6 @@ def provision_demo(dsn: str, password: str) -> bool:
         owner = profile["id"]
         db.execute("INSERT INTO demo_accounts(profile_id) VALUES (%s)", (owner,))
         seed_catalog_examples(db)
-        question = "Что нужно сдать группе ИС-21 по SQL JOIN?"
-        source = next(fragment for fragment in Catalog(DATA_DIR, {"db"}).list_materials()
-                      if fragment["source_id"] == "db/practicum#practice-4")
-        messages = [{"role": "user", "text": question},
-                    {"role": "assistant", "question": question, "day": DEMO_DAY,
-                     "text": source["text"], "sources": [source]}]
-        db.execute("""INSERT INTO chats(id, owner, title, messages, updated_at, revision)
-                      VALUES (%s, %s, 'Практика по SQL JOIN', %s, now(), 1)""",
-                   (str(uuid4()), owner, Jsonb(messages)))
         return True
 
 

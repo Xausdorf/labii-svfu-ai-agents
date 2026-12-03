@@ -14,6 +14,7 @@ from teaching_assistant.contest_model import ContestModel
 from teaching_assistant.local_model import LocalModelError
 
 from evals.adapters.baseline_adapter import BaselineAdapter
+from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
 from evals.adapters.dry_model import DryModel
 from evals.adapters.harness_adapter import HarnessAdapter
 from evals.graders import artifact_grader, llm_judge_grader, state_grader, trajectory_grader
@@ -21,7 +22,7 @@ from evals.graders import Check
 
 
 ADAPTERS = {"harness": HarnessAdapter, "baseline": BaselineAdapter}
-TOOLS = {"get_schedule", "get_next_lesson", "search_course", "save_draft", "preview_draft",
+TOOLS = {"get_schedule", "get_next_lesson", "find_material_courses", "search_course", "save_draft", "preview_draft",
          "publish", "export_presentation", "read_submission", "upload_file", "edit_draft", "cancel",
          "cancel_and_edit_draft", "confirm_publication", "confirm_with_previous_token"}
 STATUSES = {"ok", "in_flight", "unknown_tool", "tool_not_available", "invalid_arguments", "tool_error", "call_limit",
@@ -72,8 +73,10 @@ def _execute(case, adapter_type, model_name, dry, timeout, telemetry, directory)
     deadline = monotonic() + timeout
     adapter = None
     try:
-        model = DryModel() if dry else ContestModel(model_name, timeout=timeout,
-                                                   on_completion=telemetry.add_completion)
+        if dry:
+            model = ClassroomFixtureModel() if case.entrypoint == "homework" else DryModel()
+        else:
+            model = ContestModel(model_name, timeout=timeout, on_completion=telemetry.add_completion)
         adapter = adapter_type(Path(directory), case, model, telemetry.add_trace)
         for index, turn in enumerate(case.turns, 1):
             if monotonic() >= deadline:

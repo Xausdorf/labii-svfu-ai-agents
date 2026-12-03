@@ -1,3 +1,4 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -7,10 +8,37 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
-from teaching_assistant.contest_model import AccountModels, DEFAULT_CHAT_MODEL
+from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
+from teaching_assistant.contest_model import AccountModels, CHAT_MODELS, ContestModel, DEFAULT_CHAT_MODEL, TOKEN_ENV
 from teaching_assistant.db import connect
 from teaching_assistant.local_model import LocalModel, ModelDirectory
 from web_fixture import WebWorkflowTestCase
+
+
+def model_draft(content):
+    """Emulate tool selection and read actual tool results returned by the HTTP handler."""
+    def complete(messages, tools, **kwargs):
+        assert kwargs["require_tool"]
+        assert {t["function"]["name"] for t in tools} == {"get_schedule", "search_course", "save_draft"}
+        results = [loads(m["content"]) for m in messages if m["role"] == "tool"]
+        if not results:
+            name, args = "get_schedule", {}
+        elif len(results) == 1:
+            lesson = results[0]
+            assert "room" not in lesson
+            name, args = "search_course", {"course_id": lesson["course_id"]}
+        else:
+            lesson = results[0]
+            assert isinstance(results[1]["sources"], list)
+            minutes = lesson["duration_minutes"]
+            name, args = "save_draft", {
+                **content, "lesson_id": lesson["id"], "learningOutcomes": ["объяснить результат упражнения"],
+                "plan": [{"title": "Разбор примера", "activity": "Сопоставить результаты с примером.", "minutes": 15},
+                         {"title": "Практика", "activity": content["body"], "minutes": minutes - 15}],
+            }
+        return {"role": "assistant", "content": None, "tool_calls": [{"id": f"step-{len(results)}", "type": "function",
+                "function": {"name": name, "arguments": dumps(args, ensure_ascii=False)}}]}
+    return complete
 
 
 class HomeworkWorkflow(WebWorkflowTestCase):
@@ -18,6 +46,11 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         super().setUp()
         self.owner = self.profile()
         self.other = self.profile()
+        fixture = ClassroomFixtureModel()
+        self.server.RequestHandlerClass.models = ModelDirectory(default_id=fixture.identifier, discover=False)
+        model = patch.object(LocalModel, "complete", side_effect=fixture.complete)
+        model.start()
+        self.addCleanup(model.stop)
 
     def profile(self, *, registered=True):
         _, state, headers = self.call("/api/account")
@@ -47,6 +80,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         })["assignment"]
 
     def test_scoped_preview_cancel_revise_and_replay(self):
+        journal = self.enterContext(patch.object(self.server.RequestHandlerClass, "log_message"))
         draft = self.draft()
         self.assertEqual(self.post("homework/list", {}, session=self.other)["assignments"], [])
         self.post("homework/detail", {"id": draft["id"]}, 404, self.other)
@@ -70,11 +104,23 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(outcomes[0]["assignment"]["publicationId"], draft["id"])
         self.assertEqual(outcomes[0]["assignment"]["body"], "Актуальное условие")
         self.post("homework/save", edited, 409)
+        events = [entry.args[1:] for entry in journal.call_args_list
+                  if entry.args[0] == "request_id=%s trace_id=%s tool=%s status=%s"]
+        self.assertIn(("cancel_publication", "ok"), [event[2:] for event in events])
+        self.assertIn(("preview_publication", "http_422"), [event[2:] for event in events])
+        self.assertCountEqual([status for _, _, tool, status in events if tool == "publish"],
+                              ["http_409", "http_409", "published", "already_published"])
+        self.assertEqual(len({request for request, *_ in events}), len(events))
+        self.assertEqual(len({trace for _, trace, *_ in events}), 1)
+        for request, trace, _, _ in events:
+            self.assertRegex(request + trace, r"^[0-9a-f]{64}$")
+        for private in (payload["token"], self.owner["Cookie"], revised["body"], edited["body"]):
+            self.assertNotIn(private, str(journal.call_args_list))
 
     def test_chat_requires_confirmation_for_the_shown_assignment_and_deadline(self):
         draft = self.draft()
         ref = {"id": draft["id"]}
-        chat = {"model": "demo", "day": "2026-12-02", "homeworkId": ref["id"]}
+        chat = {"model": ClassroomFixtureModel.identifier, "day": "2026-12-02", "homeworkId": ref["id"]}
         mismatch = self.post("ask", {**chat, "question": "Опубликуй для ПИ-22, срок сдачи 6 декабря 2026 в 18:00"})
         self.assertIn("ИС-21", mismatch["answer"])
         self.assertNotIn("homeworkPreviewVersion", mismatch)
@@ -120,14 +166,14 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                 draft = self.draft(courseId=course, group=group, lessonId=f"catalog:{lesson}")
                 with patch("teaching_assistant.web.server_time",
                            return_value=datetime.fromisoformat("2026-12-02T18:00:00+09:00")):
-                    result = self.post("ask", {"question": "Публикуй", "model": "demo", "homeworkId": draft["id"]})
+                    result = self.post("ask", {"question": "Публикуй", "model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]})
                 self.assertRegex(result["answer"].casefold(), r"срок|дат[еу] и врем")
                 self.assertNotIn("homeworkPreviewVersion", result)
                 self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
 
     def test_chat_previews_a_manually_saved_deadline_without_altering_it(self):
         draft = self.draft(courseId="analytics", group="ПИ-22", dueAt="2026-12-08T15:00:00+09:00")
-        result = self.post("ask", {"model": "demo", "question": "Опубликуй это задание для ПИ-22",
+        result = self.post("ask", {"model": ClassroomFixtureModel.identifier, "question": "Опубликуй это задание для ПИ-22",
                                    "homeworkId": draft["id"]})
         self.assertEqual(result["homeworkPreviewVersion"], draft["version"])
         self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
@@ -135,13 +181,13 @@ class HomeworkWorkflow(WebWorkflowTestCase):
     def test_chat_leaves_incomplete_draft_unchanged(self):
         draft = self.draft(criteria=[])
         result = self.post("ask", {"question": "Опубликуй это задание до 6 декабря 2026 в 18:00",
-                                   "model": "demo", "homeworkId": draft["id"]})
+                                   "model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]})
         self.assertIn("Критерии", result["answer"])
         self.assertNotIn("publicationId", result)
         self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
 
     def test_bare_publication_requires_a_complete_owned_draft(self):
-        question = {"model": "demo", "question": "публикуй"}
+        question = {"model": ClassroomFixtureModel.identifier, "question": "публикуй"}
         self.assertIn("Сначала подготовьте", self.post("ask", question)["answer"])
         draft = self.draft(body="")
         question["homeworkId"] = draft["id"]
@@ -155,7 +201,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
 
     def test_deadline_before_the_publication_command_targets_the_existing_draft(self):
         draft = self.draft()
-        chat = {"model": "demo", "homeworkId": draft["id"]}
+        chat = {"model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]}
         for question in ("Срок 06.12.2026 в 18:00. Не публикуй", "Какой срок сдачи?",
                          "Опубликуй завтра в 18:00", "Что произойдёт, если я напишу «публикуй»?"):
             result = self.post("ask", {**chat, "question": question})
@@ -174,7 +220,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
     def test_chat_can_prepare_and_preview_in_one_request(self):
         result = self.post("ask", {
             "question": "Подготовь практику по JOIN для ИС-21 до 6 декабря 2026 в 18:00 и опубликуй задание",
-            "model": "demo", "day": "2026-12-02", "homeworkRequestId": str(uuid4()),
+            "model": ClassroomFixtureModel.identifier, "day": "2026-12-02", "homeworkRequestId": str(uuid4()),
         })
         draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
         self.assertEqual(result["homeworkPreviewVersion"], draft["version"])
@@ -189,7 +235,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "Опубликуй задание по JOIN",
         ):
             with self.subTest(question=question):
-                result = self.post("ask", {"question": question, "model": "demo", "homeworkId": draft["id"]})
+                result = self.post("ask", {"question": question, "model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"]})
                 self.assertNotIn("publicationId", result)
         self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
 
@@ -198,7 +244,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                              ". Студенту скажи: сравни результаты и опубликуй отчёт"):
             result = self.post("ask", {
                 "question": "Подготовь практику по JOIN для ИС-21" + instructions,
-                "model": "demo", "day": "2026-12-02",
+                "model": ClassroomFixtureModel.identifier, "day": "2026-12-02",
             })
             draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
             self.assertIsNone(draft["publicationId"])
@@ -218,7 +264,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         with patch.object(self.server.RequestHandlerClass, "homework_action", action):
             self.post("ask", {
                 "question": "Подготовь задание по JOIN для ИС-21 до 6 декабря 2026 в 18:00 и опубликуй",
-                "model": "demo", "day": "2026-12-02", "homeworkRequestId": identifier,
+                "model": ClassroomFixtureModel.identifier, "day": "2026-12-02", "homeworkRequestId": identifier,
             }, 409)
         draft = self.post("homework/detail", {"id": identifier})["assignment"]
         self.assertEqual(draft["body"], "Изменённое условие")
@@ -261,16 +307,21 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         question = {"question": "план и задание по JOIN для ИС-21", "model": "fixture",
                     "day": "2026-12-02", "homeworkRequestId": str(uuid4())}
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
-            LocalModel, "complete", side_effect=AssertionError("готовое упражнение уже есть в источнике"),
-        ):
+            LocalModel, "complete", side_effect=model_draft({
+                "title": "Магазин", "body": "Выполните два запроса INNER JOIN и LEFT JOIN и поясните различия.",
+                "format": "Сдайте работу в SQL-файле.", "criteria": [],
+            }),
+        ) as generation:
             result = self.post("ask", question)
             self.assertEqual(self.post("ask", question)["homeworkId"], result["homeworkId"])
         assignment = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
         self.assertIsNone(assignment["publicationId"])
+        self.assertEqual(generation.call_count, 6)
+        self.assertEqual(assignment["learningOutcomes"], ["объяснить результат упражнения"])
         self.assertEqual(sum(stage["minutes"] for stage in assignment["plan"]), 90)
         self.assertEqual([item["max"] for item in assignment["criteria"]], [6, 4])
         self.assertEqual(assignment["sourceIds"], ["db/practicum#practice-4"])
-        for expected in ("09:00–10:30", "0–15 мин", "75–90 мин", "два запроса", "INNER JOIN", "LEFT JOIN",
+        for expected in ("09:00–10:30", "0–15 мин", "15–90 мин", "два запроса", "INNER JOIN", "LEFT JOIN",
                          "SQL-файле", "поясните", "Корректность запросов — 6", "Сравнение результатов — 4",
                          "[Практикум по базам данных, Практика 4](/api/materials?source=db%2Fpracticum%23practice-4)"):
             self.assertIn(expected, result["answer"])
@@ -281,7 +332,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(edited["plan"], assignment["plan"])
 
     def test_chat_draft_and_review(self):
-        chat = {"question": "Подготовь практику по JOIN для ИС-21", "model": "demo", "day": "2026-12-02",
+        chat = {"question": "Подготовь практику по JOIN для ИС-21", "model": ClassroomFixtureModel.identifier, "day": "2026-12-02",
                 "homeworkRequestId": str(uuid4())}
         result = self.post("ask", chat)
         self.assertEqual(result["homeworkId"], self.post("ask", chat)["homeworkId"])
@@ -291,7 +342,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(draft["sourceIds"], ["db/practicum#practice-4"])
         source = "SELECT * FROM a INNER JOIN b ON a.id=b.id;"
         review = self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
-                                               "model": "demo", "text": source, "filename": "test.sql"})["review"]
+                                               "model": ClassroomFixtureModel.identifier, "text": source, "filename": "test.sql"})["review"]
         self.assertEqual(review["items"][0]["lines"], [1])
         self.assertIn("LEFT JOIN", review["items"][0]["comment"])
         self.assertIsNone(review["items"][0]["score"])
@@ -308,7 +359,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         now = datetime.fromisoformat("2026-12-03T17:28:53+09:00")
         with patch("teaching_assistant.web.server_time", return_value=now):
             result = self.post("ask", {"question": "Подготовь практику по JOIN для ПИ-22",
-                                       "model": "demo", "day": "2026-12-03"})
+                                       "model": ClassroomFixtureModel.identifier, "day": "2026-12-03"})
         self.assertIn("homeworkId", result, result)
         self.assertIn("02.12.2026", result["answer"])
         draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
@@ -323,7 +374,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "course": "Базы данных", "group": "ИС-21", "topic": "SQL JOIN",
             "start": "2026-12-07T10:00:00+09:00", "end": "2026-12-07T11:05:00+09:00"})
         prompt = {"question": "Подготовь практику по JOIN для ИС-21 до 8 декабря в 18:00",
-                  "model": "demo", "day": "2026-12-04"}
+                  "model": ClassroomFixtureModel.identifier, "day": "2026-12-04"}
         options = self.post("ask", prompt)
         self.assertNotIn("homeworkId", options)
         self.assertEqual(len(options["homeworkOptions"]), 2, options)
@@ -338,7 +389,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertIn("65 минут", result["answer"])
 
     def test_chat_respects_explicit_lesson_date_and_group(self):
-        prompt = {"model": "demo", "day": "2026-12-03"}
+        prompt = {"model": ClassroomFixtureModel.identifier, "day": "2026-12-03"}
         dated = self.post("ask", {**prompt, "question": "Подготовь практику по JOIN для ИС-21 на 2 декабря"})
         self.assertIn("homeworkId", dated, dated)
         for question in (
@@ -360,7 +411,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         condition = {"title": "Нормализация", "body": "Разложите таблицу на две и укажите ключи.",
                      "format": "", "criteria": []}
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
-            LocalModel, "complete", return_value={"content": dumps(condition)},
+            LocalModel, "complete", side_effect=model_draft(condition),
         ):
             result = self.post("ask", {"question": "Подготовь практику по нормализации для ИС-21",
                                        "model": "fixture", "day": "2026-12-04"})
@@ -370,12 +421,12 @@ class HomeworkWorkflow(WebWorkflowTestCase):
 
     def test_chat_searches_only_the_named_course_on_other_dates(self):
         result = self.post("ask", {"question": "Подготовь практику по JOIN по курсу «Анализ данных»",
-                                   "model": "demo", "day": "2026-12-03"})
+                                   "model": ClassroomFixtureModel.identifier, "day": "2026-12-03"})
         self.assertIn("homeworkId", result, result)
         draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
         self.assertEqual((draft["courseId"], draft["group"]), ("analytics", "ПИ-22"))
 
-    def test_join_without_materials_replaces_a_model_planning_note_with_an_exercise(self):
+    def test_live_planning_note_cannot_be_saved_as_a_student_exercise(self):
         lesson = {"id": "personal:" + str(uuid4()), "revision": 0, "course": "Учебный курс", "group": "ИС-21",
                   "topic": "JOIN", "room": "404", "start": "2026-12-03T23:51:00+09:00",
                   "end": "2026-12-04T01:21:00+09:00"}
@@ -386,30 +437,17 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         models = ModelDirectory(default_id="fixture", discover=False)
         prompt = {"question": "Подготовь практику\nпо JOIN для ИС-21", "day": "2026-12-03"}
         with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(
-            LocalModel, "complete", return_value={"content": dumps(planned)},
-        ) as generation:
-            result = self.post("ask", {**prompt, "model": "fixture"})
-        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
-        self.assertIn("INNER JOIN", draft["body"])
-        self.assertIn("LEFT JOIN", draft["body"])
-        self.assertIn("customers", draft["body"])
-        self.assertIn("orders", draft["body"])
-        self.assertNotIn("черновик", draft["body"])
-        self.assertIn("учебный пример", result["answer"])
-        self.assertEqual(draft["lessonId"], lesson["id"])
-        self.assertEqual(draft["sourceIds"], [])
-        self.assertEqual(draft["criteria"], [])
-        self.assertNotIn("room", loads(generation.call_args.args[0][-1]["content"]).get("lesson", {}))
-        demo = self.post("ask", {**prompt, "model": "demo"})
-        demo_draft = self.post("homework/detail", {"id": demo["homeworkId"]})["assignment"]
-        self.assertEqual(demo_draft["body"], draft["body"])
+            LocalModel, "complete", side_effect=model_draft(planned),
+        ):
+            self.post("ask", {**prompt, "model": "fixture"}, 502)
+        self.assertEqual(self.post("homework/list", {})["assignments"], [])
 
     def test_student_facing_model_condition_is_kept(self):
         condition = "Напишите INNER JOIN и LEFT JOIN для таблиц из практикума и сравните результаты."
         ready = {"title": "Практика SQL", "body": condition, "format": "Один файл .sql",
                  "criteria": [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]}
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
-            LocalModel, "complete", return_value={"content": dumps(ready)},
+            LocalModel, "complete", side_effect=model_draft(ready),
         ):
             result = self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21", "day": "2026-12-02",
                                        "model": "fixture"})
@@ -418,10 +456,48 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(draft["criteria"], ready["criteria"])
         self.assertEqual(draft["sourceIds"], ["db/practicum#practice-4"])
 
+    def test_live_tools_require_the_selected_course_and_the_scheduled_duration(self):
+        condition = {"title": "Сопоставление", "body": "Выполните два запроса и сравните наборы строк.",
+                     "format": ".sql", "criteria": []}
+        generate = model_draft(condition)
+        def attempts(messages, tools, **kwargs):
+            results = [loads(m["content"]) for m in messages if m["role"] == "tool"]
+            if not results:
+                return {"role": "assistant", "tool_calls": [{"id": "early", "type": "function",
+                        "function": {"name": "search_course", "arguments": '{"course_id":"db"}'}}]}
+            # The fixture that generates well-formed calls reads observations, as a real model would.
+            successes = [m for m in messages if m["role"] != "tool" or "error" not in loads(m["content"])]
+            response = generate(successes, tools, **kwargs)
+            fn = response["tool_calls"][0]["function"]
+            args = loads(fn["arguments"])
+            if len(results) == 2:
+                args["course_id"] = "analytics"
+            if len(results) == 4:
+                args["plan"][0]["minutes"] += 1
+            fn["arguments"] = dumps(args, ensure_ascii=False)
+            return response
+        models = ModelDirectory(default_id="fixture", discover=False)
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(LocalModel, "complete", side_effect=attempts):
+            result = self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21",
+                                       "model": "fixture", "day": "2026-12-02"})
+        self.assertEqual([(e["tool"], e["status"]) for e in result["trace"]], [
+            ("search_course", "invalid_arguments"), ("get_schedule", "ok"), ("search_course", "invalid_arguments"),
+            ("search_course", "ok"), ("save_draft", "invalid_arguments"), ("save_draft", "ok")])
+        self.assertEqual(len(self.post("homework/list", {})["assignments"]), 1)
+
+    def test_live_plain_text_claim_cannot_create_a_draft(self):
+        models = ModelDirectory(default_id="fixture", discover=False)
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(
+            LocalModel, "complete", return_value={"role": "assistant", "content": "Готово, я всё сохранил."},
+        ):
+            self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21",
+                              "model": "fixture", "day": "2026-12-02"}, 502)
+        self.assertEqual(self.post("homework/list", {})["assignments"], [])
+
     def test_wrong_recipient_and_conflicting_sources(self):
         self.post("homework/save", {"id": str(uuid4()), "version": 0, "title": "JOIN", "courseId": "db",
                                     "group": "ПИ-22", "body": "Текст", "format": ".sql", "criteria": []}, 404)
-        choice = self.post("ask", {"question": "Подготовь задание по JOIN", "model": "demo", "day": "2026-12-02"})
+        choice = self.post("ask", {"question": "Подготовь задание по JOIN", "model": ClassroomFixtureModel.identifier, "day": "2026-12-02"})
         self.assertEqual(choice["choices"], ["ИС-21", "ПИ-22"])
         self.assertNotIn("homeworkId", choice)
 
@@ -432,7 +508,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             db.execute("INSERT INTO catalog_sections(source_id, document_id, heading, content) VALUES (%s,%s,%s,%s)",
                        ("db/practicum#pdf", document, "Версия PDF", "SQL JOIN. Сдайте работу в формате PDF."))
         prompt = {"question": "Подготовь практику по JOIN для ИС-21 на 02.12.2026 в 09:00",
-                  "model": "demo", "day": "2026-12-02"}
+                  "model": ClassroomFixtureModel.identifier, "day": "2026-12-02"}
         pending = self.post("ask", prompt)
         self.assertNotIn("homeworkId", pending)
         self.assertEqual(len(pending["sources"]), 2)
@@ -442,7 +518,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertIsNone(draft["dueAt"])
         change = self.post("ask", {
             "question": "Назначь срок сдачи 06.12.2026 в 18:00 и опубликуй задание",
-            "model": "demo", "homeworkId": draft["id"],
+            "model": ClassroomFixtureModel.identifier, "homeworkId": draft["id"],
         })
         self.assertEqual(change["homeworkId"], draft["id"])
         draft = self.post("homework/detail", {"id": draft["id"]})["assignment"]
@@ -451,26 +527,74 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertIsNone(draft["publicationId"])
 
     def test_partial_deadline_survives_manual_edits_and_a_separate_publication_request(self):
-        draft = self.post("ask", {"model": "demo", "day": "2026-12-02",
+        draft = self.post("ask", {"model": ClassroomFixtureModel.identifier, "day": "2026-12-02",
                                   "question": "Подготовь практику по JOIN для ИС-21 до 10 декабря 2026."})
         ref = {"id": draft["homeworkId"]}
         assignment = self.post("homework/detail", ref)["assignment"]
         self.assertEqual(assignment.pop("requestedDueDate"), "2026-12-10")
         self.post("homework/save", {**assignment, "title": "Сравнение JOIN"})
-        response = self.post("ask", {"model": "demo", "homeworkId": ref["id"], "question": "Опубликуй"})
+        response = self.post("ask", {"model": ClassroomFixtureModel.identifier, "homeworkId": ref["id"], "question": "Опубликуй"})
         self.assertIn("На какое время 10.12.2026", response["answer"])
         assignment = self.post("homework/detail", ref)["assignment"]
         self.assertIsNone(assignment["dueAt"])
         self.assertIsNone(assignment["publicationId"])
 
-    def test_hosted_reviews_do_not_forward_submission_to_contest_model(self):
+    def test_contest_reviews_require_explicit_synthetic_attestation_on_every_request(self):
         draft = self.draft()
         models = AccountModels()
+        payload = {"id": draft["id"], "version": draft["version"], "text": "SELECT 1;", "filename": "synthetic.sql"}
         with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(models, "select") as select:
-            self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
-                                          "text": "SELECT 1;", "model": DEFAULT_CHAT_MODEL}, 422)
-            self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
-                                          "text": "SELECT 1;", "model": "demo"})
+            for marker in (None, False, 1, "true"):
+                for identifier in (None, "demo", *CHAT_MODELS):
+                    request = {**payload, "model": identifier}
+                    if marker is not None:
+                        request["synthetic"] = marker
+                    self.assertEqual(self.post("homework/analyze", request, 422)["code"], "synthetic_work_required")
+            self.post("homework/analyze", {**payload, "model": "not-allowed", "synthetic": True}, 422)
+            self.post("homework/analyze", {**payload, "model": DEFAULT_CHAT_MODEL, "synthetic": True}, 404, self.other)
+            self.post("homework/analyze", {**payload, "version": 999, "synthetic": True}, 409)
+            select.assert_not_called()
+        result = {"items": [{"criterion": 1, "strengths": [{"finding": "Запрос прочитан.", "quote": "SELECT 1;"}],
+                             "improvement": "", "score": 5}]}
+        with (patch.object(self.server.RequestHandlerClass, "models", models),
+              patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
+              patch.object(ContestModel, "complete", autospec=True, return_value={"content": dumps(result)}) as provider):
+            for identifier in CHAT_MODELS:
+                saved = self.post("homework/analyze", {**payload, "model": identifier, "synthetic": True})["review"]
+                selected, messages, _ = provider.call_args.args
+                self.assertEqual(selected.identifier, identifier)
+                self.assertEqual(loads(messages[-1]["content"])["submission"]["numbered_text"], "1\tSELECT 1;")
+                self.assertNotIn(payload["filename"], messages[-1]["content"])
+                self.assertEqual(saved["items"], [{"comment": "Выполнено\nЗапрос прочитан.\n«SELECT 1;»",
+                                                   "score": 5, "lines": [1]}])
+            self.assertEqual(provider.call_count, len(CHAT_MODELS))
+
+    def test_jury_reviews_are_limited_to_the_jury_model(self):
+        draft = self.draft()
+        models = AccountModels("local-test", hosted_mode="mixed")
+        with connect(self.dsn) as db:
+            db.execute("INSERT INTO demo_accounts(profile_id) VALUES (%s)", (self.owner["X-Account-Id"],))
+        payload = {"id": draft["id"], "version": draft["version"], "text": "SELECT 1"}
+        with (patch.object(self.server.RequestHandlerClass, "models", models),
+              patch.object(models, "select", return_value=ClassroomFixtureModel()) as select):
+            for model in (*[k for k in CHAT_MODELS if k != DEFAULT_CHAT_MODEL], models.local_id):
+                self.assertEqual(self.post("homework/analyze", {**payload, "model": model, "synthetic": True}, 422)["code"],
+                                 "homework_model")
+            self.post("homework/analyze", payload, 422)
+            select.assert_not_called()
+            self.post("homework/analyze", {**payload, "synthetic": True})
+            select.assert_called_once_with(DEFAULT_CHAT_MODEL)
+
+    def test_revoked_course_cannot_send_a_historical_assignment_for_review(self):
+        draft = self.draft()
+        with connect(self.dsn) as db:
+            db.execute("DELETE FROM catalog_course_access WHERE profile_id=%s AND course_id='db'",
+                       (self.owner["X-Account-Id"],))
+        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"]["id"], draft["id"])
+        models = AccountModels()
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(models, "select") as select:
+            self.post("homework/analyze", {"id": draft["id"], "version": draft["version"], "text": "SELECT 1",
+                                           "model": DEFAULT_CHAT_MODEL, "synthetic": True}, 404)
             select.assert_not_called()
 
     def published(self, **fields):

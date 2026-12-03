@@ -1,0 +1,325 @@
+{
+  "status": "passed",
+  "completions": [
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 786,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 940,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 259,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 279,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 430,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 259,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 259,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 318,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 430,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 766,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 808,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 948,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2428,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1237,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1358,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2023,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 766,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 808,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 948,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2675,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1643,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2093,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1969,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 4539,
+      "tools": [
+        "export_presentation"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1307,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 847,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 978,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 926,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1051,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 1498,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 766,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 808,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 941,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 766,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 808,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 941,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 2431,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 259,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 276,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 276,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 437,
+      "tools": []
+    },
+    {
+      "provider": "contest",
+      "model": "GigaChat/GigaChat-4-37B-A3",
+      "tokens": 530,
+      "tools": []
+    }
+  ]
+}

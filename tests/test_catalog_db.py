@@ -14,7 +14,7 @@ from teaching_assistant.courses import Catalog
 from teaching_assistant.db import connect, migrate
 from teaching_assistant.demo import DATA_DIR
 from teaching_assistant.provision_demo import provision_demo
-from teaching_assistant.web import Handler, ask, workspace
+from teaching_assistant.web import Handler, workspace
 
 
 class PostgresCatalogTests(unittest.TestCase):
@@ -45,9 +45,9 @@ class PostgresCatalogTests(unittest.TestCase):
         for course in ("analytics", "db"):
             self.assertEqual(self.jury.search_course(course_id=course, query="sql JOIN"),
                              fixture.search_course(course_id=course, query="sql JOIN"))
-        answer = ask(self.jury, {"question": "Что нужно сдать группе ИС-21 по SQL JOIN?"})
-        self.assertIn(".sql", answer["answer"])
-        self.assertEqual([source["source_id"] for source in answer["sources"]], ["db/practicum#practice-4"])
+        handout, = self.jury.search_course(course_id="db", query="SQL JOIN")
+        self.assertIn(".sql", handout["text"])
+        self.assertEqual(handout["source_id"], "db/practicum#practice-4")
         with connect(self.dsn) as db:
             db.execute("UPDATE catalog_sections SET content='Обновлённое описание' WHERE source_id='db/practicum#practice-4'")
             db.execute("UPDATE catalog_lessons SET room='А-301' WHERE course_id='db'")
@@ -57,6 +57,16 @@ class PostgresCatalogTests(unittest.TestCase):
         lessons = self.jury.get_schedule(day="2026-11-30", days=7)
         self.assertEqual(len(lessons), 3)
         self.assertTrue(all(row["room"] == "А-301" for row in lessons if row["course_id"] == "db"))
+
+    def test_find_topic_even_when_the_requested_fact_word_is_absent(self):
+        seed_demo(self.dsn)
+        for catalog in (self.jury, Catalog(DATA_DIR, {"db", "analytics"})):
+            with self.subTest(catalog=type(catalog).__name__):
+                result = catalog.search_course(course_id="db", query="SQL JOIN дедлайн")
+                self.assertEqual([row["source_id"] for row in result], ["db/practicum#practice-4"])
+                self.assertEqual({c["id"] for c in catalog.matching_material_courses("JOIN критерии")}, {"db", "analytics"})
+                self.assertEqual(catalog.search_course(course_id="db", query="энтропия дедлайн"), [])
+                self.assertEqual(catalog.search_course(course_id="db", query="дедлайн"), [])
 
     def test_visibility_follows_verified_unexpired_session_on_each_read(self):
         token, other_token = "a" * 43, "b" * 43

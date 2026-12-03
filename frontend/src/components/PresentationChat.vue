@@ -123,7 +123,7 @@ onBeforeUnmount(() => downloadRequest?.abort());
     <div v-if="profile.guest" class="composer-dock">
       <button type="button" class="chat-sign-in" @click="emit('login')">Войти, чтобы продолжить</button>
     </div>
-    <div v-else-if="!profile.demo" class="composer-dock">
+    <div v-else class="composer-dock">
       <form class="composer slide-composer" @submit.prevent="submit">
         <label class="sr-only" for="chat-question">Сообщение о презентации</label>
         <textarea id="chat-question" v-model="chat.draft" rows="1" maxlength="2000"

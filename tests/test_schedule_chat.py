@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+from read_model_fixture import ReadModel
 from teaching_assistant.courses import Catalog
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
 from teaching_assistant.local_model import LocalModel, LocalModelError
@@ -11,12 +12,15 @@ class ScheduleChatTests(unittest.TestCase):
     def setUp(self):
         self.catalog = Catalog(DATA_DIR, {"db", "analytics"})
 
+    def ask(self, payload, model=None):
+        return ask(self.catalog, payload, model or ReadModel())
+
     def test_workspace_and_next_lesson_share_the_selected_reference_time(self):
         for day in [DEMO_DAY, "2027-01-01"]:
             with self.subTest(day=day), patch.object(self.catalog, "get_next_lesson", wraps=self.catalog.get_next_lesson) as lookup:
                 state = workspace(self.catalog, day)
                 self.assertEqual(state["now"], f"{day}T08:00:00+09:00")
-                ask(self.catalog, {"question": "Какая ближайшая пара?", "day": day})
+                self.ask({"question": "Какая ближайшая пара?", "day": day})
                 lookup.assert_called_once_with(after=state["now"])
 
     def test_today_tomorrow_calendar_week_and_next(self):
@@ -29,13 +33,13 @@ class ScheduleChatTests(unittest.TestCase):
             ("Ближайшее занятие по курсу Физика?", "get_next_lesson", ["Занятий в расписании нет"], ["SQL JOIN"]),
         ]:
             with self.subTest(question=question):
-                result = ask(self.catalog, {"question": question})
+                result = self.ask({"question": question})
                 self.assertEqual([row["tool"] for row in result["trace"]], [tool])
                 for word in expected:
                     self.assertIn(word, result["answer"])
                 for word in absent:
                     self.assertNotIn(word, result["answer"])
-        result = ask(self.catalog, {"question": "Какая следующая пара?", "day": "2026-12-03"})
+        result = self.ask({"question": "Какая следующая пара?", "day": "2026-12-03"})
         self.assertIn("04.12.2026 14:00", result["answer"])
 
     def test_schedule_resolves_day_of_month_against_the_selected_date(self):
@@ -46,7 +50,7 @@ class ScheduleChatTests(unittest.TestCase):
             ("Какие пары есть 9-го для студентов 2-го курса?", "2026-12-02", "09.12.2026"),
         ):
             with self.subTest(question=question, selected=selected):
-                result = ask(self.catalog, {"question": question, "day": selected})
+                result = self.ask({"question": question, "day": selected})
                 self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
                 self.assertIn(f"Расписание на {expected}", result["answer"])
                 self.assertIn("Занятий в расписании нет", result["answer"])
@@ -60,12 +64,12 @@ class ScheduleChatTests(unittest.TestCase):
             "Какие пары есть в среду 9-го следующего месяца?",
         ):
             with self.subTest(question=question):
-                result = ask(self.catalog, {"question": question, "day": "2027-02-02"})
+                result = self.ask({"question": question, "day": "2027-02-02"})
                 self.assertTrue(result.get("calendarClarification"))
                 self.assertEqual(result["trace"], [])
 
     def test_schedule_does_not_read_a_course_year_as_a_date(self):
-        result = ask(self.catalog, {"question": "Какие пары есть для студентов 9-го курса?", "day": "2026-12-02"})
+        result = self.ask({"question": "Какие пары есть для студентов 9-го курса?", "day": "2026-12-02"})
         self.assertIn("Расписание на 02.12.2026", result["answer"])
 
     def test_next_lesson_includes_equal_start_and_has_no_week_horizon(self):
@@ -88,70 +92,49 @@ class ScheduleChatTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.get_schedule(day="9999-12-31", days=7)
 
-    def test_nearest_tie_offers_actual_choices_in_both_modes(self):
+    def test_nearest_tie_offers_actual_choices(self):
         first, second = self.catalog.get_schedule(day=DEMO_DAY)
         second = {**second, "start": first["start"], "end": first["end"]}
-        model = LocalModel("test")
-        with patch.object(self.catalog, "_load", return_value=[second, first]), patch.object(
-            model, "complete", side_effect=LocalModelError("Модель недоступна.")
-        ):
-            for selected in (None, model):
-                with self.subTest(selected=selected):
-                    result = ask(self.catalog, {"question": "Какая следующая пара?"}, selected)
-                    self.assertCountEqual(result["choices"], ["ПИ-22", "ИС-21"])
-                    for label in ("А-305", "Б-204", "Анализ данных", "Базы данных"):
-                        self.assertIn(label, result["answer"])
-            narrowed = ask(self.catalog, {"question": "Какая следующая пара?", "group": "ИС-21"})
+        with patch.object(self.catalog, "_load", return_value=[second, first]):
+            result = self.ask({"question": "Какая следующая пара?"})
+            self.assertCountEqual(result["choices"], ["ПИ-22", "ИС-21"])
+            for label in ("А-305", "Б-204", "Анализ данных", "Базы данных"):
+                self.assertIn(label, result["answer"])
+            narrowed = self.ask({"question": "Какая следующая пара?", "group": "ИС-21"})
             self.assertEqual(narrowed["choices"], [])
             self.assertNotIn("ПИ-22", narrowed["answer"])
 
     def test_schedule_includes_only_the_groups_explicitly_listed_in_chat(self):
         first, second = self.catalog.get_schedule(day=DEMO_DAY)
         third = {**first, "group": "ИБ-19", "start": "2026-12-02T08:20:00+09:00"}
+        with patch.object(self.catalog, "_load", return_value=[third, first, second]):
+            result = self.ask({
+                "question": "Покажи расписание только для ИС-21 и пи‑22.",
+                "group": "ИБ-19",
+            })
+            self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
+            self.assertIn("09:00", result["answer"])
+            self.assertIn("11:00", result["answer"])
+            self.assertNotIn("ИБ-19", result["answer"])
+
+            nearest = self.ask({"question": "Какая ближайшая пара у ИС-21 и ПИ-22?"})
+            self.assertEqual([event["tool"] for event in nearest["trace"]], ["get_next_lesson"])
+            self.assertIn("09:00", nearest["answer"])
+            self.assertNotIn("11:00", nearest["answer"])
+            self.assertNotIn("ИБ-19", nearest["answer"])
+
+            excluded = self.ask({"question": "Какие пары у ИС-21, не ПИ-22?"})
+            self.assertIn("ИС-21", excluded["answer"])
+            self.assertNotIn("ПИ-22", excluded["answer"])
+
+    def test_unavailable_model_cannot_supply_a_schedule_answer(self):
         model = LocalModel("test")
-        for selected in (None, model):
-            with self.subTest(model=selected), patch.object(
-                self.catalog, "_load", return_value=[third, first, second]
-            ), patch.object(model, "complete", side_effect=AssertionError("Schedule should not need a model")):
-                result = ask(self.catalog, {
-                    "question": "Покажи расписание только для ИС-21 и пи‑22.",
-                    "group": "ИБ-19",
-                }, selected)
-                self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
-                self.assertIn("09:00", result["answer"])
-                self.assertIn("11:00", result["answer"])
-                self.assertNotIn("ИБ-19", result["answer"])
-
-                nearest = ask(self.catalog, {"question": "Какая ближайшая пара у ИС-21 и ПИ-22?"}, selected)
-                self.assertEqual([event["tool"] for event in nearest["trace"]], ["get_next_lesson"])
-                self.assertIn("09:00", nearest["answer"])
-                self.assertNotIn("11:00", nearest["answer"])
-                self.assertNotIn("ИБ-19", nearest["answer"])
-
-                excluded = ask(self.catalog, {"question": "Какие пары у ИС-21, не ПИ-22?"}, selected)
-                self.assertIn("ИС-21", excluded["answer"])
-                self.assertNotIn("ПИ-22", excluded["answer"])
-
-    def test_schedule_renders_catalog_fields_when_model_is_unavailable(self):
-        model = LocalModel("test")
-        for question, name, expected in [
-            ("Расписание на неделю", "get_schedule",
-             ["02.12.2026 09:00–10:30 · Базы данных, ИС-21\nSQL JOIN · практика · аудитория А-305",
-              "02.12.2026 11:00–12:30 · Анализ данных, ПИ-22\nSQL JOIN · практика · аудитория Б-204",
-              "04.12.2026 14:00–15:30 · Базы данных, ИС-21\nАгрегация · практика · аудитория А-305"]),
-            ("Какая ближайшая пара?", "get_next_lesson",
-             ["02.12.2026 09:00–10:30 · Базы данных, ИС-21\nSQL JOIN · практика · аудитория А-305"]),
-        ]:
-            with self.subTest(question=question), patch.object(
-                model, "complete", side_effect=LocalModelError("Модель недоступна.")
-            ) as complete:
-                payload = {"question": question, "history": [{"role": "user", "content": "Материалы за 2030-12-21?"}]}
-                result = ask(self.catalog, payload, model)
-                complete.assert_not_called()
-                self.assertEqual([step["tool"] for step in result["trace"]], [name])
-                self.assertIn("Якутск", result["answer"])
-                for row in expected:
-                    self.assertIn(row, result["answer"])
+        with patch.object(model, "complete", side_effect=LocalModelError("Модель недоступна.")) as complete:
+            with self.assertRaises(LocalModelError):
+                self.ask({"question": "Какая ближайшая пара?"}, model)
+            complete.assert_called_once()
+        with self.assertRaises(LocalModelError):
+            ask(self.catalog, {"question": "Какая ближайшая пара?"})
 
     def test_seven_days_start_at_the_requested_date(self):
         for question, period, expected, absent in [
@@ -170,7 +153,7 @@ class ScheduleChatTests(unittest.TestCase):
             ("Расписание через 7 дней", "09.12.2026", "Занятий в расписании нет", "10.12.2026"),
         ]:
             with self.subTest(question=question):
-                result = ask(self.catalog, {"question": question})
+                result = self.ask({"question": question})
                 self.assertEqual([event["tool"] for event in result["trace"]], ["get_schedule"])
                 self.assertIn(period, result["answer"])
                 self.assertIn(expected, result["answer"])

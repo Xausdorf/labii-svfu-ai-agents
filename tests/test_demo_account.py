@@ -17,7 +17,7 @@ class DemoAccountTests(unittest.TestCase):
         self.password = token_urlsafe(24)
         self.credentials = {"login": "demo", "password": self.password}
 
-    def test_jury_login_has_prepared_examples_and_cannot_read_other_accounts(self):
+    def test_jury_login_starts_with_course_data_and_an_empty_chat_history(self):
         self.assertTrue(provision_demo(self.dsn, self.password))
         guest_owner = self.guest["profile"]["id"]
         private, _ = self.store.request("save", self.token, {"id": "private", "title": "Гостевой урок",
@@ -26,9 +26,7 @@ class DemoAccountTests(unittest.TestCase):
         profile = jury["profile"]
         self.assertTrue(profile["demo"])
         self.assertFalse(profile["guest"])
-        example, = jury["chats"]
-        self.assertEqual(example["messages"][-1]["sources"][0]["source_id"], "db/practicum#practice-4")
-        self.assertNotEqual(example["id"], private["chat"]["id"])
+        self.assertEqual(jury["chats"], [])
         catalog = PostgresCatalog(self.dsn, token)
         with connect(self.dsn) as db:
             db.execute("INSERT INTO catalog_courses(id,name) VALUES ('private','Рабочий курс')")
@@ -39,7 +37,8 @@ class DemoAccountTests(unittest.TestCase):
             catalog.request_profile(guest_owner)
         self.assertEqual(changed.exception.code, "account_changed")
 
-        self.store.request("delete", token, {"id": example["id"], "revision": 1}, profile["id"])
+        conversation, _ = self.store.request("save", token, {"id": "jury-chat", "title": "Вопрос",
+            "messages": [{"role": "user", "text": "Расписание"}]}, profile["id"])
         self.assertFalse(provision_demo(self.dsn, token_urlsafe(24)))
         guest, guest_token = self.store.request("logout", token, {}, profile["id"])
         self.assertFalse(guest["profile"]["demo"])
@@ -47,7 +46,7 @@ class DemoAccountTests(unittest.TestCase):
         self.assertEqual(catalog.request_profile(), {"guest": True, "demo": False})
         self.assertEqual(catalog.list_courses(), [])
         returned, _ = self.store.request("login", guest_token, self.credentials)
-        self.assertEqual(returned["chats"], [])
+        self.assertEqual(returned["chats"], [conversation["chat"]])
 
     def test_reserved_login_rejects_registration_and_body_cannot_create_demo_membership(self):
         for login in ("demo", "DeMo"):

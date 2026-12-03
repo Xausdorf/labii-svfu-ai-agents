@@ -26,6 +26,10 @@ FIELDS = {
     "exercise": "Выполните оба запроса и сдайте результаты в одном SQL-файле.",
     "source_ids": ["db/practicum#practice-4"],
 }
+TOOL_FIELDS = {**FIELDS, "example_tables": [
+    {"name": "students", "columns": ["id"], "rows": [[1], [2]]},
+    {"name": "grades", "columns": ["student_id", "grade"], "rows": [[1, 5]]},
+]}
 
 
 def tool_call(name, **arguments):
@@ -185,7 +189,7 @@ class PresentationTests(unittest.TestCase):
         model.complete = Mock(side_effect=[
             tool_call("get_schedule", day="2026-12-02", group="ПИ-22"),
             tool_call("search_course", course_id="analytics", query="JOIN"),
-            tool_call("export_presentation", **FIELDS),
+            tool_call("export_presentation", **TOOL_FIELDS),
         ])
         save = Mock(return_value="/api/presentations/" + "f" * 32)
         result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
@@ -214,7 +218,7 @@ class PresentationTests(unittest.TestCase):
         tool_names_and_calls = iter([
             (["get_schedule"], tool_call("get_schedule", day="2026-12-02")),
             (["search_course"], tool_call("search_course", course_id="db", query="JOIN")),
-            (["export_presentation"], tool_call("export_presentation", **FIELDS)),
+            (["export_presentation"], tool_call("export_presentation", **TOOL_FIELDS)),
         ])
 
         def complete(messages, tools):

@@ -10,7 +10,7 @@ import PresentationShelf from "./PresentationShelf.vue";
 
 const props = defineProps({
   owner: { type: String, required: true },
-  demo: Boolean, guest: Boolean, models: Array, modelId: String,
+  guest: Boolean, models: Array, modelId: String,
   subjects: { type: Array, required: true },
   subjectId: { type: String, default: null },
   serverDecks: { type: Array, required: true },
@@ -150,7 +150,7 @@ async function save(deck) {
       </div>
     </dialog>
     <p v-if="error && !editing" role="alert">{{ error }}</p>
-    <PresentationBrief v-if="composing" :demo="demo" :models="models" :model-id="modelId" :subjects="subjects" :subject-id="subjectId"
+    <PresentationBrief v-if="composing" :models="models" :model-id="modelId" :subjects="subjects" :subject-id="subjectId"
       :create-chat="createChat" @close="close" />
     <PresentationEditor v-if="editing" :key="editing.id" :deck="editing" :is-new="!original" :error="error" :saving="saving" @saved="save" @close="close" />
     <HistoryActionDialog v-if="removal" :action="removal" :submit="remove" @cancel="close" @done="close" />

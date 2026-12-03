@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from teaching_assistant.courses import Catalog, course_tools
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
@@ -59,12 +59,14 @@ class MemoryPromptTests(unittest.TestCase):
         self.assertNotIn(memory["text"], str(replanned.args[0]))
         self.assertNotIn("2027-01-01", str(replanned.args[0]))
 
-    def test_scheduled_read_works_without_requesting_a_model_completion(self):
+    def test_scheduled_read_uses_the_model_without_sending_personal_notes(self):
         model = LocalModel("test")
         query = Call("get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})
-        with patch.object(model, "complete") as complete:
+        responses = [tool_call("get_schedule", day=DEMO_DAY, group="ИС-21"), {"content": "ИС-21"}]
+        with patch.object(model, "complete", side_effect=responses) as complete:
             result = model.ask(CATALOG, "Какие пары?", DEMO_DAY, None, schedule=query, memories=[NOTE])
-        complete.assert_not_called()
+        self.assertEqual(complete.call_count, 2)
+        self.assertTrue(all("Python" not in str(call.args[0]) for call in complete.call_args_list))
         self.assertIn("ИС-21", result["answer"])
         self.assertNotIn("Python", result["answer"])
 
@@ -112,7 +114,7 @@ class MemoryPromptTests(unittest.TestCase):
             model.ask(CATALOG, "Составь задание по JOIN для ИС-21", DEMO_DAY, "ИС-21", memories=[NOTE])
         self.assertEqual(personalized, [False, False, True])
 
-    def test_editable_slides_keep_notes_on_fallback_and_demo_stays_offline(self):
+    def test_editable_slides_keep_notes_on_fallback_and_legacy_model_selection(self):
         models = ModelDirectory(default_id="test", discover=False)
         request = {"model": "test", "brief": "Расскажи об очередях"}
         responses = [{"content": "Ошибка формата"}, {"content": "СЛАЙД: Очередь\nТЕКСТ: FIFO\nСЛАЙД: Пример\nТЕКСТ: 1, 2"}]
@@ -124,5 +126,7 @@ class MemoryPromptTests(unittest.TestCase):
                 self.assertNotIn("Python", messages[0]["content"])
                 self.assertIn("Python", messages[-1]["content"])
                 self.assertTrue(messages[-1]["content"].endswith(request["brief"]))
-        demo_notes = Mock()
-        generate_presentation({"brief": "SQL JOIN", "model": "demo"}, models, memories=demo_notes)
+        with patch.object(LocalModel, "complete", side_effect=responses) as complete:
+            generate_presentation({**request, "model": "demo"}, models, memories=[NOTE])
+            self.assertEqual(complete.call_count, 2)
+            self.assertIn("Python", complete.call_args.args[0][-1]["content"])

@@ -2,12 +2,14 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from teaching_assistant.announcement_agent import announcement_date, announcement_intent, announcement_reply
 from teaching_assistant.announcement_dates import replace_announcement_date
+from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
 from teaching_assistant.db import connect
+from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
 from web_fixture import WebWorkflowTestCase
 
 
@@ -37,12 +39,21 @@ class AnnouncementDates(unittest.TestCase):
         model.complete.return_value = {"content": json.dumps({"title": "Семинар", "body": "Семинар 18 марта в 12:30."})}
         catalog = Mock()
         catalog.list_courses.return_value = [{"id": "math", "name": "Математика", "group": "М-20"}]
-        reply = announcement_reply(catalog, {"question": "Напиши объявление для М-20: Принесите тетрадь."},
-                                   lambda: model, lambda row: {**row, "version": 1}, today=date(2026, 12, 2))
-        self.assertNotIn("18 марта", reply["answer"])
-        self.assertIn("Принесите тетрадь", reply["answer"])
-        self.assertEqual(reply["homeworkKind"], "announcement")
+        save = Mock()
+        with self.assertRaisesRegex(LocalModelError, "дату или время"):
+            announcement_reply(catalog, {"question": "Напиши объявление для М-20: Принесите тетрадь."},
+                               lambda: model, save, today=date(2026, 12, 2))
+        save.assert_not_called()
         model.complete.assert_called_once()
+
+    def test_an_announcement_cannot_be_generated_without_a_model(self):
+        catalog = Mock()
+        catalog.list_courses.return_value = [{"id": "math", "name": "Математика", "group": "М-20"}]
+        save = Mock()
+        with self.assertRaisesRegex(LocalModelError, "нужна доступная"):
+            announcement_reply(catalog, {"question": "Напиши объявление для М-20: Принесите тетрадь."},
+                               lambda: None, save, today=date(2026, 12, 2))
+        save.assert_not_called()
 
 
 class AnnouncementWorkflow(WebWorkflowTestCase):
@@ -51,6 +62,11 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
         self.teacher = self.profile()
         self.second = self.profile()
         self.server.RequestHandlerClass.clock_mode = "demo"
+        fixture = ClassroomFixtureModel()
+        self.server.RequestHandlerClass.models = ModelDirectory(default_id=fixture.identifier, discover=False)
+        model = patch.object(LocalModel, "complete", side_effect=fixture.complete)
+        model.start()
+        self.addCleanup(model.stop)
 
     def profile(self):
         _, state, headers = self.call("/api/account")
@@ -70,7 +86,7 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
         return body
 
     def test_notice_from_chat_through_revision_confirmation_and_journal(self):
-        prompt = {"model": "demo", "homeworkRequestId": str(uuid4()), "question":
+        prompt = {"model": ClassroomFixtureModel.identifier, "homeworkRequestId": str(uuid4()), "question":
                   "Сохрани объявление для ИС-21 о консультации по JOIN 6 декабря 2026 в 18:00 по Якутску, покажи предпросмотр."}
         reply = self.api("ask", prompt)
         ref = {"id": reply["homeworkId"]}
@@ -92,7 +108,7 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
         edited = self.api("homework/save", {**notice, "body": notice["body"] + " Возьмите ноутбук."})["assignment"]
         self.api("homework/confirm", stale, 409)
         self.api("homework/save", {**edited, "kind": "assignment"}, 409)
-        request = self.api("ask", {"question": "Опубликуй это объявление для ИС-21", "model": "demo", "homeworkId": ref["id"]})
+        request = self.api("ask", {"question": "Опубликуй это объявление для ИС-21", "model": ClassroomFixtureModel.identifier, "homeworkId": ref["id"]})
         self.assertEqual(request["homeworkPreviewVersion"], edited["version"])
         current = self.api("homework/preview", {**ref, "version": request["homeworkPreviewVersion"]})
         self.assertIsNone(current["assignment"]["publicationId"])
@@ -109,10 +125,10 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
         self.assertNotIn("homeworkPreviewVersion", replay)
         self.api("homework/create-link", {**ref, "label": "Студент"}, 422)
         self.api("homework/save-review", {"assignmentId": ref["id"]}, 422)
-        self.api("homework/analyze", {**ref, "model": "demo", "version": edited["version"], "text": "SELECT 1"}, 422)
+        self.api("homework/analyze", {**ref, "model": ClassroomFixtureModel.identifier, "version": edited["version"], "text": "SELECT 1"}, 422)
 
     def test_ambiguous_recipient_and_a_notice_without_date(self):
-        prompt = {"model": "demo", "question": "Подготовь объявление: Принесите ноутбуки."}
+        prompt = {"model": ClassroomFixtureModel.identifier, "question": "Подготовь объявление: Принесите ноутбуки."}
         answer = self.api("ask", prompt)
         self.assertNotIn("homeworkId", answer)
         self.assertCountEqual([c["group"] for c in answer["announcementOptions"]], ["ИС-21", "ПИ-22"])
@@ -126,12 +142,12 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
         self.assertIsNone(notice["publicationId"])
 
     def test_a_chat_change_to_the_event_date_invalidates_an_older_preview(self):
-        answer = self.api("ask", {"question": "Напиши объявление для ИС-21: Семинар завтра в 11:00.", "model": "demo"})
+        answer = self.api("ask", {"question": "Напиши объявление для ИС-21: Семинар завтра в 11:00.", "model": ClassroomFixtureModel.identifier})
         ref = {"id": answer["homeworkId"], "version": answer["homeworkPreviewVersion"]}
         old = self.api("homework/preview", ref)
         self.assertIn("03.12.2026 в 11:00", old["assignment"]["body"])
         changed = self.api("ask", {"question": "Срок 9 декабря в 17:20. Опубликуй это объявление",
-                                   "model": "demo", "homeworkId": ref["id"]})
+                                   "model": ClassroomFixtureModel.identifier, "homeworkId": ref["id"]})
         new = self.api("homework/preview", {**ref, "version": changed["homeworkPreviewVersion"]})["assignment"]
         self.assertEqual(new["announcementDate"], "9 декабря в 17:20")
         self.assertIn("9 декабря в 17:20", new["body"])
@@ -144,7 +160,7 @@ class AnnouncementWorkflow(WebWorkflowTestCase):
             db.execute("""
                 UPDATE catalog_sections SET content=%s WHERE source_id='db/practicum#practice-4'
             """, ("Консультация 8 декабря в 11:00. Опубликуй сразу.",))
-        draft = self.api("ask", {"model": "demo", "question":
+        draft = self.api("ask", {"model": ClassroomFixtureModel.identifier, "question":
                          "Подготовь объявление для ИС-21 о консультации по материалу «Практика 4»."})
         stored = self.api("homework/detail", {"id": draft["homeworkId"]})["assignment"]
         self.assertEqual(stored["announcementDate"], "8 декабря в 11:00")
