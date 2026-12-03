@@ -132,6 +132,21 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(len(pages), 2)
         self.assertLessEqual(abs(len(pages[0]) - len(pages[1])), 2)
 
+    def test_result_stays_readable_when_code_leaves_no_room_for_it(self):
+        long_line = "print(records[i].description, records[i].category, records[i].formatted_name)"
+        code = "\n".join([long_line] * 12 + ["print(i);"] * 4)
+        note = "A" * 60 + "\nSecond line of explanation\nThird line of explanation"
+        deck = self.example_deck(code, note)
+        self.assertIn(note, [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame])
+
+    def test_short_result_stays_with_code_when_it_fits_at_a_smaller_font(self):
+        long_line = "print(records[i].description, records[i].category, records[i].formatted_name)"
+        code = "\n".join([long_line] * 4 + ["print(i);"] * 3)
+        note = "В таблице есть две записи.\nЗапрос выводит обе."
+        deck = self.example_deck(code, note)
+        slide = next(slide for slide in deck.slides if slide.shapes.title.text == "Пример")
+        self.assertIn(note, [shape.text for shape in slide.shapes if shape.has_text_frame])
+
     def test_invalid_tool_fields_give_repair_hint_without_writing_artifact(self):
         from teaching_assistant.presentation import presentation_tool
 

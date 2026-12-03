@@ -208,43 +208,41 @@ def _example_slides(deck, code, explanation):
     top, padding, code_width = 1.8, .22, 11.03
     capacity = int((7.02 - top - 2 * padding) * 72)
     label, label_height, note_gap, note_width = "Данные и результат", .37, .24, 11.55
-    note = None
+    note_sizes = [(0, 0)]  # A separate result slide takes no space on the code slides.
     for size in range(20, 16, -1):
         height = _text_height(explanation, note_width * 72, size)
         if height <= 1.5 * 72:
-            note = size, ceil(height) / 72
-            break
+            note_sizes.append((size, ceil(height) / 72))
 
     best = None
     for size in range(19, 15, -1):
-        for inline_note in (True, False) if note else (False,):
-            last_capacity = capacity - (note_gap + label_height + note[1]) * 72 if inline_note else capacity
+        for note_size, note_height in note_sizes:
+            last_capacity = capacity - (note_gap + label_height + note_height) * 72 if note_size else capacity
             layout = _paginate_code(code, code_width * 72, size, capacity, last_capacity)
             if layout is None:
                 continue
-            (count, singles, splits, height_squared), pages = layout
-            score = (count + (not inline_note), singles, count, splits, -size, height_squared)
+            (count, singles, splits, _), pages = layout
+            score = (count + (not note_size), singles, count, splits, -size, -note_size)
             if best is None or score < best[0]:
-                best = score, size, inline_note, pages
+                best = score, size, note_size, note_height, pages
     if best is None:
         raise PresentationError("example_code", "сократи текст или разбей длинные строки")
 
-    _, code_size, inline_note, pages = best
+    _, code_size, note_size, note_height, pages = best
     for index, (lines, height) in enumerate(pages):
         slide = _slide(deck, ["Пример" if index == 0 else "Пример · продолжение"])
         panel_height = height / 72 + 2 * padding
         _panel(slide, .82, top, 11.69, panel_height, DARK)
         _box(slide, 1.12, top + padding, code_width, height / 72, lines,
              "example_code", code_size, code_size, WHITE, code=True)
-        if inline_note and index == len(pages) - 1:
-            note_size, note_height = note
+        if note_size and index == len(pages) - 1:
             note_top = top + panel_height + note_gap
             _box(slide, .86, note_top, note_width, label_height, [label], "example", 16, 16, GREEN, bold=True)
             _box(slide, .86, note_top + label_height, note_width, note_height, explanation,
                  "example", note_size, note_size, INK)
-    if not inline_note:
+    if not note_size:
         slide = _slide(deck, [label])
-        _body(slide, "example", explanation)
+        _box(slide, .86, top, note_width, 4.9, explanation, "example", 28, 17, INK)
 
 
 def _body(slide, field, lines):
