@@ -19,6 +19,8 @@ CHAT_MODELS = {
 }
 GATEWAY = "https://contest.ctai.dev/v1"
 TOKEN_ENV = "CTAI_API_KEY"
+RETRYABLE_GATEWAY_STATUSES = {502, 503, 504}
+MIN_RETRY_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 
 
@@ -45,10 +47,22 @@ class ContestModel(LocalModel):
             raise ContestUnavailable("Конкурсный API ещё не настроен.")
 
     def complete(self, messages, tools, *, json_mode=False, max_tokens=3072, require_tool=False, timeout=None):
-        remaining = self.deadline - monotonic()
+        start = monotonic()
+        deadline = self.deadline if timeout is None else min(self.deadline, start + timeout)
+        remaining = deadline - start
         if remaining <= 0:
             raise TimeoutError
-        connection = HTTPSConnection(self.host, timeout=remaining if timeout is None else min(remaining, timeout))
+        try:
+            return self._complete_once(messages, tools, json_mode, max_tokens, require_tool, remaining, deadline)
+        except ContestHTTPError as error:
+            remaining = deadline - monotonic()
+            if error.status not in RETRYABLE_GATEWAY_STATUSES or remaining < MIN_RETRY_SECONDS:
+                raise
+        return self._complete_once(messages, tools, json_mode, max_tokens, require_tool, remaining, deadline)
+
+    def _complete_once(self, messages, tools, json_mode, max_tokens, require_tool, remaining, deadline):
+        # Report each actual upstream request, including an explicit gateway failure with unknown usage.
+        connection = HTTPSConnection(self.host, timeout=remaining)
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"}
         usage = {}
         status_code = "transport_error"
@@ -73,7 +87,7 @@ class ContestModel(LocalModel):
                     usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
             status_code = "invalid_completion"
             message = self._assistant_message(result)
-            if monotonic() >= self.deadline:
+            if monotonic() >= deadline:
                 raise TimeoutError
             status_code = "ok"
             return message

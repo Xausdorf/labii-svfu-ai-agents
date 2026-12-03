@@ -61,14 +61,16 @@ class PresentationTests(unittest.TestCase):
                 for expected in [self.request["brief"], "Физика", notes[0]["text"]]:
                     self.assertIn(expected, prompt)
 
-    def test_upstream_failure_does_not_trigger_a_second_generation(self):
+    def test_gateway_retry_exhaustion_does_not_start_a_repair_generation(self):
         with (patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
               patch("teaching_assistant.contest_model.HTTPSConnection") as https):
             https.return_value.getresponse.return_value.status = 502
             with self.assertRaises(ContestHTTPError) as caught, self.assertLogs("teaching_assistant.contest_model"):
                 generate_presentation({**self.request, "model": DEFAULT_CHAT_MODEL}, AccountModels())
             self.assertEqual(caught.exception.status, 502)
-            https.return_value.request.assert_called_once()
+            attempts = https.return_value.request.call_args_list
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
 
     def test_lm_studio_fenced_content_receives_the_same_slide_validation(self):
         payload = json.dumps({"slides": self.slides}, ensure_ascii=False, indent=2)
