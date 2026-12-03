@@ -245,6 +245,10 @@
 .hw-dialog .hw-actions { padding-block-start: .65rem; border-block-start: 1px solid var(--hw-rule); }
 .hw-upload { max-width: 47rem; }
 .hw-upload-controls { align-items: end; }
+.hw-consent { display: flex; align-items: baseline; gap: .55rem; }
+.hw-consent input { flex: none; margin: 0; accent-color: var(--accent); }
+.hw-consent label { cursor: pointer; }
+.hw-consent .hw-muted { margin: .2rem 0 0; }
 .hw-upload-controls .hw-file { flex: 1 1 13rem; }
 .hw-file-picked { display: flex; align-items: center; gap: .35rem; }
 .hw-file-picked .icon { color: var(--accent); }

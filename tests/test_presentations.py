@@ -86,14 +86,16 @@ class PresentationTests(unittest.TestCase):
                   self.assertRaises(PresentationFormatError)):
                 generate_presentation(self.request, self.models)
 
-    def test_offline_mode_only_serves_marked_sql_example(self):
-        with patch.object(LocalModel, "complete") as complete:
-            example = generate_presentation({"brief": "  Sql   JOIN ", "model": "demo"}, self.models)
-            self.assertIn("демонстрационный пример", example["slides"][0]["body"])
-            self.assertTrue(all(slide["body"] for slide in example["slides"]))
-            with self.assertRaisesRegex(ValueError, "готовый пример «SQL JOIN»"):
-                generate_presentation({**self.request, "model": "demo"}, self.models)
-            complete.assert_not_called()
+    def test_old_demo_selection_uses_the_configured_model_for_every_topic(self):
+        for brief in ("SQL JOIN", "Птицы Якутии"):
+            with self.subTest(brief=brief), patch.object(LocalModel, "complete", autospec=True,
+                    return_value={"content": json.dumps({"slides": self.slides})}) as complete:
+                deck = generate_presentation({"brief": brief, "model": "demo"}, self.models)
+                complete.assert_called_once()
+                self.assertEqual(complete.call_args.args[0].identifier, "local-test")
+                self.assertEqual(deck["slides"], self.slides)
+        with self.assertRaises(LocalModelError):
+            generate_presentation({"brief": "SQL JOIN", "model": "demo"}, ModelDirectory(discover=False))
 
     def test_unescaped_formula_in_tool_arguments_recovers_using_same_model(self):
         broken = {"tool_calls": [{"function": {"name": "submit_presentation",
@@ -118,7 +120,7 @@ class PresentationTests(unittest.TestCase):
 
     def test_validates_request_before_generation(self):
         invalid = [None, [], {}, {"brief": "Тема"}, {**self.request, "extra": "n/a"},
-                   {**self.request, "model": "other"}, {**self.request, "model": None}]
+                   {**self.request, "model": "other"}, {**self.request, "model": []}]
         invalid.extend({**self.request, "brief": brief} for brief in (True, None, " ", "а" * (MAX_BRIEF + 1), "\ud800"))
         with patch.object(LocalModel, "complete") as complete:
             for request in invalid:

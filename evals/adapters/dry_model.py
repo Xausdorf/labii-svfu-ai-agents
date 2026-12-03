@@ -34,6 +34,12 @@ class DryModel(LocalModel):
                  for call in m.get("tool_calls", [])}
         observations = {calls[m["tool_call_id"]]: json.loads(m["content"])
                         for m in messages[start + 1:] if m["role"] == "tool"}
+        if not tools and messages[-1]["role"] == "tool":
+            value = json.loads(messages[-1]["content"])
+            if isinstance(value, dict) and "schedule" in value:
+                return _answer(value["schedule"])
+        if len(tools) == 1 and (scope := re.search(r"фильтров: (\{[^\n]*\})", original)):
+            return _call(tools[0]["function"]["name"], **json.loads(scope[1]))
         for value in observations.values():
             if isinstance(value, dict) and value.get("error"):
                 if value["error"] == "invalid_file":

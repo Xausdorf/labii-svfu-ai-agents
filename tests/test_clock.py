@@ -5,6 +5,7 @@ from email.message import Message
 from io import BytesIO
 from unittest.mock import Mock, patch
 
+from read_model_fixture import ReadModel
 from teaching_assistant.local_model import LocalModel
 from teaching_assistant.courses import Catalog
 from teaching_assistant.demo import DATA_DIR
@@ -18,7 +19,10 @@ class ClockTests(unittest.TestCase):
         handler = Handler.__new__(Handler)
         handler.catalog = lambda: CATALOG
         handler.clock_mode = mode
-        handler.models = Mock(default=None)
+        handler.models = Mock(default=ReadModel())
+        handler.models.options.return_value = {"defaultId": "read-fixture"}
+        handler.models.select.return_value = handler.models.default
+        handler.jury_request = False
         handler.json_reply = Mock()
         return handler
 
@@ -75,7 +79,7 @@ class ClockTests(unittest.TestCase):
                 self.assertIn("2026-12-02 10:05", complete.call_args.args[0][0]["content"])
             after = "2026-12-02T10:05:00+09:00"
             tool_call = {"id": "next", "function": {"name": "get_next_lesson", "arguments": json.dumps({"after": after})}}
-            with patch.object(model, "complete", return_value={"role": "assistant", "tool_calls": [tool_call]}):
+            with patch.object(model, "complete", side_effect=[{"role": "assistant", "tool_calls": [tool_call]}, {"content": "11:00"}]):
                 result = ask(CATALOG, {"question": "Какая ближайшая пара?"}, model, clock_mode="live")
                 self.assertIn("11:00", result["answer"])
                 lookup.assert_called_with(after=after)

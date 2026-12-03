@@ -3,8 +3,8 @@
 import json
 import re
 
-from .contest_model import AccountModels, ContestModel
-from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError, ModelDirectory
+from .contest_model import AccountModels
+from .local_model import LocalModelError, ModelDirectory
 from .memory_prompt import memory_context, with_memory
 
 
@@ -56,22 +56,6 @@ PLAIN_SLIDES = (
     "«СЛАЙД: заголовок», затем пиши «ТЕКСТ: содержание». Используй эти две метки буквально "
     "на русском языке. Формулы пиши обычным текстом, например x². Начни сразу с первого слайда."
 )
-
-SQL_EXAMPLE = (
-    ("SQL JOIN", "Готовый демонстрационный пример. Как связать студентов с их работами и увидеть, кто ещё ничего не сдал."),
-    ("Две таблицы, один ключ", "В students(id, name) две строки — (1, Анна) и (2, Борис).\n"
-     "В works(id, student_id) тоже две — (10, 1) и (11, 1).\n"
-     "Анна сдала две работы. У Бориса записей в works пока нет."),
-    ("INNER JOIN оставляет совпадения", "SELECT s.name, w.id FROM students s\n"
-     "INNER JOIN works w ON w.student_id = s.id;\n\n"
-     "Запрос вернёт (Анна, 10) и (Анна, 11). Обе работы ссылаются на Анну."),
-    ("LEFT JOIN сохраняет всех студентов", "SELECT s.name, w.id FROM students s\n"
-     "LEFT JOIN works w ON w.student_id = s.id;\n\n"
-     "Появится третья строка (Борис, NULL). Для неё не нашлось соответствующей работы."),
-    ("Кто ещё ничего не сдал?", "К запросу с LEFT JOIN перед точкой с запятой добавьте WHERE w.id IS NULL. "
-     "Останется Борис.\n\nКакие строки вернёт запрос, когда Борис сдаст первую работу?"),
-)
-
 
 class PresentationFormatError(LocalModelError):
     """Безопасное для показа описание ошибки в структуре слайдов."""
@@ -153,22 +137,16 @@ def generate_presentation(payload: object, models: AccountModels | ModelDirector
         raise ValueError(f"Введите задание длиной от 1 до {MAX_BRIEF} символов.")
     brief = payload["brief"].strip()
     model = models.select(payload["model"])
-    if model is None:
-        if " ".join(brief.casefold().split()) != "sql join":
-            raise ValueError("В деморежиме доступен готовый пример «SQL JOIN». Для своей темы войдите в обычный аккаунт.")
-        slides = [{"title": title, "body": body} for title, body in SQL_EXAMPLE]
-    else:
-        context = memory_context(memories)
-        if original_brief and brief != original_brief:
-            brief = f"Исходное задание: {original_brief}\n\nТекущая просьба преподавателя: {brief}"
-        brief = subject_brief(brief, subject_name)
-        examples = [] if isinstance(model, ContestModel) else CALENDAR_TOOL_EXAMPLE
-        messages = [{"role": "system", "content": INSTRUCTIONS}, *examples,
-                    {"role": "user", "content": brief}]
-        message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
-        try:
-            slides = model_slides(message)
-        except PresentationFormatError:
-            messages = [{"role": "system", "content": PLAIN_SLIDES}, {"role": "user", "content": brief}]
-            slides = plain_slides(model.complete(with_memory(messages, context), [], max_tokens=3072))
+    context = memory_context(memories)
+    if original_brief and brief != original_brief:
+        brief = f"Исходное задание: {original_brief}\n\nТекущая просьба преподавателя: {brief}"
+    brief = subject_brief(brief, subject_name)
+    messages = [{"role": "system", "content": INSTRUCTIONS},
+                {"role": "user", "content": brief}]
+    message = model.complete(with_memory(messages, context), [DRAFT_TOOL], max_tokens=3072, require_tool=True)
+    try:
+        slides = model_slides(message)
+    except PresentationFormatError:
+        messages = [{"role": "system", "content": PLAIN_SLIDES}, {"role": "user", "content": brief}]
+        slides = plain_slides(model.complete(with_memory(messages, context), [], max_tokens=3072))
     return {"title": slides[0]["title"], "slides": slides}

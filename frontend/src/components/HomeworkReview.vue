@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import { readSubmissionFile, submissionLimit } from "../submission-file.js";
 
@@ -15,7 +15,10 @@ const props = defineProps({
 const emit = defineEmits(["saved", "edit"]);
 const submission = ref(props.incoming?.text || "");
 const filename = ref(props.incoming?.filename || "");
-const modelId = ref(props.models.some(entry => entry.id === props.model && !entry.disabled) ? props.model : "demo");
+const modelId = ref(props.models.some(entry => entry.id === props.model && !entry.disabled) ? props.model : props.models.find(entry => !entry.disabled)?.id);
+const synthetic = ref(false);
+const needsConsent = computed(() => props.models.some(model => model.id === modelId.value && model.requiresSyntheticWork));
+watch([modelId, submission, filename], () => { synthetic.value = false; }, { flush: "sync" });
 const activeReview = ref(null);
 const pending = ref("");
 const error = ref("");
@@ -52,6 +55,7 @@ async function attach(event) {
   try {
     const work = await readSubmissionFile(file);
     error.value = "";
+    synthetic.value = false;
     submission.value = work.text;
     filename.value = work.filename;
   } catch (problem) {
@@ -70,10 +74,12 @@ async function openReport(review) {
 }
 
 function analyze() {
+  if (!modelId.value || (needsConsent.value && !synthetic.value)) return;
   return run("analyze", async () => {
     const result = await props.call("analyze", {
       id: props.assignment.id, version: props.assignment.version, model: modelId.value,
       text: submission.value, filename: filename.value,
+      ...(needsConsent.value ? { synthetic: true } : {}),
     });
     await openReport(result.review);
   });
@@ -160,15 +166,20 @@ function closeReport() {
               </label>
               <label class="hw-field">Проверка
                 <select v-model="modelId">
-                  <option value="demo">Деморежим</option>
-                  <option v-for="entry in models.filter(item => item.id !== 'demo')" :key="entry.id"
+                  <option v-if="!modelId" disabled :value="undefined">Нет доступных моделей</option>
+                  <option v-for="entry in models" :key="entry.id"
                     :value="entry.id" :disabled="entry.disabled">{{ entry.label }}</option>
                 </select>
               </label>
             </div>
             <p v-if="filename" class="hw-file-picked"><Icon name="file" />{{ filename }}</p>
-            <p v-if="modelId === 'demo'" class="hw-muted">Деморежим отмечает фрагменты SQL JOIN из «Практики 4». Для других заданий он открывает форму ручного отзыва.</p>
-            <div class="hw-actions"><button class="hw-button hw-primary" :disabled="!submission.trim()">
+            <div v-if="needsConsent" class="hw-consent">
+              <input id="hw-synthetic" v-model="synthetic" type="checkbox" aria-describedby="hw-review-recipient" required />
+              <div><label for="hw-synthetic">Это синтетическая работа без персональных данных</label>
+                <p id="hw-review-recipient" class="hw-muted">Текст работы и критерии будут отправлены в конкурсный API.</p>
+              </div>
+            </div>
+            <div class="hw-actions"><button class="hw-button hw-primary" :disabled="!submission.trim() || !modelId || (needsConsent && !synthetic)">
               {{ pending === "analyze" ? "Проверяем…" : "Проверить работу" }}
             </button></div>
           </fieldset>

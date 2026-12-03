@@ -21,6 +21,11 @@ class ObservationTimeTests(unittest.TestCase):
 
 
 class MemoryWorkflowTests(WebWorkflowTestCase):
+    def setUp(self):
+        super().setUp()
+        self.server.RequestHandlerClass.models = ModelDirectory(default_id="fixture", discover=False)
+        self.enterContext(patch.object(LocalModel, "complete", return_value={"content": "Ответ"}))
+
     def profile(self):
         status, account, headers = self.call("/api/account")
         self.assertEqual(status, 200)
@@ -39,9 +44,9 @@ class MemoryWorkflowTests(WebWorkflowTestCase):
         topic = "Мы уже прошли рекурсию."
         short_note, detailed_note = [extract_memories(s, in_subject=False)[0]["text"] for s in (short, detailed)]
         course_note = extract_memories(topic, in_subject=True)[0]["text"]
-        original = {"question": short, "sentAt": 1700000000000, "model": "demo"}
+        original = {"question": short, "sentAt": 1700000000000, "model": "fixture"}
         self.post("/api/ask", original, session)
-        self.post("/api/ask", {"question": topic, "subjectId": subject, "model": "demo"}, session)
+        self.post("/api/ask", {"question": topic, "subjectId": subject, "model": "fixture"}, session)
         models = ModelDirectory(default_id="fixture", discover=False)
         with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(LocalModel, "complete") as completion:
             def fresh_chat(who, **context):
@@ -78,9 +83,9 @@ class MemoryWorkflowTests(WebWorkflowTestCase):
         self.post("/api/subjects/create", {"id": subject, "name": "Алгоритмы"}, session)
         text = "Я предпочитаю короткие ответы."
         note = extract_memories(text, in_subject=False)[0]["text"]
-        self.post("/api/ask", {"question": "Привет", "model": "demo",
+        self.post("/api/ask", {"question": "Привет", "model": "fixture",
                                "history": [{"role": "user", "content": text}]}, session)
-        self.post("/api/ask", {"question": text, "model": "demo", "group": "ИС-21"}, session)
+        self.post("/api/ask", {"question": text, "model": "fixture", "group": "ИС-21"}, session)
         self.assertEqual(self.call("/api/memory/save", {"text": text}, session)[0], 404)
         models = ModelDirectory(default_id="fixture", discover=False)
         with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(LocalModel, "complete") as completion:

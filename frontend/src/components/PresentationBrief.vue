@@ -3,7 +3,7 @@ import { computed, onMounted, ref, useId } from "vue";
 import ModelPicker from "./ModelPicker.vue";
 
 const props = defineProps({
-  demo: Boolean, models: Array, modelId: String,
+  models: Array, modelId: String,
   subjects: { type: Array, required: true },
   subjectId: { type: String, default: null },
   createChat: { type: Function, required: true },
@@ -17,10 +17,10 @@ const brief = ref("");
 const model = ref(props.modelId);
 const busy = ref(false);
 const error = ref("");
-const canSubmit = computed(() => (props.demo || brief.value.trim()) && !busy.value);
+const canSubmit = computed(() => brief.value.trim() && !busy.value);
 const submitLabel = computed(() => {
   if (busy.value) return "Открываем чат…";
-  return props.demo ? "Открыть пример" : "Подготовить слайды";
+  return "Подготовить слайды";
 });
 let request;
 
@@ -40,8 +40,8 @@ async function submit() {
   busy.value = true;
   error.value = "";
   try {
-    const fields = { brief: props.demo ? "SQL JOIN" : brief.value.trim(), subjectId: selectedSubject.value,
-      ...(!props.demo && model.value ? { model: model.value } : {}) };
+    const fields = { brief: brief.value.trim(), subjectId: selectedSubject.value,
+      ...(model.value ? { model: model.value } : {}) };
     const key = JSON.stringify(fields);
     if (request?.key !== key) request = { key, chatId: crypto.randomUUID() };
     await props.createChat({ ...fields, chatId: request.chatId });
@@ -64,13 +64,12 @@ async function submit() {
           <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
         </select>
       </label>
-      <label v-if="!demo && models?.length > 1" class="select-field">
+      <label v-if="models?.length > 1" class="select-field">
         Модель
         <ModelPicker field :model-id="model" :models="models" :disabled="busy" @select="model = $event; error = ''" />
       </label>
-      <p v-else-if="!demo && models?.length === 1" class="fixed-model">{{ models[0].label }}</p>
-      <p v-if="demo" class="example-note">В деморежиме можно открыть и отредактировать готовую презентацию «SQL JOIN».</p>
-      <label v-else>
+      <p v-else-if="models?.length === 1" class="fixed-model">{{ models[0].label }}</p>
+      <label>
         Тема или задание
         <textarea ref="topicField" v-model="brief" rows="4" maxlength="2000" data-presentation-brief :disabled="busy"
           placeholder="Например, объясни первокурсникам, как работают индексы в базе данных." required />
@@ -130,7 +129,7 @@ textarea {
   min-height: 6.5rem; max-height: max(6.5rem, min(15rem, 40dvh));
   resize: none; field-sizing: content; overflow-y: auto;
 }
-textarea::placeholder, .example-note, .fixed-model { color: var(--secondary); }
+textarea::placeholder, .fixed-model { color: var(--secondary); }
 .brief-error { color: var(--error); overflow-wrap: anywhere; }
 footer { display: flex; gap: .55rem; flex-wrap: wrap; justify-content: flex-end; margin-top: .2rem; }
 .deck-action--quiet { color: var(--secondary); }

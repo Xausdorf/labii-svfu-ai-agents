@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from teaching_assistant.local_model import TOOL_EXAMPLE, LocalModel, LocalModelError
+from teaching_assistant.local_model import LocalModel, LocalModelError
 from teaching_assistant.courses import Catalog, course_tools
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
 from teaching_assistant.harness import Tool, ToolSpec
@@ -39,7 +39,7 @@ class LocalModelTests(unittest.TestCase):
         ]}
 
         def complete(messages, tools):
-            exchange = messages[1 + len(TOOL_EXAMPLE):]
+            exchange = messages[1:]
             if len(exchange) == 1:
                 self.assertIn("ПИ-22", exchange[0]["content"])
                 self.assertEqual({tool["function"]["name"] for tool in tools}, {"get_schedule", "search_course"})
@@ -51,7 +51,7 @@ class LocalModelTests(unittest.TestCase):
             return {"role": "assistant", "content": "Сдайте результат в формате CSV."}
 
         with patch.object(model, "complete", side_effect=complete):
-            result = ask(CATALOG, {"question": "Что сдавать по JOIN?", "group": "ПИ-22"}, model)
+            result = model.ask(CATALOG, "Что сдавать по JOIN?", DEMO_DAY, "ПИ-22")
         self.assertEqual(result["sources"][0]["source_id"], "analytics/guide#topic-4")
         self.assertEqual([e["status"] for e in result["trace"]], ["ok", "ok"])
         self.assertEqual(workspace(CATALOG, DEMO_DAY, model)["mode"], "local")
@@ -123,7 +123,7 @@ class LocalModelTests(unittest.TestCase):
         ]}
 
         def complete(messages, tools):
-            exchange = messages[2 + len(TOOL_EXAMPLE):]
+            exchange = messages[2:]
             if not exchange:
                 return request
             denied = exchange[0]["tool_calls"][1:3]
@@ -190,6 +190,16 @@ class LocalModelTests(unittest.TestCase):
             with self.assertRaisesRegex(LocalModelError, "LM Studio недоступна"):
                 ask(CATALOG, {"question": "Что сдавать по JOIN для ИС-21?"}, model)
 
+    def test_material_timeout_cannot_be_reported_as_an_absent_deadline(self):
+        model = LocalModel("test")
+        query = {"course_id": "db", "query": "JOIN"}
+        first = {"role": "assistant", "tool_calls": [tool_call("read", "search_course", query)]}
+        with patch.object(model, "complete", side_effect=[first]), patch.object(CATALOG, "search_course", side_effect=TimeoutError):
+            result = model.ask(CATALOG, "Когда сдать эту работу?", DEMO_DAY, None, material_course="db")
+        self.assertIn("недоступен", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.assertEqual([(t["tool"], t["status"]) for t in result["trace"]], [("search_course", "timeout")])
+
     def test_only_accepts_loopback(self):
         with self.assertRaises(ValueError):
             LocalModel("gigachat-local", "http://example.org/v1")
@@ -203,7 +213,7 @@ class LocalModelTests(unittest.TestCase):
             ask(CATALOG, payload, model)
             sent = complete.call_args.args[0]
             self.assertEqual(sent[0]["role"], "system")
-            self.assertEqual(sent[1 + len(TOOL_EXAMPLE):-1], history)
+            self.assertEqual(sent[1:-1], history)
             self.assertEqual(sent[-1]["role"], "user")
             self.assertIn(DEMO_DAY, sent[-1]["content"])
             self.assertIn(payload["question"], sent[-1]["content"])

@@ -9,6 +9,7 @@ from teaching_assistant.courses import Catalog
 from teaching_assistant.demo import DATA_DIR
 from teaching_assistant.local_model import LocalModelError
 from teaching_assistant.schedule_chat import schedule_call
+from read_model_fixture import ReadModel
 from teaching_assistant.web import ask
 
 
@@ -45,7 +46,7 @@ class CalendarAgentTests(unittest.TestCase):
                 schedule_call(phrase, self.day, None, self.catalog)
         response = ask(self.catalog, {"question": previous, "day": self.day.isoformat()})
         history = [{"role": "user", "content": previous}, {"role": "assistant", "content": response["answer"]}]
-        result = ask(self.catalog, {"question": "2 декабря", "day": self.day.isoformat(), "history": history})
+        result = ask(self.catalog, {"question": "2 декабря", "day": self.day.isoformat(), "history": history}, ReadModel())
         self.assertIn("02.12.2026", result["answer"])
         self.assertIn("ИС-21", result["answer"])
         self.assertNotIn("ПИ-22", result["answer"])

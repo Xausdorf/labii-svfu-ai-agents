@@ -307,12 +307,13 @@ def confirm(db, owner, data):
     verify_version(row, data)
     if not row["confirmation"] or str(row["confirmation"]) != data.get("token"):
         raise AccountError("Откройте предпросмотр заново и проверьте актуальную версию.", 409, "homework_stale")
-    if not row["published_at"]:
+    already_published = bool(row["published_at"])
+    if not already_published:
         row.update(db.execute("""
             UPDATE homework_assignments SET published_at=clock_timestamp(), updated_at=clock_timestamp()
             WHERE id=%s RETURNING published_at
         """, (row["id"],)).fetchone())
-    return {"assignment": assignment(row)}
+    return {"assignment": assignment(row), "_publication_outcome": "already_published" if already_published else "published"}
 
 
 def review_items(items, rubric, line_count):

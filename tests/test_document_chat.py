@@ -125,6 +125,7 @@ class DocumentChatTests(unittest.TestCase):
 
     def test_normal_ask_attachment_entry_point_upload_once_then_clarify(self):
         handler = object.__new__(Handler)
+        handler.jury_request = False
         handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
         catalog = Mock(token_hash=b"session")
         catalog.calendar_display_name.return_value = "Соколов Юрий Сергеевич"

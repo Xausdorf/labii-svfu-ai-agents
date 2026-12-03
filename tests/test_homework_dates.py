@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
+from teaching_assistant.local_model import LocalModelError
 from teaching_assistant.account_errors import AccountError
 from teaching_assistant.courses import Catalog
 from teaching_assistant.homework_agent import draft_reply, homework_intent
@@ -40,7 +42,7 @@ class HomeworkLessonDates(unittest.TestCase):
             self.saved.append(data)
             return data
 
-        return draft_reply(self.catalog, {"question": question, **selection}, None, "2026-12-02", save,
+        return draft_reply(self.catalog, {"question": question, **selection}, ClassroomFixtureModel(), "2026-12-02", save,
                            now=datetime.fromisoformat(now))
 
     def test_future_lesson_without_a_deadline_keeps_the_due_date_empty(self):
@@ -53,6 +55,12 @@ class HomeworkLessonDates(unittest.TestCase):
         self.assertRegex(reply["answer"].casefold(), r"срок|дат[еу] и врем")
         self.assertEqual(sum(stage["minutes"] for stage in assignment["plan"]), 65)
         self.assertIn("План занятия (65 минут)", reply["answer"])
+
+    def test_missing_model_cannot_generate_an_assignment(self):
+        question = {"question": "Подготовь практику по нормализации для Э-12"}
+        with self.assertRaisesRegex(LocalModelError, "нужна доступная"):
+            draft_reply(self.catalog, question, None, "2026-12-02", self.saved.append)
+        self.assertEqual(self.saved, [])
 
     def test_plan_uses_the_selected_topic_duration_and_material_on_another_course(self):
         question = "«План и практическое задание по нормализации для Э-12 на 6 декабря»"
@@ -105,7 +113,7 @@ class HomeworkLessonDates(unittest.TestCase):
         self.assertEqual(assignment["dueAt"], "2026-12-09T13:15:00+09:00")
         self.assertIn("Источник срока", chosen["answer"])
         self.assertIn("Источник критериев", chosen["answer"])
-        self.assertIn("описать зависимости в формате PDF", assignment["learningOutcomes"])
+        self.assertEqual(assignment["learningOutcomes"], ["Решить упражнение по теме «Нормализация» и объяснить результат"])
 
     def test_explicit_delivery_date_is_separate_from_lesson_date(self):
         self.reply("Срок сдачи 10 декабря 2026 года в 18:00. Составь план и подготовь задание "

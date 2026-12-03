@@ -27,11 +27,11 @@ class ModelDirectoryTests(unittest.TestCase):
         options = self.directory.options()
         self.connection.assert_called_with("127.0.0.1", 9234, timeout=1.5)
         self.connection.return_value.request.assert_called_once_with("GET", "/local/api/v1/models")
-        self.assertEqual([row["id"] for row in options["models"]], ["demo", "gigachat-teacher", "second-instance"])
+        self.assertEqual([row["id"] for row in options["models"]], ["gigachat-teacher", "second-instance"])
         self.assertEqual(options["defaultId"], "gigachat-teacher")
         selected = self.directory.select("second-instance")
         self.assertEqual((selected.host, selected.port, selected.path), ("127.0.0.1", 9234, "/local/v1/chat/completions"))
-        for value in ["downloaded-only", "vectorizer", "http://example.org/v1", None, [], ""]:
+        for value in ["downloaded-only", "vectorizer", "http://example.org/v1", [], ""]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.directory.select(value)
 
@@ -42,10 +42,10 @@ class ModelDirectoryTests(unittest.TestCase):
         self.directory.options()
         self.connection.return_value.request.side_effect = TimeoutError()
         self.assertEqual(self.directory.select("second-instance").identifier, "second-instance")
-        self.assertIsNone(self.directory.select("demo"))
+        self.assertEqual(self.directory.select("demo").identifier, "gigachat-teacher")
         self.connection.return_value.request.side_effect = None
         self.list_models([])
-        self.assertEqual(self.directory.options(), {"models": [{"id": "demo", "label": "Деморежим"}], "defaultId": "demo"})
+        self.assertEqual(self.directory.options(), {"models": [], "defaultId": None})
         with self.assertRaises(ValueError):
             self.directory.select("second-instance")
 
@@ -62,7 +62,7 @@ class ModelDirectoryTests(unittest.TestCase):
         handler.path = "/api/ask"
         reply = json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}}]}).encode()
         with patch.object(LocalModel, "_request_completion", autospec=True, return_value=(200, reply)) as complete:
-            for selected, expected in [({}, "gigachat-teacher"), ({"model": "demo"}, None),
+            for selected, expected in [({}, "gigachat-teacher"), ({"model": "demo"}, "gigachat-teacher"),
                                        ({"model": "second-instance"}, "second-instance")]:
                 payload = json.dumps({"question": "Вопрос", **selected}).encode()
                 handler.rfile = BytesIO(payload)
@@ -73,10 +73,6 @@ class ModelDirectoryTests(unittest.TestCase):
                 handler.do_POST()
                 status, result = handler.json_reply.call_args.args
                 self.assertEqual(status, 200, result)
-                if expected is None:
-                    complete.assert_not_called()
-                    self.assertIn("Могу показать расписание", result["answer"])
-                else:
-                    complete.assert_called_once()
-                    self.assertEqual(complete.call_args.args[0].identifier, expected)
-                    self.assertEqual(result["answer"], "ok")
+                complete.assert_called_once()
+                self.assertEqual(complete.call_args.args[0].identifier, expected)
+                self.assertEqual(result["answer"], "ok")

@@ -4,7 +4,7 @@ import json
 import re
 
 from .harness import Call, Tool, ToolSpec, run
-from .local_model import CALENDAR_TOOL_EXAMPLE, LocalModelError
+from .local_model import LocalConnectionError, LocalModelError
 from .schedule_import import (MAX_CHANGES, ImportLimitError, _ALIASES, _CLOCK, _DATE, _WEEKDAYS, _classify, _date,
                               _lessons, _matching_rows, _name_options, _same_teacher, _source_name_in_line, _time, _WORD)
 
@@ -324,13 +324,13 @@ def discuss_attachment(doc, question, profile_name, model, day):
     if not question:
         return _reply("Что вы хотите сделать с этим файлом?")
     if model is None:
-        return _reply("Для обсуждения вложений войдите в обычный аккаунт.")
+        raise LocalConnectionError("Для обсуждения вложения подключите языковую модель.")
     dialogue = list(doc.dialogue)
     statements = [m["content"] for m in dialogue if m["role"] == "user"] + [question]
     source = DocumentTools(json.loads(doc.data), profile_name, statements)
     initial = {"filename": doc.filename, "profile_name": profile_name, "date_in_Yakutsk": day,
                "total_rows": len(source.rows), "tabular_lessons_with_teacher": len(source.typed), **source.read()}
-    messages = [{"role": "system", "content": _INSTRUCTIONS}, *CALENDAR_TOOL_EXAMPLE,
+    messages = [{"role": "system", "content": _INSTRUCTIONS},
                 {"role": "user", "content": "Данные источника и профиля (JSON):\n" + json.dumps(initial, ensure_ascii=False)},
                 *dialogue, {"role": "user", "content": question}]
     trace, result = [], None

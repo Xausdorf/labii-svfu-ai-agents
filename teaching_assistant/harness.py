@@ -76,6 +76,8 @@ def _invoke(tool: Tool | None, call: Call) -> Observation:
         return Observation(call, value=tool.handler(**call.arguments))
     except ToolFailure as error:
         return Observation(call, {"hint": error.hint} if error.hint else None, error=error.status)
+    except TimeoutError:
+        return Observation(call, error="timeout")
     except ValueError:
         return Observation(call, error="invalid_arguments")
     except Exception:

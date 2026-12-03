@@ -14,7 +14,7 @@ from teaching_assistant.courses import Catalog
 from teaching_assistant.db import connect, migrate
 from teaching_assistant.demo import DATA_DIR
 from teaching_assistant.provision_demo import provision_demo
-from teaching_assistant.web import Handler, ask, workspace
+from teaching_assistant.web import Handler, workspace
 
 
 class PostgresCatalogTests(unittest.TestCase):
@@ -45,9 +45,9 @@ class PostgresCatalogTests(unittest.TestCase):
         for course in ("analytics", "db"):
             self.assertEqual(self.jury.search_course(course_id=course, query="sql JOIN"),
                              fixture.search_course(course_id=course, query="sql JOIN"))
-        answer = ask(self.jury, {"question": "Что нужно сдать группе ИС-21 по SQL JOIN?"})
-        self.assertIn(".sql", answer["answer"])
-        self.assertEqual([source["source_id"] for source in answer["sources"]], ["db/practicum#practice-4"])
+        handout, = self.jury.search_course(course_id="db", query="SQL JOIN")
+        self.assertIn(".sql", handout["text"])
+        self.assertEqual(handout["source_id"], "db/practicum#practice-4")
         with connect(self.dsn) as db:
             db.execute("UPDATE catalog_sections SET content='Обновлённое описание' WHERE source_id='db/practicum#practice-4'")
             db.execute("UPDATE catalog_lessons SET room='А-301' WHERE course_id='db'")

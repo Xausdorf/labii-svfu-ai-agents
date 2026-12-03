@@ -8,8 +8,6 @@ from teaching_assistant.homework_agent import draft_reply
 from teaching_assistant.homework_store import normalized_content
 from teaching_assistant.source_links import render_source_links
 
-from .dry_model import DryModel
-
 
 class HomeworkCatalog:
     def __init__(self, catalog, invoke):
@@ -68,11 +66,8 @@ def ask_homework(catalog, question, model, tools, trace):
         )
         return {**data, **homework, "version": saved["version"]}
 
-    # In a dry run, the production homework demo generates the assignment from the same retrieved data.
-    # The scripted model serves the chat harness protocol and does not implement homework generation.
-    homework_model = None if isinstance(model, DryModel) else model
     result = draft_reply(
-        HomeworkCatalog(catalog, invoke), {"question": question}, homework_model,
+        HomeworkCatalog(catalog, invoke), {"question": question}, model,
         catalog.now.date().isoformat(), save,
     )
     if result["sources"]:

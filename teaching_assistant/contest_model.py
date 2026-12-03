@@ -95,14 +95,15 @@ class AccountModels:
         self.local = LocalModel(local_id, local_base_url) if local_id is not None else None
         if self.local and (len(self.local.identifier) > 200 or self.local.identifier == "demo"):
             raise ValueError("Укажите действительный идентификатор языковой модели.")
+        self.mode = (hosted_mode or "local") if self.local else "contest"
+        self.local_id = (WORKSTATION_MODEL if hosted_mode else self.local.identifier) if self.local else None
+        self.default_id = self.local_id if self.mode == "local" else DEFAULT_CHAT_MODEL
+        self.labels = {}
+        if self.mode != "local":
+            self.labels.update({key: f"{label} · конкурсный API" if self.mode == "mixed" else label
+                                for key, label in CHAT_MODELS.items()})
         if self.local:
-            self.default_id = WORKSTATION_MODEL if hosted_mode else self.local.identifier
-            self.mode = hosted_mode or "local"
-            self.labels = {self.default_id: local_label or self.local.identifier}
-            if self.mode == "mixed":
-                self.labels.update({key: f"{label} · конкурсный API" for key, label in CHAT_MODELS.items()})
-        else:
-            self.default_id, self.mode, self.labels = DEFAULT_CHAT_MODEL, "contest", CHAT_MODELS
+            self.labels[self.local_id] = local_label or self.local.identifier
 
     @classmethod
     def configured(cls, local_id=None, local_base_url=DEFAULT_URL):
@@ -125,11 +126,16 @@ class AccountModels:
     def options(self, mode):
         labels = self.labels
         if mode == "demo":
-            labels = {"demo": "Деморежим"}
+            labels = {self.default_id: self.labels[self.default_id]}
         elif mode == "guest":
             labels = {}
-        return {"models": [{"id": key, "label": label} for key, label in labels.items()],
-                "defaultId": next(iter(labels), None)}
+        models = []
+        for key, label in labels.items():
+            option = {"id": key, "label": label}
+            if key != self.local_id:
+                option["requiresSyntheticWork"] = True
+            models.append(option)
+        return {"models": models, "defaultId": next(iter(labels), None)}
 
     def user_choice(self, requested):
         # A chat saved with an old LM Studio instance or "demo" resumes using the default.
@@ -140,11 +146,9 @@ class AccountModels:
         return requested if requested in self.labels else self.default_id
 
     def select(self, identifier):
-        if identifier == "demo":
-            return None
         if identifier not in self.labels:
             raise ValueError("Неизвестная языковая модель.")
         # A contest deadline belongs to one generation, never to the lifetime of the server.
-        if self.local and identifier == self.default_id:
+        if self.local and identifier == self.local_id:
             return self.local
         return ContestModel(identifier)

@@ -91,13 +91,13 @@ class ContestModelTests(unittest.TestCase):
             models = web.Handler.models
             self.assertEqual(models.mode, "mixed")
             directory = models.options("mixed")
-            self.assertEqual(directory["defaultId"], WORKSTATION_MODEL)
-            self.assertEqual(directory["models"][0], {"id": WORKSTATION_MODEL, "label": config["TA_LOCAL_MODEL_LABEL"]})
-            self.assertTrue(all("конкурсный API" in entry["label"] for entry in directory["models"][1:]))
-            local = models.select(models.user_choice(None))
+            self.assertEqual(directory["defaultId"], DEFAULT_CHAT_MODEL)
+            self.assertEqual(directory["models"][-1], {"id": WORKSTATION_MODEL, "label": config["TA_LOCAL_MODEL_LABEL"]})
+            self.assertTrue(all("конкурсный API" in entry["label"] for entry in directory["models"][:-1]))
+            local = models.select(WORKSTATION_MODEL)
             self.assertIs(type(local), LocalModel)
             self.assertEqual((local.identifier, local.port), (DEFAULT_CHAT_MODEL, 2345))
-            self.assertIsInstance(models.select(DEFAULT_CHAT_MODEL), ContestModel)
+            self.assertIsInstance(models.select(models.user_choice(None)), ContestModel)
 
     def test_incomplete_or_external_local_configuration_cannot_start(self):
         for config in ({"TA_INFERENCE_MODE": "typo"}, {"TA_INFERENCE_MODE": "mixed"},
@@ -124,7 +124,9 @@ class ContestModelTests(unittest.TestCase):
                 profile.return_value = {"guest": False, "demo": True}
                 data = {"model": "forged"}
                 handler.assign_model(data)
-                self.assertIsNone(models.select(data["model"]))
+                self.assertEqual(data["model"], models.default_id)
+                if mode == "local":
+                    self.assertIs(models.select(data["model"]), models.local)
                 profile.return_value = {"guest": False, "demo": False}
                 handler.assign_model(data)
                 self.assertEqual(data["model"], models.default_id)

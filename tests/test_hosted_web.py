@@ -86,7 +86,7 @@ class HostedWebTests(unittest.TestCase):
 
     def test_health_workspace_and_private_model_directory(self):
         self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})
-        for mode, expected, clock in [("guest", [], "live"), ("demo", ["demo"], "demo"),
+        for mode, expected, clock in [("guest", [], "live"), ("demo", [DEFAULT_CHAT_MODEL], "demo"),
                                       ("contest", [DEFAULT_CHAT_MODEL, LARGE_MODEL], "live")]:
             self.profile(demo=mode == "demo", guest=mode == "guest")
             status, _, options = self.request("/api/models", self.good)
@@ -94,7 +94,7 @@ class HostedWebTests(unittest.TestCase):
             self.assertEqual([m["id"] for m in options["models"]], expected)
             self.assertEqual(options["defaultId"], expected[0] if expected else None)
             status, _, state = self.request("/api/workspace", self.good)
-            self.assertEqual((status, state["mode"], state["clockMode"]), (200, mode, clock))
+            self.assertEqual((status, state["mode"], state["clockMode"]), (200, "contest" if mode == "demo" else mode, clock))
 
     def test_guest_and_stale_owner_cannot_reach_generation_or_create(self):
         self.profile(guest=True)
@@ -108,14 +108,17 @@ class HostedWebTests(unittest.TestCase):
         self.catalog.request_profile.assert_called_with("other")
         self.gateway.assert_not_called()
 
-    def test_special_account_uses_offline_deck_even_with_contest_id_or_missing_key(self):
+    def test_jury_uses_the_contest_without_a_workstation_or_prepared_replies(self):
         self.profile(demo=True)
+        with (patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
+              patch.object(ContestModel, "ask", autospec=True, return_value={"answer": "результат модели"}) as inference):
+            status, _, reply = self.request("/api/ask", self.good, {"question": "Привет", "model": LARGE_MODEL})
+            self.assertEqual((status, reply["answer"]), (200, "результат модели"))
+            self.assertEqual(inference.call_args.args[0].identifier, DEFAULT_CHAT_MODEL)
         with patch.dict(os.environ, {TOKEN_ENV: ""}):
-            status, _, deck = self.request("/api/presentations/generate", self.good, {"brief": "SQL JOIN", "model": LARGE_MODEL})
-            self.assertEqual((status, len(deck["slides"])), (200, 5))
-            status, _, answer = self.request("/api/ask", self.good, {"question": "Привет", "model": LARGE_MODEL})
-            self.assertEqual(status, 200)
-            self.assertIn("расписание", answer["answer"])
+            for path, body in [("/api/presentations/generate", {"brief": "SQL JOIN"}), ("/api/ask", {"question": "Привет"})]:
+                status, _, error = self.request(path, self.good, {**body, "model": LARGE_MODEL})
+                self.assertEqual((status, error["code"]), (503, "model_unavailable"))
             self.profile()
             status, _, error = self.request("/api/ask", self.good, {"question": "Привет", "model": "demo"})
             self.assertEqual((status, error["code"]), (503, "model_unavailable"))
@@ -143,21 +146,21 @@ class HostedWebTests(unittest.TestCase):
     def test_local_routes_keep_account_boundaries_and_use_the_pc_for_chat_and_memory(self):
         self.profile()
         headers = {**self.good, "X-Account-Id": "teacher"}
-        for mode, requested in (("local", LARGE_MODEL), ("mixed", WORKSTATION_MODEL), ("mixed", None)):
+        for mode, requested in (("local", LARGE_MODEL), ("mixed", WORKSTATION_MODEL)):
             with (self.subTest(mode=mode, requested=requested), patch.dict(os.environ, {
                     "TA_INFERENCE_MODE": mode, "TA_LOCAL_MODEL": "workstation-37b"}, clear=True)):
                 models = AccountModels.configured()
                 with (patch.object(self.handler, "models", models),
                       patch.object(LocalModel, "ask", autospec=True, return_value={"answer": "Да"}) as ask,
                       patch("teaching_assistant.web.extract_memories", return_value=[]) as remember):
-                    self.assertEqual(self.request("/api/workspace", headers)[2]["model"], WORKSTATION_MODEL)
-                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], WORKSTATION_MODEL)
+                    self.assertEqual(self.request("/api/workspace", headers)[2]["model"], models.default_id)
+                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], models.default_id)
                     status, _, _ = self.request("/api/ask", headers, {"question": "Объясни формулу.", "model": requested})
                     self.assertEqual(status, 200)
                     self.assertIs(ask.call_args.args[0], models.local)
                     self.assertIs(remember.call_args.kwargs["model"], models.local)
                     self.profile(demo=True)
-                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], "demo")
+                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], models.default_id)
                     self.profile(guest=True)
                     self.assertEqual(self.request("/api/models", headers)[2]["models"], [])
                     self.profile()
@@ -170,7 +173,7 @@ class HostedWebTests(unittest.TestCase):
               patch("teaching_assistant.local_model.HTTPConnection") as tunnel,
               patch.object(self.handler, "log_message") as access_log):
             tunnel.return_value.getresponse.side_effect = TimeoutError("private transport detail")
-            status, _, reply = self.request("/api/ask", self.good, {"question": "Сколько будет восемь плюс девять?"})
+            status, _, reply = self.request("/api/ask", self.good, {"question": "Сколько будет восемь плюс девять?", "model": WORKSTATION_MODEL})
             self.assertEqual((status, reply["code"]), (504, "model_timeout"))
             self.assertIn("Локальная модель на ПК", reply["error"])
             self.assertNotIn("private transport detail", reply["error"])
@@ -200,7 +203,7 @@ class HostedWebTests(unittest.TestCase):
               patch.object(self.handler, "models", AccountModels.configured()),
               patch("teaching_assistant.local_model.HTTPConnection") as tunnel):
             tunnel.return_value.request.side_effect = ConnectionRefusedError()
-            status, _, reply = self.request("/api/ask", self.good, {"question": "Объясни формулу."})
+            status, _, reply = self.request("/api/ask", self.good, {"question": "Объясни формулу.", "model": WORKSTATION_MODEL})
             self.assertEqual((status, reply["code"]), (503, "provider_unavailable"))
             self.assertNotIn("127.0.0.1", reply["error"])
             self.assertIn("ПК", reply["error"])
@@ -216,11 +219,11 @@ class HostedWebTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIs(attachment.call_args.args[2], models.local)
             with patch("teaching_assistant.web.import_schedule", return_value={}) as importer:
-                self.assertEqual(self.request("/api/calendar/import", headers, {})[0], 200)
+                self.assertEqual(self.request("/api/calendar/import", headers, {"model": WORKSTATION_MODEL})[0], 200)
                 self.assertIs(importer.call_args.kwargs["model"], models.local)
             with patch.object(LocalModel, "complete", autospec=True, return_value={"content": json.dumps({"slides": [
                     {"title": "Введение", "body": "Вопрос"}, {"title": "Задача", "body": "Решение"}]})}) as complete:
-                status, _, deck = self.request("/api/presentations/generate", headers, {"brief": "Алгебра"})
+                status, _, deck = self.request("/api/presentations/generate", headers, {"brief": "Алгебра", "model": WORKSTATION_MODEL})
                 self.assertEqual((status, len(deck["slides"])), (200, 2))
                 self.assertIs(complete.call_args.args[0], models.local)
             with (patch.object(self.handler, "homework_action", return_value={"assignment": {"version": 1}}),
@@ -229,7 +232,7 @@ class HostedWebTests(unittest.TestCase):
                 self.assertEqual(self.request("/api/homework/analyze", headers, payload)[0], 200)
                 self.assertIs(analyze.call_args.args[2], models.local)
                 status, _, error = self.request("/api/homework/analyze", headers, {**payload, "model": LARGE_MODEL})
-                self.assertEqual((status, error["code"]), (422, "homework_model"))
+                self.assertEqual((status, error["code"]), (422, "synthetic_work_required"))
                 analyze.assert_called_once()
         self.gateway.assert_not_called()
 

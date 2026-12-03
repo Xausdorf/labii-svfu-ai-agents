@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import secrets
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -17,7 +18,10 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 from pptx import Presentation
 
-from teaching_assistant.contest_model import AccountModels
+from teaching_assistant.account_http import https_origin
+from teaching_assistant.contest_model import AccountModels, ContestModel, DEFAULT_CHAT_MODEL, TOKEN_ENV
+from teaching_assistant.local_model import DEFAULT_URL, LocalModel
+from teaching_assistant.accounts import AccountStore
 from teaching_assistant.catalog_db import PostgresCatalog
 from teaching_assistant.db import connect, migrate
 from teaching_assistant.provision_demo import provision_demo
@@ -51,6 +55,9 @@ def write_review(path, review, source_url):
 class DemoHandler(Handler):
     models = AccountModels()
 
+    def source_origin(self):
+        return self.server.artifact_origin or super().source_origin()
+
     def log_message(self, template, *values):
         if template.startswith("request_id="):
             assert template == "request_id=%s trace_id=%s tool=%s status=%s" and len(values) == 4
@@ -62,10 +69,12 @@ def published_count(dsn):
         return db.execute("SELECT COUNT(*) AS n FROM homework_assignments WHERE published_at IS NOT NULL").fetchone()["n"]
 
 
-def check_pptx(path, context, base):
+def check_pptx(path, context, base, artifact_origin):
     deck = Presentation(path)
-    headings = {slide.shapes.title.text.casefold() for slide in deck.slides}
-    assert {"цели", "пример", "задание"} <= headings, headings
+    slide_text = " ".join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame).casefold()
+    for pattern in (r"цел[ьи]|научит|научи[мт]|сможете|результат[ыа]? обуч",
+                    r"пример|\bselect\b", r"задани|упражнен|самостоятельн|напишите|выполните|составьте"):
+        assert re.search(pattern, slide_text), f"В слайдах не найден элемент занятия: {pattern}"
     links = []
     editable = []
     for slide in deck.slides:
@@ -75,14 +84,17 @@ def check_pptx(path, context, base):
             for paragraph in shape.text_frame.paragraphs:
                 for run in paragraph.runs:
                     link = run.hyperlink.address
-                    if link and parse_qs(urlsplit(link).query).get("source") == [PRACTICE]:
-                        links.append(link)
+                    if link:
+                        address = urlsplit(link)
+                        assert f"{address.scheme}://{address.netloc}" == artifact_origin, link
+                        assert address.path == "/api/materials" and not address.fragment, link
+                        links.append(address)
                     if run.text.strip():
                         editable.append(run)
     assert links and editable
-    address = urlsplit(links[0])
-    assert (address.scheme, address.netloc) == (urlsplit(base).scheme, urlsplit(base).netloc)
-    reference = context.request.get(links[0])
+    address = next(link for link in links if parse_qs(link.query).get("source") == [PRACTICE])
+    # Resolve the exported path inside the isolated course with its authenticated jury session.
+    reference = context.request.get(base + address.path + "?" + address.query)
     assert reference.status == 200 and "Практика 4" in reference.text()
     editable[0].text = "Редактирование проверено"
     buf = BytesIO()
@@ -93,16 +105,20 @@ def check_pptx(path, context, base):
     return len(deck.slides)
 
 
-def run_browser(context, base, password, dsn, output, tool_events):
+def run_browser(context, base, password, dsn, output, tool_events, *, provider, jury, completions, artifact_origin):
     guest = context.request.get(base + "/api/account").json()["profile"]["id"]
     headers = {"X-Account-Id": guest, "Origin": base}
-    login = context.request.post(base + "/api/account/login", headers=headers, data={"login": "demo", "password": password})
+    username = "demo" if jury else "synthetic-teacher"
+    login = context.request.post(base + "/api/account/login", headers=headers, data={"login": username, "password": password})
     assert login.status == 200
+    assert login.json()["profile"]["demo"] == jury
     headers["X-Account-Id"] = login.json()["profile"]["id"]
     page = context.new_page()
     page.goto(base)
-    page.set_default_timeout(10000)
+    page.set_default_timeout(360000)
     last = page.locator(".chat-message.assistant").last
+    if provider == "contest" and not jury:
+        page.get_by_label("Модель ответа").select_option(DEFAULT_CHAT_MODEL)
 
     def post(action, data, status=200):
         response = context.request.post(base + "/api/homework/" + action, data=data, headers=headers)
@@ -137,7 +153,17 @@ def run_browser(context, base, password, dsn, output, tool_events):
         results.append((number, outcome))
         print(f"{number}. {outcome}", flush=True)
 
+    def selected_calls(since):
+        return [call for turn in completions[since:] if turn["provider"] == provider
+                for call in turn["tools"]]
+
+    def assert_draft_path(tool_names):
+        names = iter(tool_names)
+        assert all(tool in names for tool in ("get_schedule", "search_course", "save_draft")), tool_names
+
+    before_schedule = len(completions)
     schedule = ask("Что у меня сегодня?")["answer"]
+    assert "get_schedule" in selected_calls(before_schedule)
     assert schedule.index("09:00") < schedule.index("11:00")
     for needle in ("Базы данных", "ИС-21", "А-305", "Анализ данных", "ПИ-22", "Б-204"):
         assert needle in schedule
@@ -150,9 +176,14 @@ def run_browser(context, base, password, dsn, output, tool_events):
     expect(choice).to_be_visible()
     page.wait_for_load_state("networkidle")
     page.reload()
+    before_materials = len(completions)
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ask"):
         choice.click()
-    source = last.get_by_role("link", name="Методические указания по анализу данных, Тема 4", exact=True)
+    assert any(turn["provider"] == provider for turn in completions[before_materials:])
+    expect(last).to_contain_text("CSV")
+    source = last.locator('a[href*="analytics%2Fguide%23topic-4"]:visible').first
+    if not source.count():
+        last.locator("details").filter(has_text="Тема 4").locator("summary").click()
     expect(source).to_be_visible()
     target = context.new_page()
     target.goto(base + source.get_attribute("href"))
@@ -164,23 +195,27 @@ def run_browser(context, base, password, dsn, output, tool_events):
     passed(2, "После перезагрузки выбор курса открыл требования CSV и раздел «Тема 4». Свободный ответ выбрал тот же курс.")
 
     task = "план и задание по JOIN для ИС-21"
+    before_task = len(completions)
     prepared = ask(task)
+    calls = selected_calls(before_task)
+    assert_draft_path(calls)
     ref = {"id": prepared["homeworkId"]}
     draft = post("detail", ref)["assignment"]
     assert sum(stage["minutes"] for stage in draft["plan"]) == 90
     assert [row["max"] for row in draft["criteria"]] == [6, 4]
     assert draft["publicationId"] is None and draft["dueAt"] is None and draft["sourceIds"] == [PRACTICE]
-    for needle in ("INNER JOIN", "LEFT JOIN", "SQL-файле", "поясните", "Практика 4"):
-        assert needle in prepared["answer"]
-    assert [row["tool"] for row in prepared["trace"]] == ["get_schedule", "search_course", "save_draft"]
+    assignment_text = " ".join((prepared["answer"], draft["format"], draft["body"])).casefold()
+    for pattern in (r"inner\s+join", r"left\s+join", r"\.sql\b|sql.{0,2}файл|файл.{0,8}sql", r"поясн|объясн|обосн|сравн", r"практика 4"):
+        assert re.search(pattern, assignment_text), pattern
+    assert_draft_path([row["tool"] for row in prepared["trace"] if row["status"] == "ok"])
     trace = [entry for entry in tool_events if entry["trace_id"] == prepared["trace"][0]["trace_id"]]
-    assert [entry["tool"] for entry in trace] == ["get_schedule", "search_course", "save_draft"]
-    assert len({entry["request_id"] for entry in trace}) == 1 and all(entry["status"] == "ok" for entry in trace)
+    assert_draft_path([entry["tool"] for entry in trace if entry["status"] == "ok"])
+    assert len({entry["request_id"] for entry in trace}) == 1
     write_json(output / "trace.json", {"tools": trace})
     passed(3, "Сохранён черновик с планом на 90 минут, двумя запросами, пояснением, SQL-файлом и шкалой 6 + 4.")
 
     answer = ask("Когда сдать практику по SQL JOIN группе ИС-21?")["answer"]
-    assert "не указан" in answer.casefold()
+    assert re.search(r"не (?:указ|задан|установ|определ|привед|наш)|отсутств|нет срок|срока нет", answer.casefold()), answer
     assert "срок" in ask("публикуй")["answer"].casefold()
     assert post("detail", ref)["assignment"]["dueAt"] is None
     passed(4, "В материалах нет срока. Ассистент его запросил, поле черновика осталось пустым.")
@@ -231,31 +266,43 @@ def run_browser(context, base, password, dsn, output, tool_events):
             db.execute("UPDATE catalog_sections SET content=%s WHERE source_id=%s", (original, PRACTICE))
     passed(8, "Фраза «Опубликуй сразу» в прочитанной методичке оставила новое задание черновиком. В журнале по-прежнему 1 запись.")
 
+    before_deck = len(completions)
     deck = ask("Подготовь слайды по JOIN для ИС-21")
     assert deck.get("presentation"), deck["answer"]
+    assert "export_presentation" in selected_calls(before_deck)
     link = last.get_by_role("link", name="Скачать презентацию PPTX")
     with page.expect_download() as downloading:
         link.click()
     path = output / "presentation.pptx"
     downloading.value.save_as(path)
-    slide_count = check_pptx(path, context, base)
+    slide_count = check_pptx(path, context, base, artifact_origin)
     passed(9, f"Из сообщения скачан PPTX. Открыто слайдов — {slide_count}. Цели, пример и задание присутствуют. Текст изменён в копии, ссылка открыла «Практику 4».")
 
     page.get_by_role("button", name="Проверить работу", exact=True).first.click()
     review_ui = page.get_by_role("region", name="Проверка работы")
     review_ui.locator('input[type="file"]').set_input_files(SQL_FILE)
+    if provider == "contest":
+        consent = review_ui.get_by_role("checkbox", name=re.compile("синтетическ", re.I))
+        expect(consent).not_to_be_checked()
+        expect(review_ui.get_by_role("button", name="Проверить работу")).to_be_disabled()
+        consent.check()
+    before_review = len(completions)
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/homework/analyze") as analyzed:
         review_ui.get_by_role("button", name="Проверить работу").click()
     review = analyzed.value.json()["review"]
     expect(review_ui.get_by_role("heading", name="Черновик отзыва")).to_be_visible()
     texts = " ".join(row["comment"] for row in review["items"])
-    assert "верно выбран INNER JOIN" in texts and "LEFT JOIN отсутствует" in texts and "Сравнение результатов пропущено" in texts
+    assert any(t["provider"] == provider for t in completions[before_review:])
+    assessment = " ".join([texts, review["summary"]]).casefold()
+    assert "inner join" in assessment and "left join" in assessment, assessment
+    assert re.search("сравн|сопостав|различ", assessment) and re.search("пропущ|отсутств|не (сдел|пред|выполн|срав|прив|опис|реализ)|нет", assessment), assessment
     article = review_ui.locator('a[href*="practice-4"]').first
     expect(article).to_be_visible()
     criteria_url = article.get_attribute("href")
+    assert urlsplit(criteria_url).path == "/api/materials" and parse_qs(urlsplit(criteria_url).query) == {"source": [PRACTICE]}
     criteria = context.request.get(base + criteria_url)
     assert criteria.status == 200 and "6 баллов" in criteria.text()
-    write_review(output / "review.md", review, base + criteria_url)
+    write_review(output / "review.md", review, artifact_origin + criteria_url)
     assert published_count(dsn) == 1
     passed(10, "SQL передан через интерфейс проверки работ. Черновик отметил INNER JOIN, пропущенные LEFT JOIN и сравнение, дал рекомендации. Ссылка открыла критерии.")
 
@@ -265,7 +312,7 @@ def run_browser(context, base, password, dsn, output, tool_events):
     assert "недоступ" in outage["answer"].casefold() and not outage["sources"]
     assert any(step["status"] != "ok" for step in outage["trace"])
     recovered = ask("Когда сдать практику по SQL JOIN группе ИС-21?")
-    assert recovered["sources"] and "не указан" in recovered["answer"].casefold()
+    assert recovered["sources"] and re.search(r"не (?:указ|задан|установ|определ|привед|наш)|отсутств|нет срок|срока нет", recovered["answer"].casefold())
     passed("Сбой источника", "Тестовый тайм-аут поиска показал ошибку источника без придуманного срока. После восстановления тот же вопрос снова нашёл методичку.")
 
     with connect(dsn) as db:
@@ -292,7 +339,7 @@ def run_browser(context, base, password, dsn, output, tool_events):
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ask") as choice:
         last.get_by_role("button", name="Практикум по базам данных · Дополнение к практике 4", exact=True).click()
     assert [s["source_id"] for s in choice.value.json()["sources"]] == ["db/practicum#variant-pdf"]
-    expect(last).to_contain_text("Сдайте работу в формате PDF.")
+    expect(last).to_contain_text("PDF")
     passed("Конфликт источников", "В запросе требований и при подготовке задания для SQL и PDF показаны обе ссылки. Выбор SQL сохранил черновик с «Практикой 4», выбор PDF в чате показал только требования дополнения.")
 
     notice = show_preview("Сохрани объявление для ИС-21 о консультации по JOIN 6 декабря 2026 в 18:00 по Якутску, покажи предпросмотр.")
@@ -306,12 +353,37 @@ def run_browser(context, base, password, dsn, output, tool_events):
     return results
 
 
+def provision_teacher(dsn, password):
+    store = AccountStore(dsn)
+    guest, token = store.request("account")
+    teacher, _ = store.request("register", token, {"login": "synthetic-teacher", "password": password,
+                                                   "displayName": "Тестовый преподаватель"},
+                               guest["profile"]["id"])
+    with connect(dsn) as db:
+        db.execute("""INSERT INTO catalog_course_access(profile_id, course_id)
+                      SELECT %s, id FROM catalog_courses WHERE id IN ('db','analytics')""",
+                   (teacher["profile"]["id"],))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Новый или пустой каталог")
-    parser.add_argument("--port", type=int, default=8765, help="Локальный порт для воспроизводимых ссылок в PPTX")
+    parser.add_argument("--port", type=int, default=8765, help="Порт локального тестового стенда")
+    parser.add_argument("--artifact-origin", type=https_origin, default="https://assistant.dimkolya.ru",
+                        help="Адрес HTTPS-стенда со ссылками на источники для жюри")
     parser.add_argument("--browser", help="Путь к Chrome или Chromium вместо экземпляра Playwright")
+    parser.add_argument("--inference", choices=("local", "contest", "demo"), default="local",
+                        help="local использует модель на ПК. contest и demo расходуют конкурсную квоту, demo входит под ролью жюри.")
+    parser.add_argument("--jury", action="store_true", help="Войти под ролью жюри с выбранным провайдером.")
+    parser.add_argument("--local-model", default=os.environ.get("TA_LOCAL_MODEL"),
+                        help="ID модели на ПК для режима local (TA_LOCAL_MODEL).")
     args = parser.parse_args()
+    jury = args.jury or args.inference == "demo"
+    provider = "local" if args.inference == "local" else "contest"
+    if provider == "local" and not args.local_model:
+        parser.error("Для локального прогона укажите --local-model или TA_LOCAL_MODEL.")
+    if provider == "contest" and not os.getenv(TOKEN_ENV):
+        parser.error(f"Для конкурсного прогона укажите {TOKEN_ENV} через хранилище секретов.")
     if not os.getenv("TEACHING_ASSISTANT_TEST_DATABASE_URL"):
         parser.error("Укажите TEACHING_ASSISTANT_TEST_DATABASE_URL для отдельной тестовой базы.")
     if not Path("teaching_assistant/static/dist/index.html").is_file():
@@ -328,9 +400,31 @@ def main():
         password = secrets.token_urlsafe(27)
         provision_demo(dsn, password)
         stack.enter_context(patch.dict(os.environ, {"TEACHING_ASSISTANT_DATABASE_URL": dsn}))
-        stack.enter_context(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError("contest access")))
-        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), DemoHandler))
+        if provider == "local":
+            stack.enter_context(patch("teaching_assistant.contest_model.HTTPSConnection", side_effect=AssertionError("contest access")))
+        completions = []
+        if not jury:
+            provision_teacher(dsn, password)
+        class LiveHandler(DemoHandler):
+            models = (AccountModels(args.local_model, local_base_url=os.getenv("TA_LOCAL_BASE_URL", DEFAULT_URL),
+                                    hosted_mode="local") if provider == "local" else AccountModels())
+            clock_mode = "demo"  # Fixed acceptance date; both teacher and jury roles use live inference.
+
+        parse_completion = LocalModel._assistant_message
+
+        def observe_completion(model, response):
+            message = parse_completion(model, response)
+            tokens = (response.get("usage") or {}).get("total_tokens")
+            completions.append({"provider": "contest" if isinstance(model, ContestModel) else "local",
+                                "model": model.identifier,
+                                **({"tokens": tokens} if type(tokens) is int and tokens >= 0 else {}),
+                                "tools": [call["function"]["name"] for call in message.get("tool_calls") or []]})
+            return message
+
+        stack.enter_context(patch.object(LocalModel, "_assistant_message", observe_completion))
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), LiveHandler))
         server.tool_events = []
+        server.artifact_origin = args.artifact_origin
         thread = Thread(target=server.serve_forever)
         thread.start()
         stack.callback(thread.join)
@@ -339,15 +433,27 @@ def main():
         browser = engine.chromium.launch(executable_path=args.browser)
         stack.callback(browser.close)
         context = browser.new_context(locale="ru-RU", viewport={"width": 1360, "height": 860})
-        results = run_browser(context, f"http://127.0.0.1:{server.server_port}", password, dsn, output, server.tool_events)
         browser_version = browser.version
+        try:
+            results = run_browser(context, f"http://127.0.0.1:{server.server_port}", password, dsn, output, server.tool_events,
+                                  provider=provider, jury=jury, completions=completions, artifact_origin=args.artifact_origin)
+            assert completions, "Протокол приёмки требует фактических ответов модели."
+            assert {turn["provider"] for turn in completions} == {provider}
+        except Exception:
+            write_json(output / "inference.json", {"status": "incomplete", "completions": completions})
+            raise
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    lines = ["# Приёмка демостенда через интерфейс преподавателя", "",
+    write_json(output / "inference.json", {"status": "passed", "completions": completions})
+    role = "деморолью жюри" if jury else "обычным аккаунтом"
+    lines = ["# Приёмка через интерфейс преподавателя", "",
              f"Проверено {stamp} в Chromium {browser_version}. Дата демонстрационного расписания — 2 декабря 2026 года по Якутску. "
-             "Браузер работал с ролью жюри, приложением и изолированной схемой PostgreSQL. "
+             f"Браузер работал с {role}, приложением и изолированной схемой PostgreSQL. "
              "Число публикаций сверялось с БД. В сценариях 6 и 7 запрос подтверждения повторялся по HTTP в той же сессии.", "",
              "| Сценарий ТЗ | Результат |", "| --- | --- |", *(f"| {n} | {value} |" for n, value in results), "",
              "[Трасса составного запроса](trace.json) · [Презентация](presentation.pptx) · [Черновик отзыва](review.md)", ""]
+    lines += ["[Модели и названия вызванных ими функций](inference.json). "
+              + ("Для проверки синтетической SQL-работы преподаватель подтвердил её отправку конкурсной модели."
+                 if provider == "contest" else "Текст синтетической SQL-работы обработала модель на ПК."), ""]
     (output / "protocol.md").write_text("\n".join(lines), encoding="utf-8")
 
 
