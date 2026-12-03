@@ -16,6 +16,11 @@ class ChatAttachment:
     data: bytes  # Compact parsed rows; the original upload is discarded.
     dialogue: deque = field(default_factory=lambda: deque(maxlen=16))
     busy: Lock = field(default_factory=Lock)
+    reviewing: bool = False
+    homework_id: str | None = None
+    homework_condition: str = ""
+    homework_choices: list = field(default_factory=list)
+    homework_filters: dict = field(default_factory=dict)
 
     def remember(self, question, answer):
         if question:

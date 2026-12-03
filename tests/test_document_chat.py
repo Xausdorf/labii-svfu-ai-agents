@@ -147,3 +147,66 @@ class DocumentChatTests(unittest.TestCase):
             reread.assert_not_called()
         self.assertEqual(parsed["calendarChanges"][0]["lesson"]["course"], "Теория цвета")
         catalog.calendar_display_name.assert_called_with("owner")
+
+    def test_chat_reviews_sql_against_the_current_assignment_and_can_discuss_the_answer(self):
+        handler = object.__new__(Handler)
+        handler.jury_request = False
+        handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
+        assignment_id = str(uuid4())
+        handler.homework_action = Mock(return_value={"assignment": {
+            "id": assignment_id, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
+            "body": "Сравните результаты двух соединений.", "format": "SQL",
+            "criteria": [{"title": "Сравнение результатов", "max": 4}],
+        }})
+        catalog = Mock(token_hash=b"session")
+        catalog.calendar_display_name.return_value = "Преподаватель"
+        sql = "-- Решение\n\nSELECT 'a;b' AS label;"
+
+        def feedback(messages, tools, **_):
+            source = json.loads(messages[1]["content"].split("\n", 1)[1])
+            self.assertEqual(source["numbered_sql"], "1\t-- Решение\n3\tSELECT 'a;b' AS label;")
+            self.assertEqual({item["function"]["name"] for item in tools}, {"read_attachment", "continue_chat", "find_homework"})
+            if messages[-1]["role"] != "tool":
+                return call("find_homework")
+            assignment = json.loads(messages[-1]["content"])["assignment"]
+            self.assertEqual(assignment["criteria"], [{"title": "Сравнение результатов", "max": 4}])
+            return {"content": "На строке 3 приведён запрос. Добавьте сравнение результатов соединений."}
+
+        self.model.complete.side_effect = feedback
+        context = {"chatId": self.scope[2], "attachmentHomeworkId": assignment_id}
+        result = handler.ask_about_attachment(catalog, {
+            **context, "question": "Проверь ДЗ",
+            "attachment": {"filename": "ответ.SQL", "content": base64.b64encode(sql.encode()).decode()},
+        }, self.model)
+        self.assertIn("Добавьте сравнение", result["answer"])
+        self.assertFalse(result["calendarChanges"])
+        followup = handler.ask_about_attachment(catalog, {
+            **context, "attachmentId": result["attachmentId"], "question": "Что именно сравнить?",
+        }, self.model)
+        self.assertEqual(followup["attachmentId"], result["attachmentId"])
+
+    def test_contest_document_review_requires_a_new_confirmation_before_inference(self):
+        from teaching_assistant.contest_model import AccountModels
+
+        handler = object.__new__(Handler)
+        handler.models, handler.jury_request = AccountModels(), False
+        handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
+        handler.homework_action = Mock(return_value={"assignments": []})
+        catalog = Mock(token_hash=b"session")
+        catalog.calendar_display_name.return_value = "Преподаватель"
+        self.model.complete.side_effect = [call("find_homework"), {"content": "Проверьте второй шаг решения."}]
+        context = {"chatId": self.scope[2], "model": handler.models.default_id}
+        payload = {**context, "question": "Проверь, пожалуйста!",
+                   "attachment": {"filename": "решение.txt", "content": base64.b64encode(b"2 + 2 = 5").decode()}}
+        with self.assertRaises(AccountError) as denied:
+            handler.ask_about_attachment(catalog, payload, self.model)
+        self.assertEqual(denied.exception.code, "synthetic_work_required")
+        self.model.complete.assert_not_called()
+        checked = handler.ask_about_attachment(catalog, {**payload, "synthetic": True}, self.model)
+        self.assertIn("второй шаг", checked["answer"])
+        with self.assertRaises(AccountError) as denied:
+            handler.ask_about_attachment(catalog, {
+                **context, "attachmentId": checked["attachmentId"], "question": "Объясни подробнее",
+            }, self.model)
+        self.assertEqual(denied.exception.code, "synthetic_work_required")
+        self.assertEqual(self.model.complete.call_count, 2)

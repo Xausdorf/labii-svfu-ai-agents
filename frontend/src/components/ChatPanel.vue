@@ -33,7 +33,7 @@ const canRetryOnPc = computed(() => {
   const last = messages.value.at(-1);
   const failedModel = last?.request?.model;
   const options = props.directory?.models || [];
-  return last?.role === "service" && last.code === "provider_unavailable" && !last.stopped
+  return last?.role === "service" && ["provider_unavailable", "synthetic_work_required"].includes(last.code) && !last.stopped
     && failedModel !== workstationModel && options.some(model => model.id === failedModel)
     && options.some(model => model.id === workstationModel);
 });
@@ -184,6 +184,7 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     || Array.isArray(message.announcementOptions));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
     homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
+    ...((file || attachmentId) && last?.homeworkId ? { attachmentHomeworkId: last.homeworkId } : {}),
     ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
     ...(scheduleOption ? { scheduleChoice: { courseId: scheduleOption.courseId, lessonId: scheduleOption.lessonId } } : {}),
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
@@ -198,16 +199,18 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   await send(chat, payload);
 }
 
-function retry(onPc = false) {
+function retry(onPc = false, synthetic = false) {
   const chat = props.chat;
   const last = chat.messages.at(-1);
   if (props.profile?.guest || chat.busy || last?.role !== "service" || typeof last.request?.question !== "string"
-      || (last.request.attachmentName && !chat.retryFile) || (onPc && !canRetryOnPc.value)) return;
+      || (last.request.attachmentName && !chat.retryFile) || (onPc && !canRetryOnPc.value)
+      || (last.code === "synthetic_work_required" && !onPc && !synthetic)) return;
   composer.value?.focus?.();
   if (last.stopped && chat.draft === chat.messages.at(-2)?.text) chat.draft = "";
   // Preserve the context of a legacy request on all subsequent attempts.
   const original = onPc ? { ...last.request, model: workstationModel } : last.request;
   const payload = routeModel(original, props.directory, chat.modelId);
+  if (synthetic) payload.synthetic = true;
   if (payload.subjectId === undefined) payload.subjectId = chat.subjectId ?? null;
   if (payload.sentAt === undefined) payload.sentAt = Date.now();
   const replaceAt = chat.messages.length - 1;
@@ -305,7 +308,9 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
             <div v-if="!profile?.guest && index === messages.length - 1 && typeof message.request?.question === 'string' && (!message.request.attachmentName || chat.retryFile)"
               class="message-choices">
               <button v-if="canRetryOnPc" type="button" class="choice-button" :disabled="busy" @click="retry(true)">Ответить на ПК</button>
-              <button type="button" class="choice-button" :disabled="busy" @click="retry(false)">{{ canRetryOnPc ? "Повторить через конкурсный API" : "Повторить вопрос" }}</button>
+              <button v-if="message.code === 'synthetic_work_required'" type="button" class="choice-button" :disabled="busy"
+                @click="retry(false, true)">Подтвердить и отправить в конкурсный API</button>
+              <button v-else type="button" class="choice-button" :disabled="busy" @click="retry(false)">{{ canRetryOnPc ? "Повторить через конкурсный API" : "Повторить вопрос" }}</button>
             </div>
             <p v-else-if="index === messages.length - 1 && message.request?.attachmentName" class="request-status">Прикрепите файл «{{ message.request.attachmentName }}» повторно.</p>
           </template>

@@ -31,7 +31,7 @@ from .contest_model import AccountModels, ContestHTTPError, ContestUnavailable
 from .courses import CourseCatalog, YAKUTSK, course_tools, reference_time, schedule_end
 from .db import connect, database_url
 from .demo import DEMO_DAY
-from .document_chat import discuss_attachment, pasted_table
+from .document_chat import HomeworkLookup, discuss_attachment, pasted_table, review_request
 from .edited_presentation import build_edited_presentation
 from .homework_agent import (PUBLISH, analyze, draft_reply, due_time_question, homework_intent,
                              publication_command_text, requested_due, wants_draft_publication, wants_publication)
@@ -406,9 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             selection = next((entry for entry in available["models"] if entry["id"] == model_id), None)
             if selection is None:
                 raise AccountError("Выберите доступную модель для проверки.", 422, "homework_model")
-            if selection.get("requiresSyntheticWork") and payload.get("synthetic") is not True:
-                raise AccountError("Для отправки в конкурсный API подтвердите, что работа синтетическая "
-                                   "и не содержит персональных данных.", 422, "synthetic_work_required")
+            self.require_synthetic_work(selection, payload)
         draft = self.homework_action("review_context", {"id": payload.get("id"),
                                                         "version": payload.get("version")})["assignment"]
         if not HOMEWORK_SLOTS.acquire(blocking=False):
@@ -418,6 +416,20 @@ class Handler(BaseHTTPRequestHandler):
             return {"review": analyze(draft, payload, model)}
         finally:
             HOMEWORK_SLOTS.release()
+
+    @staticmethod
+    def require_synthetic_work(selection, payload):
+        if selection.get("requiresSyntheticWork") and payload.get("synthetic") is not True:
+            raise AccountError("Для отправки в конкурсный API подтвердите, что работа синтетическая "
+                               "и не содержит персональных данных.", 422, "synthetic_work_required")
+
+    def attachment_review_assignment(self, identifier):
+        try:
+            return self.homework_action("chat_review_assignment", {"id": identifier})["assignment"]
+        except AccountError as error:
+            if error.code in {"homework_unavailable", "announcement_no_submissions"}:
+                return None
+            raise
 
     def read_memory(self, subject_id):
         try:
@@ -468,18 +480,33 @@ class Handler(BaseHTTPRequestHandler):
                 upload = payload["attachment"]
                 if not isinstance(upload, dict):
                     raise ValueError("Приложите файл.")
-                rows = read_attachment(upload)
+                rows = read_attachment(upload, allow_sql=True)
                 key, doc = self.attachments.put(scope, upload["filename"], rows)
             else:
                 key, doc = self.attachments.get(scope, payload["attachmentId"])
             if not doc.busy.acquire(blocking=False):
                 raise AccountError("Дождитесь предыдущего ответа по этому файлу.", 409, "attachment_busy")
             try:
+                review = pasted is None and (doc.reviewing or doc.filename.casefold().endswith(".sql")
+                                             or review_request(question))
+                homework = None
+                if review and question:
+                    if isinstance(self.models, AccountModels):
+                        mode = "demo" if self.jury_request else self.models.mode
+                        selection = next((option for option in self.models.options(mode)["models"]
+                                          if option["id"] == payload.get("model")), {})
+                        self.require_synthetic_work(selection, payload)
                 if not doc.dialogue:
                     doc.dialogue.extend(history)
+                if review and question:
+                    statements = [item["content"] for item in doc.dialogue if item["role"] == "user"] + [question]
+                    homework = HomeworkLookup(doc, question, statements, payload.get("attachmentHomeworkId"),
+                                              lambda filters: self.homework_action("chat_review_candidates", filters)["assignments"],
+                                              self.attachment_review_assignment)
                 day = server_time(self.request_clock()).date().isoformat()
-                response = discuss_attachment(doc, question, display_name, model, day)
+                response = discuss_attachment(doc, question, display_name, model, day, review=review, homework=homework)
                 if response is not None:
+                    doc.reviewing = review
                     doc.remember(question, response["answer"])
                     response["attachmentId"] = key
                 return response

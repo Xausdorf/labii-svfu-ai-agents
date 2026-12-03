@@ -492,6 +492,55 @@ test("обычный чат отправляет файл один раз и с�
   await otherQuestion;
 });
 
+test("подтверждение конкурсной проверки повторяет отправку SQL без дублирования сообщения", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const file = new File(["SELECT 'a;b';"], "решение.sql");
+  const chat = reactive({ id: "one", modelId: small, draft: "", messages: [], draftFile: file });
+  const panel = mount(chat, "teacher", [], mixed);
+  t.after(panel.unmount);
+  const first = panel.ask("Проверь ДЗ");
+  await new Promise(resolve => setImmediate(resolve));
+  const original = JSON.parse(requests[0].body);
+  assert.equal(original.synthetic, undefined);
+  requests[0].reject(Object.assign(new Error("Подтвердите отправку."), { code: "synthetic_work_required" }));
+  await first;
+  const retry = panel.retry(false, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(requests[1].body), { ...original, synthetic: true });
+  requests[1].resolve({ answer: "Добавьте второй запрос.", attachmentId: "work-ref" });
+  await retry;
+  assert.deepEqual(chat.messages.map(message => message.text), ["Проверь ДЗ", "Добавьте второй запрос."]);
+  const followup = panel.ask("Какой именно?");
+  const next = JSON.parse(requests[2].body);
+  assert.equal(next.attachmentId, "work-ref");
+  assert.equal(next.synthetic, undefined);
+  requests[2].resolve({ answer: "Запрос с LEFT JOIN." });
+  await followup;
+});
+
+test("вкладка проверки предлагает задание из предыдущего сообщения чата", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const homeworkId = crypto.randomUUID();
+  const assignment = { role: "assistant", text: "Практика готова.", homeworkId };
+  for (const [messages, expected] of [
+    [[assignment], homeworkId],
+    [[assignment, { role: "assistant", text: "Перешли к другой теме." }], undefined],
+  ]) {
+    const chat = reactive({ id: crypto.randomUUID(), modelId: small, draft: "", messages: [...messages],
+      draftFile: new File(["SELECT 1;"], "решение.sql") });
+    const panel = mount(chat, "teacher", [], mixed);
+    t.after(panel.unmount);
+    const pending = panel.ask("Проверь ДЗ");
+    await new Promise(resolve => setImmediate(resolve));
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.equal(body.homeworkId, homeworkId);
+    assert.equal(body.attachmentHomeworkId, expected);
+    request.resolve({ answer: "Отзыв в чате." });
+    await pending;
+  }
+});
+
 test("остановка после возврата в чат восстанавливает вопрос и отбрасывает запоздалый ответ", async t => {
   const { mount, requests } = await chatFixture(t);
   const chat = reactive({ id: "one", draft: "Задание", modelId: "local", messages: [], busy: false });

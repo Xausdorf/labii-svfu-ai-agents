@@ -1,6 +1,7 @@
 """Versioned homework and reviews. The account boundary supplies the current owner."""
 
 from datetime import date, datetime
+import re
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -172,6 +173,34 @@ def review_context(db, owner, data):
     row = current_homework(db, owner, key(data.get("id")))
     verify_version(row, data)
     return {"assignment": assignment(row)}
+
+
+def chat_review_assignment(db, owner, data):
+    return {"assignment": assignment(current_homework(db, owner, key(data.get("id"))))}
+
+
+def chat_review_candidates(db, owner, data):
+    def search_term(field):
+        value = text(data.get(field, ""), field, 180).lower().replace("ё", "е")
+        return value.translate(str.maketrans("–—‑", "---"))
+
+    normalized = "translate(lower({}), 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё–—‑', 'абвгдеежзийклмнопрстуфхцчшщъыьэюяе---')"
+    task = normalized.format("concat_ws(' ', a.content->>'title', a.content->>'body')")
+    course = normalized.format("r.name")
+    group = normalized.format("a.group_code")
+    query = re.sub(r"[^\w]+", " ", search_term("query")).strip()
+    group_term = search_term("group")
+    rows = db.execute(RECIPIENTS + f"""
+        SELECT a.id::text, a.content->>'title' AS title, a.group_code AS "group", r.name AS course,
+            a.content->>'dueAt' AS "dueAt", left(a.content->>'body', 140) AS excerpt
+        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+        WHERE a.owner=%s AND COALESCE(a.content->>'kind', 'assignment')='assignment'
+          AND (%s='' OR strpos(' ' || regexp_replace({task}, '[^[:alnum:]а-я_]+', ' ', 'g') || ' ', ' ' || %s || ' ') > 0)
+          AND strpos({course}, %s) > 0
+          AND (%s='' OR {group}=%s)
+        ORDER BY a.updated_at DESC, a.id DESC LIMIT 6
+    """, (owner, owner, query, query, search_term("course"), group_term, group_term)).fetchall()
+    return {"assignments": rows}
 
 
 def save(db, owner, data, *, generated=False):
@@ -401,5 +430,7 @@ HOMEWORK_ACTIONS = {
     "homework_preview_chat": preview_from_chat,
     "homework_get_review": get_review, "homework_save_review": save_review,
     "homework_review_context": review_context,
+    "homework_chat_review_assignment": chat_review_assignment,
+    "homework_chat_review_candidates": chat_review_candidates,
     "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),
 }
