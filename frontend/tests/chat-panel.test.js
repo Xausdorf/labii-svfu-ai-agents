@@ -650,6 +650,41 @@ test("вкладка проверки предлагает задание из �
   }
 });
 
+test("после проверки вложения срок относится к проверенному заданию или требует выбора", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const oldId = crypto.randomUUID(), reviewedId = crypto.randomUUID();
+  for (const bound of [true, false]) {
+    const chat = reactive({ id: crypto.randomUUID(), draft: "", draftFile: new File(["SELECT 1;"], "работа.sql"),
+      messages: [{ role: "assistant", text: "Черновик A.", homeworkId: oldId, homeworkVersion: 4 }] });
+    const original = mount(chat, "teacher");
+    const pending = original.ask("Проверь вложенную работу по другому заданию.");
+    await new Promise(resolve => setImmediate(resolve));
+    const review = requests.at(-1);
+    assert.equal(JSON.parse(review.body).attachmentHomeworkId, oldId);
+    review.resolve({ answer: bound ? "Проверка по заданию Б готова." : "К какому заданию относится работа?",
+      attachmentId: "work-ref", ...(bound ? { homeworkId: reviewedId, homeworkVersion: 2 } : { homeworkReviewUnbound: true }) });
+    await pending;
+    original.unmount();
+    chat.messages = restoreMessages(JSON.parse(JSON.stringify(chat.messages)));
+    const panel = mount(chat, "teacher");
+    const followup = panel.ask("Установи срок на 6 декабря в 18:00.");
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.equal(body.attachmentId, "work-ref");
+    assert.deepEqual([body.homeworkId, body.attachmentHomeworkId, body.homeworkVersion, body.homeworkReviewUnbound],
+      bound ? [reviewedId, reviewedId, 2, undefined] : [undefined, undefined, undefined, true]);
+    request.resolve({ answer: "Ответ на запрос." });
+    await followup;
+    const next = panel.ask("Какой срок?");
+    const after = requests.at(-1);
+    assert.equal(JSON.parse(after.body).homeworkId, bound ? reviewedId : undefined);
+    assert.equal(JSON.parse(after.body).homeworkReviewUnbound, undefined);
+    after.resolve({ answer: "Проверено." });
+    await next;
+    panel.unmount();
+  }
+});
+
 test("остановка после возврата в чат восстанавливает вопрос и отбрасывает запоздалый ответ", async t => {
   const { mount, requests } = await chatFixture(t);
   const chat = reactive({ id: "one", draft: "Задание", modelId: "local", messages: [], busy: false });

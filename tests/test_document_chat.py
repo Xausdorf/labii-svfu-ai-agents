@@ -154,7 +154,7 @@ class DocumentChatTests(unittest.TestCase):
         handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
         assignment_id = str(uuid4())
         handler.homework_action = Mock(return_value={"assignment": {
-            "id": assignment_id, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
+            "id": assignment_id, "version": 1, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
             "body": "Сравните результаты двух соединений.", "format": "SQL",
             "criteria": [{"title": "Сравнение результатов", "max": 4}],
         }})

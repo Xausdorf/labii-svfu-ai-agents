@@ -234,6 +234,10 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                 "attachmentId": "previous-turn"}
         proposal = {"title": "Сопоставление таблиц", "body": "Сопоставьте таблицы двумя запросами и объясните разницу строк.",
                     "format": "Один SQL-файл с запросами и комментариями.", "criteria": []}
+        with patch.object(LocalModel, "complete", return_value={"content": "{"}) as malformed:
+            self.post("ask", chat, 502)
+        self.assertEqual(malformed.call_count, 3)
+        self.assertEqual(self.post("homework/list", {})["assignments"], [])
         with patch.object(LocalModel, "complete", return_value={"content": dumps(proposal)}) as generate:
             response = self.post("ask", chat)
         generate.assert_called_once()
@@ -812,8 +816,8 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             select.assert_not_called()
 
     def test_chat_finds_owned_homework_and_keeps_the_selected_assignment_for_the_attachment(self):
-        self.draft(title="Практика 4 — JOIN", group="ИС-21", body="Критерии для ИС-21.")
-        self.draft(title="Практика 4 — JOIN", courseId="analytics", group="ПИ-22", body="Критерии для ПИ-22.")
+        first = self.draft(title="Практика 4 — JOIN", group="ИС-21", body="Критерии для ИС-21.")
+        second = self.draft(title="Практика 4 — JOIN", courseId="analytics", group="ПИ-22", body="Критерии для ПИ-22.")
         self.draft(title="Практика 40 — SQL")
         self.post("homework/save", {
             "id": str(uuid4()), "version": 0, "title": "Практика 4 — чужое задание", "courseId": "db",
@@ -835,24 +839,50 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                     "function": {"name": "find_homework", "arguments": dumps(args)}}]}
 
         with patch.object(LocalModel, "complete", side_effect=complete):
-            ctx = {"chatId": str(uuid4())}
+            ctx = {"chatId": str(uuid4()), "homeworkId": first["id"], "homeworkVersion": first["version"]}
             choices = self.post("ask", {**ctx, "question": "Проверь практику 4",
                                 "attachment": {"filename": "work.sql", "content": b64encode(b"SELECT 1;").decode()}})
             self.assertIn("ИС-21", choices["answer"])
             self.assertIn("ПИ-22", choices["answer"])
             self.assertNotIn("чужое", choices["answer"])
             self.assertNotIn("Практика 40", choices["answer"])
+            self.assertTrue(choices["homeworkReviewUnbound"])
             number = next(line.split(".", 1)[0] for line in choices["answer"].splitlines() if "ПИ-22" in line)
             ctx["attachmentId"] = choices["attachmentId"]
+            unbound = self.post("ask", {**ctx, "question": "Установи срок для ПИ-22 на 9 декабря 2030 в 12:00"})
+            self.assertIn(second["id"], [option["id"] for option in unbound["homeworkOptions"]])
+            self.assertNotIn("homeworkId", unbound)
             reviewed = self.post("ask", {**ctx, "question": number})
             self.assertIn("Для этого задания нужен второй запрос.", reviewed["answer"])
             self.assertIn("ПИ-22", reviewed["answer"])
             self.assertEqual(reviewed["attachmentId"], ctx["attachmentId"])
+            self.assertEqual((reviewed["homeworkId"], reviewed["homeworkVersion"]), (second["id"], second["version"]))
             clarified = self.post("ask", {**ctx, "question": "Какой второй запрос?"})
             self.assertIn("Для этого задания нужен второй запрос.", clarified["answer"])
             by_group = self.post("ask", {"chatId": str(uuid4()), "question": "Проверь практику 4 для ПИ-22",
                                 "attachment": {"filename": "work.txt", "content": b64encode(b"SELECT 1;").decode()}})
             self.assertIn("Для этого задания нужен второй запрос.", by_group["answer"])
+
+            # Even an older client can still send the first draft ID after selecting the second by number.
+            changed = self.post("ask", {**ctx, "question": "Установи срок сдачи на 9 декабря 2030 в 12:00"})
+            self.assertEqual(changed["homeworkId"], second["id"])
+            self.assertIsNone(self.post("homework/detail", {"id": first["id"]})["assignment"]["dueAt"])
+            ref = {"id": second["id"], "version": changed["homeworkVersion"]}
+            preview = self.post("homework/preview", ref)
+            self.assertEqual(preview["assignment"]["dueAt"], "2030-12-09T12:00:00+09:00")
+            published = self.post("homework/confirm", {**ref, "token": preview["token"]})["assignment"]
+            self.post("ask", {**ctx, "question": "Какой второй запрос?"})
+            refused = self.post("ask", {**ctx, "question": "Установи срок на 10 декабря 2030 в 14:00"})
+            self.assertEqual(refused["publicationId"], published["id"])
+            latest = self.post("homework/detail", {"id": second["id"]})["assignment"]
+            self.assertEqual((latest["dueAt"], latest["version"]), (published["dueAt"], published["version"]))
+            self.assertIsNone(self.post("homework/detail", {"id": first["id"]})["assignment"]["dueAt"])
+            # The cache can no longer establish which assignment the attachment was reviewing.
+            with patch.object(self.server.RequestHandlerClass.attachments, "clock", return_value=float("inf")):
+                expired = self.post("ask", {**ctx, "question": "Установи срок для ИС-21 на 11 декабря 2030 в 11:00"})
+            self.assertIn(first["id"], [option["id"] for option in expired["homeworkOptions"]])
+            self.assertNotIn("homeworkId", expired)
+            self.assertIsNone(self.post("homework/detail", {"id": first["id"]})["assignment"]["dueAt"])
 
     def test_chat_reviews_latest_available_homework_when_no_assignment_is_named(self):
         self.draft(title="Предыдущее задание")

@@ -117,6 +117,7 @@ def resolve_draft_target(catalog, payload, homework_action, *, kind="assignment"
         options.append({"id": row["id"], "version": row["version"], "label": label})
     unique_option_labels(options, "id")
     choice = payload.get("homeworkChoice")
+    require_choice = payload.get("homeworkReviewUnbound") is True
     if choice is not None:
         if not isinstance(choice, dict) or not isinstance(choice.get("id"), str) or type(choice.get("version")) is not int:
             raise AccountError("Выберите черновик из списка.")
@@ -128,7 +129,7 @@ def resolve_draft_target(catalog, payload, homework_action, *, kind="assignment"
             message += " Выберите актуальную версию."
     elif options:
         scoped = any((scope["subjectId"], source_ids, groups, course_ids, topic, lesson))
-        if len(options) == 1 and scoped and len(groups) <= 1 and len(course_ids) <= 1:
+        if len(options) == 1 and scoped and not require_choice and len(groups) <= 1 and len(course_ids) <= 1:
             return {"id": options[0]["id"], "version": options[0]["version"]}, None
         message = "Выберите черновик, к которому относится команда."
         if len(drafts) > len(options):
@@ -139,7 +140,7 @@ def resolve_draft_target(catalog, payload, homework_action, *, kind="assignment"
         message = ("Сначала подготовьте черновик или выберите существующий в разделе заданий. "
                    "По указанным условиям черновиков не найдено.")
         sources = result["sources"]
-        if kind == "assignment" and (sources or lesson):
+        if not require_choice and kind == "assignment" and (sources or lesson):
             course = sources[0]["course_id"] if sources else lesson["course_id"]
             recipients = {row["group"] for row in courses if row["id"] == course and row.get("group")
                           and (not groups or row["group"] in groups)}

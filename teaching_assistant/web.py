@@ -373,6 +373,20 @@ class Handler(BaseHTTPRequestHandler):
         question = payload["question"]
         now = server_time(self.request_clock())
         identifier, version = payload.get("homeworkId"), payload.get("homeworkVersion")
+        # Older clients may send a draft from earlier in the chat after reviewing a different assignment.
+        if payload.get("chatId") and payload.get("attachmentId"):
+            scope = catalog.token_hash, self.headers.get("X-Account-Id"), _chat_id(payload["chatId"])
+            review = self.attachments.review_context(scope, payload["attachmentId"])
+            if review.get("attachmentExpired"):
+                # With no selected assignment, cited course material can still resolve a new draft.
+                if identifier or not payload.get("materialContext"):
+                    payload = {**payload, "homeworkReviewUnbound": True}
+            elif review.get("homeworkReviewUnbound"):
+                payload = {**payload, "homeworkReviewUnbound": True}
+            elif review and (review["homeworkId"] != identifier or version is None):
+                identifier, version = review["homeworkId"], review["homeworkVersion"]
+        if payload.get("homeworkReviewUnbound") is True:
+            identifier = version = None
         creating = None
         if not identifier or payload.get("homeworkChoice") is not None:
             target, result = resolve_draft_target(catalog, payload, self.homework_action,
@@ -555,6 +569,9 @@ class Handler(BaseHTTPRequestHandler):
                 response = discuss_attachment(doc, question, display_name, model, day, review=review, homework=homework)
                 if response is not None:
                     doc.reviewing = review
+                    if review:
+                        doc.reviewed_homework = homework.reference if homework else None
+                        response.update(doc.homework_context())
                     doc.remember(question, response["answer"])
                     response["attachmentId"] = key
                 return response

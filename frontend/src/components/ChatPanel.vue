@@ -135,7 +135,7 @@ function normalized(text) {
 }
 
 function citedMaterial(message, previous) {
-  if (message?.role !== "assistant") return;
+  if (message?.role !== "assistant" || message.homeworkReviewUnbound) return;
   const ids = [...new Set((message.sources || []).map(source => source.source_id).filter(id => typeof id === "string" && id.trim()))];
   if (!ids.length) return message.materialContext;
   const question = message.question || (previous?.role === "user" ? previous.text : undefined);
@@ -200,12 +200,14 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     }));
 
   if (modelId.value) chat.modelId = modelId.value;
-  const lastHomework = chat.messages.findLast(message => message.homeworkId || Array.isArray(message.homeworkOptions)
+  const lastHomework = chat.messages.findLast(message => message.homeworkId || message.homeworkReviewUnbound || Array.isArray(message.homeworkOptions)
     || Array.isArray(message.announcementOptions) || citedMaterial(message));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
-    homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
+    homeworkRequestId: crypto.randomUUID(),
+    ...(lastHomework?.homeworkId ? { homeworkId: lastHomework.homeworkId,
+      homeworkVersion: lastHomework.homeworkVersion ?? lastHomework.homeworkPreviewVersion } : {}),
     ...((file || attachmentId) && last?.homeworkId ? { attachmentHomeworkId: last.homeworkId } : {}),
-    homeworkVersion: lastHomework?.homeworkVersion ?? lastHomework?.homeworkPreviewVersion,
+    ...(attachmentId && last?.homeworkReviewUnbound ? { homeworkReviewUnbound: true } : {}),
     ...(!file && !choice && last?.homeworkId && last.homeworkDeadlinePrompt ? { homeworkDeadlinePrompt: last.homeworkDeadlinePrompt } : {}),
     ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
     ...(scheduleOption ? { scheduleChoice: { courseId: scheduleOption.courseId, lessonId: scheduleOption.lessonId } } : {}),

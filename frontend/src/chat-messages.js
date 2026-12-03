@@ -45,7 +45,8 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     ...(typeof calendar.scheduleLesson?.id === "string" && calendar.scheduleLesson.id.length > 0
       && calendar.scheduleLesson.id.length <= 180 && /^\d{4}-\d{2}-\d{2}$/u.test(calendar.scheduleLesson.day)
       ? { scheduleLesson: { id: calendar.scheduleLesson.id, day: calendar.scheduleLesson.day } } : {}),
-    ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
+    ...(calendar.homeworkReviewUnbound === true ? { homeworkReviewUnbound: true } : {}),
+    ...(calendar.homeworkReviewUnbound !== true && typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
       ? { homeworkId: calendar.homeworkId } : {}),
     ...(calendar.homeworkKind === "announcement" ? { homeworkKind: "announcement" } : {}),
     ...(Array.isArray(calendar.announcementOptions) ? { announcementOptions: calendar.announcementOptions.filter(option =>
