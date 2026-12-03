@@ -18,6 +18,7 @@ from .account_errors import AccountError
 from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
 from .chat_records import CHAT_ROWS, chat_record as _chat, owned_chat as _owned_chat, presentation_record
 from .db import connect
+from .homework_store import HOMEWORK_ACTIONS
 from .memory import observe_memories
 from .presentation_store import PRESENTATION_ACTIONS
 
@@ -250,6 +251,7 @@ def _save_chat(db, owner, data):
 
 
 _OWNED_ACTIONS = {
+    **HOMEWORK_ACTIONS,
     **PRESENTATION_ACTIONS,
     "observe_memories": observe_memories,
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,

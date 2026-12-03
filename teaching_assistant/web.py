@@ -31,6 +31,7 @@ from .demo import DEMO_DAY
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
+from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requested_due, wants_draft
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, ModelDirectory, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
@@ -43,6 +44,7 @@ from .schedule_import import import_schedule, read_attachment
 STATIC = Path(__file__).with_name("static") / "dist"
 IMPORT_SLOTS = BoundedSemaphore(2)
 EXPORT_SLOTS = BoundedSemaphore(2)
+HOMEWORK_SLOTS = BoundedSemaphore(2)
 logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -298,6 +300,42 @@ class Handler(BaseHTTPRequestHandler):
             token = None
         return PostgresCatalog(database_url(), token)
 
+    def homework_action(self, action, payload):
+        state, _ = AccountStore(database_url()).request(
+            "homework_" + action, session_token(self.headers), payload, self.headers.get("X-Account-Id"))
+        return state
+
+    def homework_turn(self, catalog, payload, select_model):
+        catalog.calendar_display_name(self.headers.get("X-Account-Id"))
+        question = payload["question"]
+        if payload.get("homeworkId") and PUBLISH.search(question) and not wants_draft(question):
+            draft = self.homework_action("detail", {"id": payload["homeworkId"]})["assignment"]
+            deadline = requested_due(question)
+            if deadline and not draft["publicationId"] and draft["dueAt"] != deadline:
+                draft = self.homework_action("save", {**draft, "dueAt": deadline})["assignment"]
+            return {"answer": "Откройте задание и проверьте предпросмотр перед публикацией.",
+                    "sources": [], "homeworkId": draft["id"]}
+        day = selected_day(payload.get("day", server_time(self.clock_mode).date().isoformat()))
+        if not HOMEWORK_SLOTS.acquire(blocking=False):
+            raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
+        try:
+            return draft_reply(catalog, payload, select_model(), day.isoformat(),
+                               lambda data: self.homework_action("generated", data)["assignment"])
+        finally:
+            HOMEWORK_SLOTS.release()
+
+    def analyze_homework(self, payload):
+        draft = self.homework_action("detail", {"id": payload.get("id")})["assignment"]
+        if type(payload.get("version")) is not int or draft["version"] != payload["version"]:
+            raise AccountError("Задание изменилось. Откройте актуальную версию.", 409, "homework_conflict",
+                               assignment=draft)
+        if not HOMEWORK_SLOTS.acquire(blocking=False):
+            raise AccountError("Сейчас проверяются другие работы. Повторите запрос чуть позже.", 429)
+        try:
+            return {"review": analyze(draft, payload, self.models.select(payload.get("model", "demo")))}
+        finally:
+            HOMEWORK_SLOTS.release()
+
     def read_memory(self, subject_id):
         try:
             return self.catalog().memory_context(subject_id, expected_owner=self.headers["X-Account-Id"])
@@ -491,7 +529,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         importing = path == "/api/calendar/import"
         exporting = path == "/api/presentations/export"
-        if not importing and not exporting and path not in ("/api/ask", "/api/presentations/generate", "/api/presentation-chats/turn"):
+        if not importing and not exporting and path not in (
+            "/api/ask", "/api/presentations/generate", "/api/presentation-chats/turn", "/api/homework/analyze",
+        ):
             self.json_reply(404, {"error": "Страница не найдена."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -500,7 +540,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             limit = {"/api/calendar/import": 1450000, "/api/ask": 1450000,
-                     "/api/presentations/export": 512 * 1024}.get(path, 16384)
+                     "/api/presentations/export": 512 * 1024, "/api/homework/analyze": 128 * 1024}.get(path, 16384)
             if not 0 < size <= limit:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
                 return
@@ -524,6 +564,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Ожидается объект JSON.")
             if path == "/api/presentation-chats/turn":
                 self.json_reply(200, self.run_presentation_turn(payload))
+                return
+            if path == "/api/homework/analyze":
+                self.json_reply(200, self.analyze_homework(payload))
                 return
             if exporting:
                 if not self.catalog().has_active_session():
@@ -565,6 +608,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif size > 16384:
                 self.json_reply(413, {"error": "Проверьте размер запроса."})
+                return
+            if not has_attachment and pasted is None and self.headers.get("X-Account-Id") and homework_intent(
+                payload.get("question"), payload.get("homeworkId"),
+            ):
+                self.json_reply(200, self.homework_turn(catalog, payload, select_model))
                 return
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
             result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
