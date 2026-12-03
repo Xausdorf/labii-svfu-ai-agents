@@ -62,6 +62,13 @@ def matching_fragments(fragments, terms: set[str]) -> list[dict[str, str]]:
 class CourseCatalog(Protocol):
     def list_courses(self) -> list[dict[str, str]]: ...
     def list_materials(self) -> list[dict[str, str]]: ...
+
+    def get_source(self, source_id: str) -> dict[str, str] | None:
+        return next((row for row in self.list_materials() if row["source_id"] == source_id), None)
+
+    def has_visible_sources(self, source_ids) -> bool:
+        return {row["source_id"] for row in self.list_materials()}.issuperset(source_ids)
+
     def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]: ...
     def schedule_between(self, start: date, end: date, *, course_id: str | None = None,
                          group: str | None = None) -> list[dict[str, str]]: ...
@@ -194,7 +201,7 @@ def course_tools(catalog: CourseCatalog, *, on_search=None) -> tuple[Tool, ...]:
         parameters={
             "type": "object",
             "properties": {
-                "course_id": {"type": "string", "description": "Идентификатор курса из расписания."},
+                "course_id": {"type": "string", "description": "Идентификатор курса из расписания или активного предмета."},
                 "query": {"type": "string", "description": "Точные слова из материала, например JOIN."},
             },
             "required": ["course_id", "query"],

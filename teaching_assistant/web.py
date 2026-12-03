@@ -164,7 +164,7 @@ def chat_history(value: object) -> list[dict[str, str]]:
 
 
 def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
-        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None,
+        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None, load_material_course=None,
         select_model: Callable[[], LocalModel | None] | None = None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
@@ -200,8 +200,13 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     if model:
         memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
         if not slides or save_presentation is None:
+            context = {}
+            if load_material_course and "материал" in words and not group and not schedule and payload.get("subjectId"):
+                material_course = load_material_course(payload["subjectId"])
+                if material_course:
+                    context["material_course"] = material_course
             result = model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
-                               memories=memories)
+                               memories=memories, **context)
             if not slides and schedule is None:
                 result["answer"] = render_source_links(result["answer"], result.get("sources", ()), origin=origin)
             return result
@@ -487,27 +492,25 @@ class Handler(BaseHTTPRequestHandler):
         artifact = self.presentations.get(key, catalog.token_hash)
         if artifact is not None and (catalog.token_hash is None or catalog.has_active_session()):
             content, source_ids = artifact
-            visible = {item["source_id"] for item in catalog.list_materials()}
-            if visible.issuperset(source_ids):
+            if catalog.has_visible_sources(source_ids):
                 self.reply(200, content, PPTX_MIME, attachment="presentation.pptx")
                 return
         self.json_reply(404, {"error": "Презентация недоступна. Создайте её заново в чате."})
 
     def serve_material(self, query):
         source = parse_qs(query).get("source", [])
-        if len(source) == 1:
-            for item in self.catalog().list_materials():
-                if item["source_id"] == source[0]:
-                    title, section, text = (escape(item[key]) for key in ("document", "section", "text"))
-                    page = (f'<!doctype html><html lang="ru"><meta charset="utf-8">'
-                            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-                            f'<title>{section} — {title}</title>'
-                            '<style>body{max-width:46rem;margin:3rem auto;padding:0 1rem;'
-                            'font:1.125rem/1.65 system-ui;color:#142e2a}p{white-space:pre-wrap}</style>'
-                            f'<main><header>{title}</header><h1>{section}</h1><p>{text}</p>'
-                            '<a href="/">Открыть ассистента</a></main></html>')
-                    self.reply(200, page.encode("utf-8"), "text/html; charset=utf-8")
-                    return
+        item = self.catalog().get_source(source[0]) if len(source) == 1 else None
+        if item:
+            title, section, text = (escape(item[key]) for key in ("document", "section", "text"))
+            page = (f'<!doctype html><html lang="ru"><meta charset="utf-8">'
+                    f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                    f'<title>{section} — {title}</title>'
+                    '<style>body{max-width:46rem;margin:3rem auto;padding:0 1rem;'
+                    'font:1.125rem/1.65 system-ui;color:#142e2a}p{white-space:pre-wrap}</style>'
+                    f'<main><header>{title}</header><h1>{section}</h1><p>{text}</p>'
+                    '<a href="/">Открыть ассистента</a></main></html>')
+            self.reply(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
         retry_link = ""
         if len(source) == 1:
             href = escape(material_url("", source[0]), quote=True)
@@ -687,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
             result = ask(catalog, payload, model, clock_mode=self.request_clock(payload["model"]), origin=origin,
                          select_model=None if has_attachment or pasted is not None else select_model,
-                         load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
+                         load_memories=load_memories, load_material_course=getattr(catalog, "subject_material_course", None),
+                         save_presentation=lambda content, ids: self.presentations.save(
                              catalog.token_hash, content, ids))
             if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):
                 self.observe_turn(payload, model, received_at)

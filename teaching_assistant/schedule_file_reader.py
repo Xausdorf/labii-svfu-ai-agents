@@ -46,7 +46,7 @@ def _vertical_merges(sheet):
     return merged
 
 
-def _decode_text(data):
+def decode_text(data):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         text = data.decode("utf-16")
     else:
@@ -79,9 +79,8 @@ def _ocr(image):
         return api.GetUTF8Text()
 
 
-def _pdf_rows(data):
+def _pdf_document(data):
     from pypdf import PdfReader
-    import pypdfium2 as pdfium
 
     if not data.startswith(b"%PDF-"):
         raise FileProblem("Файл не удалось прочитать как PDF.")
@@ -90,6 +89,25 @@ def _pdf_rows(data):
         raise FileProblem("Сохраните копию PDF без защиты паролем.")
     if len(document.pages) > 40:
         raise FileProblem("Разделите PDF на части до 40 страниц.")
+    return document
+
+
+def _pdf_text(data):
+    pages, size = [], 0
+    for page in _pdf_document(data).pages:
+        text = page.extract_text().strip()
+        if text:
+            pages.append(text)
+            size += len(text) + 2
+            if size > 80_002:
+                raise FileProblem("Разделите материал на файлы до 80 000 символов.")
+    return "\n\n".join(pages)
+
+
+def _pdf_rows(data):
+    import pypdfium2 as pdfium
+
+    document = _pdf_document(data)
     scans = 0
     with pdfium.PdfDocument(data) as renderable:
         for number, page in enumerate(document.pages, 1):
@@ -182,7 +200,7 @@ def _xls_rows(data):
 
 def _table_rows(data, kind):
     if kind in {"txt", "md"}:
-        yield from _lines(_decode_text(data), "Текст", wrap=True)
+        yield from _lines(decode_text(data), "Текст", wrap=True)
         return
     if kind in {"png", "jpg", "jpeg", "webp"}:
         from PIL import Image, ImageOps
@@ -195,7 +213,7 @@ def _table_rows(data, kind):
             yield from _lines(_ocr(ImageOps.exif_transpose(image)), "Изображение")
         return
     if kind in {"csv", "tsv"}:
-        text = _decode_text(data)
+        text = decode_text(data)
         delimiters = ";\t,|"
         try:
             delimiter = csv.Sniffer().sniff(text[:8192], delimiters=delimiters).delimiter
@@ -276,7 +294,7 @@ def _read(data, kind):
     return rows
 
 
-def read_rows(data: bytes, kind: str) -> list:
+def _run_reader(data: bytes, kind: str) -> dict:
     worker_env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TMPDIR", "TMP", "TEMP") if key in os.environ}
     worker_env["OMP_THREAD_LIMIT"] = "1"
     try:
@@ -289,7 +307,15 @@ def read_rows(data: bytes, kind: str) -> list:
     value = json.loads(result.stdout)
     if "error" in value:
         raise ValueError(value["error"])
-    return value["rows"]
+    return value
+
+
+def read_rows(data: bytes, kind: str) -> list:
+    return _run_reader(data, kind)["rows"]
+
+
+def read_pdf_text(data: bytes) -> str:
+    return _run_reader(data, "pdf-text")["text"]
 
 
 if __name__ == "__main__":
@@ -298,7 +324,8 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (384 * MAX_BYTES, 384 * MAX_BYTES))
         resource.setrlimit(resource.RLIMIT_CPU, (25, 26))
     try:
-        output = {"rows": _read(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])}
+        content, kind = sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1]
+        output = {"text": _pdf_text(content)} if kind == "pdf-text" else {"rows": _read(content, kind)}
     except FileProblem as error:
         output = {"error": str(error)}
     except Exception:

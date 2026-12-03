@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from .account_errors import AccountError
 from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
 from .chat_records import CHAT_ROWS, chat_record as _chat, owned_chat as _owned_chat, presentation_record
+from .course_materials import MATERIAL_ACTIONS, authorize_upload, prepare_upload
 from .db import connect
 from .homework_store import HOMEWORK_ACTIONS
 from .homework_submissions import SUBMISSION_ACTIONS
@@ -255,6 +256,7 @@ def _save_chat(db, owner, data):
 
 
 _OWNED_ACTIONS = {
+    **MATERIAL_ACTIONS,
     **HOMEWORK_ACTIONS,
     **SUBMISSION_ACTIONS,
     **PRESENTATION_ACTIONS,
@@ -278,6 +280,10 @@ class AccountStore:
         if not isinstance(data, dict):
             raise AccountError("Ожидается объект JSON.")
         key = session_key(token)
+        if action == "materials_upload":
+            with self.connect() as db:
+                course = authorize_upload(db, key, expected_owner, data)
+            data = prepare_upload(course, data)
         with self.connect() as db:
             session = db.execute("""SELECT owner, guest_owner FROM sessions
                 WHERE token_hash = %s AND expires > now() FOR UPDATE""", (key,)).fetchone()
@@ -299,6 +305,8 @@ class AccountStore:
                     profile = db.execute("SELECT login FROM profiles WHERE id=%s FOR UPDATE", (owner,)).fetchone()
                     if (action in HOMEWORK_ACTIONS or action in SUBMISSION_ACTIONS) and profile["login"] is None:
                         raise AccountError("Войдите в аккаунт, чтобы открыть задания.", 401, "login_required")
+                    if action in MATERIAL_ACTIONS and profile["login"] is None:
+                        raise AccountError("Войдите в аккаунт, чтобы открыть материалы курса.", 401, "login_required")
                     return _OWNED_ACTIONS[action](db, owner, data), None
                 if action == "profile":
                     name = _text(data.get("displayName"), "Имя", 80)

@@ -5,6 +5,7 @@ import ChatSidebar from "./components/ChatSidebar.vue";
 import AppearanceControls from "./components/AppearanceControls.vue";
 import AccountView from "./components/AccountView.vue";
 import HistoryActionDialog from "./components/HistoryActionDialog.vue";
+import CourseMaterials from "./components/CourseMaterials.vue";
 import HomeworkWorkspace from "./components/HomeworkWorkspace.vue";
 import ScheduleCalendar from "./components/ScheduleCalendar.vue";
 import PresentationLibrary from "./components/PresentationLibrary.vue";
@@ -84,7 +85,7 @@ const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
 const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
-const subjectHeader = computed(() => screen.value !== "account" && activeSubject.value);
+const subjectHeader = computed(() => ["chat", "homework"].includes(screen.value) && activeSubject.value);
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
@@ -257,14 +258,14 @@ function restoreRoute() {
   const view = params.get("view");
   homeworkId.value = view === "homework" ? params.get("assignment") || "" : "";
   homeworkReviewOpen.value = Boolean(homeworkId.value) && params.get("review") === "1";
-  screen.value = view === "homework" && profile.value.guest ? "account" : ["account", "homework"].includes(view) ? view : "chat";
+  screen.value = view === "homework" && profile.value.guest ? "account" : ["account", "homework", "materials"].includes(view) ? view : "chat";
   writeRoute("replaceState");
 }
 
 async function focusView() {
   if (drawer.value?.open) closeDrawer();
   await nextTick();
-  const heading = document.querySelector({ account: "#account-heading", homework: "#homework-heading", chat: ".chat-panel h1" }[screen.value]);
+  const heading = document.querySelector({ account: "#account-heading", homework: "#homework-heading", materials: "#materials-heading", chat: ".chat-panel h1" }[screen.value]);
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
@@ -305,7 +306,7 @@ function navigate(target, id, openReview = false) {
   else if (target === "chat" && id) history.select(id);
   homeworkId.value = target === "homework" ? id || "" : "";
   homeworkReviewOpen.value = target === "homework" && Boolean(id) && openReview;
-  screen.value = ["account", "homework"].includes(target) ? target : "chat";
+  screen.value = ["account", "homework", "materials"].includes(target) ? target : "chat";
   writeRoute("pushState");
   return focusView();
 }
@@ -314,6 +315,7 @@ function navigate(target, id, openReview = false) {
 watch(() => active.value?.id, () => writeRoute("replaceState"));
 watch([screen, chatTitle, activeSubject], () => {
   const name = screen.value === "account" ? "Личный кабинет" : screen.value === "homework" ? "Задания"
+    : screen.value === "materials" ? "Материалы курса"
     : chatTitle.value || activeSubject.value?.name || "Новый чат";
   document.title = name + " · Ассистент преподавателя";
 }, { immediate: true });
@@ -439,10 +441,10 @@ onUnmounted(() => {
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
-        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest" :collapsed="!desktopOpen"
+        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest" :is-materials="screen === 'materials'" show-materials :collapsed="!desktopOpen"
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
-        @account="navigate('account')" @open-homework="navigate('homework')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
+        @account="navigate('account')" @open-homework="navigate('homework')" @open-materials="navigate('materials')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
     </div>
     <dialog v-if="narrow && profile" id="chat-sidebar" ref="drawer" class="mobile-drawer" aria-label="История и личный кабинет"
       @close="drawerOpen = false" @click.self="closeDrawer">
@@ -450,10 +452,10 @@ onUnmounted(() => {
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
-        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest"
+        :is-account="screen === 'account'" :is-homework="screen === 'homework'" :show-homework="!profile.guest" :is-materials="screen === 'materials'" show-materials
         :display-name="profile.guest ? '' : profile.displayName"
         v-on="sidebarActions"
-        @account="navigate('account')" @open-homework="navigate('homework')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
+        @account="navigate('account')" @open-homework="navigate('homework')" @open-materials="navigate('materials')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="closeDrawer" />
     </dialog>
     <main class="workspace" aria-label="Помощник преподавателя вуза">
       <header class="workspace-bar" :class="{ 'subject-bar glass-surface': subjectHeader }"
@@ -475,6 +477,9 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
+      <CourseMaterials v-else-if="screen === 'materials' && profile" :key="profile.id" :guest="profile.guest"
+        :subjects="subjects" :subject-id="activeSubject?.id"
+        :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
         :selected="homeworkId" :review-on-open="homeworkReviewOpen" :subject="activeSubject" :courses="workspace.courses"
         :models="workspace.mode === 'local' ? directory?.models || [] : []"

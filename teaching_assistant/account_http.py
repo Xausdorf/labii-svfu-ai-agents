@@ -23,6 +23,7 @@ ACTIONS = {
     "/api/presentation-chats/create": "create_presentation_chat",
     "/api/presentation-chats/save": "save_presentation_slides",
     "/api/presentation-chats/move": "move_presentation_chat",
+    **{"/api/course-materials/" + action: "materials_" + action for action in ("list", "detail", "upload")},
     **{"/api/homework/" + name: "homework_" + name.replace("-", "_") for name in (
         "list", "detail", "save", "preview", "cancel", "confirm", "get-review", "save-review",
         "links", "create-link", "revoke-link", "submission",
@@ -81,7 +82,7 @@ def _payload(handler, action):
     size = int(handler.headers.get("Content-Length", "0"))
     limits = {"save": MAX_CHAT_BYTES + 16 * 1024, "apply_calendar": 1024 * 1024,
               "save_presentation_slides": MAX_CHAT_BYTES, "create_presentation_chat": 16384,
-              "homework_save": 64 * 1024, "homework_save_review": 256 * 1024}
+              "materials_upload": 1450000, "homework_save": 64 * 1024, "homework_save_review": 256 * 1024}
     limit = limits.get(action, 8192)
     if not 0 < size <= limit:
         raise AccountError("Проверьте размер запроса.", 413)
