@@ -16,14 +16,14 @@ from teaching_assistant.local_model import LocalModel, ModelDirectory
 from web_fixture import WebWorkflowTestCase
 
 
-def model_draft(content):
+def model_draft(content, *, include_lesson_plan=True, rejected_versions=()):
     """Emulate tool selection and read actual tool results returned by the HTTP handler."""
     def complete(messages, tools, **kwargs):
         assert kwargs["require_tool"]
         assert {t["function"]["name"] for t in tools} == {"get_schedule", "search_course", "save_draft"}
         results = [loads(m["content"]) for m in messages if m["role"] == "tool"]
         if not results:
-            name, args = "get_schedule", {}
+            name, args = "get_schedule", {"include_lesson_plan": include_lesson_plan}
         elif len(results) == 1:
             lesson = results[0]
             assert "room" not in lesson
@@ -31,12 +31,21 @@ def model_draft(content):
         else:
             lesson = results[0]
             assert isinstance(results[1]["sources"], list)
-            minutes = lesson["duration_minutes"]
-            name, args = "save_draft", {
-                **content, "lesson_id": lesson["id"], "learningOutcomes": ["объяснить результат упражнения"],
-                "plan": [{"title": "Разбор примера", "activity": "Сопоставить результаты с примером.", "minutes": 15},
-                         {"title": "Практика", "activity": content["body"], "minutes": minutes - 15}],
-            }
+            fields = next(tool["function"]["parameters"]["properties"] for tool in tools
+                          if tool["function"]["name"] == "save_draft")
+            assert ("duration_minutes" in lesson) == include_lesson_plan
+            assert ("plan" in fields) == ("learningOutcomes" in fields) == include_lesson_plan
+            name, args = "save_draft", {**content, "lesson_id": lesson["id"]}
+            failures = sum("error" in result for result in results)
+            if failures < len(rejected_versions):
+                args.update(rejected_versions[failures])
+            if include_lesson_plan:
+                minutes = lesson["duration_minutes"]
+                args.update(
+                    learningOutcomes=["объяснить результат упражнения"],
+                    plan=[{"title": "Разбор примера", "activity": "Сопоставить результаты с примером.", "minutes": 15},
+                          {"title": "Практика", "activity": "Обсудить решения в группе.", "minutes": minutes - 15}],
+                )
         return {"role": "assistant", "content": None, "tool_calls": [{"id": f"step-{len(results)}", "type": "function",
                 "function": {"name": name, "arguments": dumps(args, ensure_ascii=False)}}]}
     return complete
@@ -347,6 +356,76 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         edited = self.post("homework/save", {**assignment, "title": "Подготовка к занятию"})["assignment"]
         self.assertEqual(edited["plan"], assignment["plan"])
 
+    def test_homework_retries_teacher_agenda_and_missing_rubric_before_persisting(self):
+        lesson = self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
+            "course": "Физика жидкостей", "group": "Ф-31", "topic": "Температура воды",
+            "start": "2026-12-03T09:00:00+09:00", "end": "2026-12-03T10:30:00+09:00"})
+        body = ("Измеряйте температуру воды каждые 10 минут. Постройте график и обоснуйте, "
+                "на каком участке вода остывала быстрее всего.")
+        criteria = [{"title": "График построен по измерениям студента", "max": 4},
+                    {"title": "Вывод подкреплён сравнением двух участков", "max": 3}]
+        valid = {"title": "Остывание воды", "body": body, "format": "Отчёт с таблицей и графиком", "criteria": criteria}
+        agenda = "\n\nЭтапы (минуты, сумма 90):\n1. Разбор цели — 15 мин.\n2. Обсуждение на паре — 75 мин."
+        for include_plan, request in ((False, "Составь домашнее задание"), (True, "Составь план практики и домашнее задание")):
+            with self.subTest(include_plan=include_plan):
+                invalid = [{"body": body + agenda}, {"criteria": []}, {"format": "Оформите отчёт в течение занятия."}]
+                with patch.object(LocalModel, "complete", side_effect=model_draft(
+                        valid, include_lesson_plan=include_plan, rejected_versions=invalid)):
+                    reply = self.post("ask", {"question": request + " по теме «Температура воды» для Ф-31",
+                                              "model": ClassroomFixtureModel.identifier, "day": "2026-12-03"})
+                self.assertIn("homeworkId", reply, reply)
+                assignment = self.post("homework/detail", {"id": reply["homeworkId"]})["assignment"]
+                self.assertEqual(assignment["lessonId"], lesson["id"])
+                self.assertEqual(assignment["body"], body)
+                self.assertEqual(assignment["format"], valid["format"])
+                self.assertEqual(assignment["criteria"], criteria)
+                self.assertIn("Сверьте шкалу перед публикацией", reply["answer"])
+                self.assertNotIn("Источник критериев", reply["answer"])
+                self.assertIn("Черновик домашнего задания", reply["answer"])
+                self.assertIsNone(assignment["dueAt"])
+                self.assertIsNone(assignment["publicationId"])
+                self.assertEqual(bool(assignment.get("plan")), include_plan)
+                self.assertEqual(bool(assignment.get("learningOutcomes")), include_plan)
+                self.assertEqual("План занятия" in reply["answer"], include_plan)
+                self.assertEqual([e["status"] for e in reply["trace"] if e["tool"] == "save_draft"],
+                                 ["invalid_arguments", "invalid_arguments", "invalid_arguments", "ok"])
+        self.assertEqual(len(self.post("homework/list", {})["assignments"]), 2)
+
+    def test_source_controls_homework_rubric_and_deliverables_in_both_student_fields(self):
+        sql_body = ("Напишите INNER JOIN и LEFT JOIN к одним таблицам. В комментариях к запросам объясните, "
+                    "какие строки встречаются только во втором результате.")
+        csv_body = ("Сдайте в CSV результат SQL JOIN таблиц продаж и товаров по ключам products.id и sales.item_id "
+                    "по данным из исходного файла raw.xlsx.")
+        unofficial_rubric = ("\nКритерии (максимум 10 баллов): INNER JOIN — 4 балла, LEFT JOIN — 4 балла, "
+                             "пояснение — 2 балла.")
+        proposed = [{"title": "Соединение по идентификатору товара", "max": 4}]
+        source_rubric = [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]
+        for group, body, file_format, invalid, rubric in (
+            ("ИС-21", sql_body, ".sql", [{"body": sql_body + unofficial_rubric},
+                                        {"format": "SQL-файл (.sql) + текстовый отчёт до 200 слов."}], source_rubric),
+            ("ПИ-22", csv_body, "CSV", [{"body": csv_body + " Отдельно приложите запрос в файле query.txt."},
+                                       {"body": csv_body + " Сдайте CSV и приложите исходный файл raw.xlsx."}], proposed),
+        ):
+            with self.subTest(group=group):
+                valid = {"title": "Соединение таблиц", "body": body, "format": file_format, "criteria": rubric}
+                with patch.object(LocalModel, "complete", side_effect=model_draft(
+                        valid, include_lesson_plan=False, rejected_versions=invalid)):
+                    reply = self.post("ask", {"question": f"Составь домашнее задание по JOIN для {group}",
+                                              "model": ClassroomFixtureModel.identifier, "day": "2026-12-02"})
+                self.assertIn("homeworkId", reply, reply)
+                self.assertEqual([e["status"] for e in reply["trace"] if e["tool"] == "save_draft"],
+                                 ["invalid_arguments"] * len(invalid) + ["ok"])
+                draft = self.post("homework/detail", {"id": reply["homeworkId"]})["assignment"]
+                self.assertEqual(draft["version"], 1)
+                self.assertEqual(draft["body"], body)
+                self.assertEqual(draft["criteria"], rubric)
+                self.assertIn(file_format.casefold(), draft["format"].casefold())
+                for forbidden in ("4 балла, left join", "текстовый отчёт", "query.txt"):
+                    self.assertNotIn(forbidden, reply["answer"].casefold())
+                    self.assertNotIn(forbidden, draft["format"].casefold())
+                self.assertIsNone(draft["publicationId"])
+        self.assertEqual(len(self.post("homework/list", {})["assignments"]), 2)
+
     def test_chat_draft_and_review(self):
         chat = {"question": "Подготовь практику по JOIN для ИС-21", "model": ClassroomFixtureModel.identifier, "day": "2026-12-02",
                 "homeworkRequestId": str(uuid4())}
@@ -425,7 +504,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "course": "Базы данных", "group": "ИС-21", "topic": "Нормализация",
             "start": "2026-12-07T10:00:00+09:00", "end": "2026-12-07T11:05:00+09:00"})
         condition = {"title": "Нормализация", "body": "Разложите таблицу на две и укажите ключи.",
-                     "format": "", "criteria": []}
+                     "format": "", "criteria": [{"title": "Определены ключи таблиц", "max": 3}]}
         with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
             LocalModel, "complete", side_effect=model_draft(condition),
         ):
@@ -556,7 +635,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(set(choices), {"db/practicum#practice-4", pdf_id})
         submitted_format = "Отчёт в формате PDF, до двух страниц"
         model = model_draft({"title": "Сравнение JOIN", "body": "Выполните два запроса и сравните результаты.",
-                             "format": submitted_format, "criteria": []})
+                             "format": submitted_format, "criteria": [{"title": "Сопоставлены результаты", "max": 4}]})
         with patch.object(LocalModel, "complete", side_effect=model):
             saved = self.post("ask", {**prompt, "homeworkLesson": choices[pdf_id]["lesson"], "homeworkSource": pdf_id})
         detail = self.post("homework/detail", {"id": saved["homeworkId"]})
