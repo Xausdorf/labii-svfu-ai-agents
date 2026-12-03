@@ -277,15 +277,17 @@ def _extract_free_text(rows, teacher, model, warnings):
     return result
 
 
-def read_attachment(payload: dict) -> list:
+def read_attachment(payload: dict, *, allow_sql=False) -> list:
     if not isinstance(payload, dict):
         raise ValueError("Приложите файл.")
     filename, content = payload.get("filename"), payload.get("content")
     if not isinstance(filename, str) or len(filename) > 255 or not isinstance(content, str):
         raise ValueError("Приложите файл расписания.")
     kind = Path(filename).suffix.lower().lstrip(".")
-    if kind not in FILE_TYPES:
-        raise ValueError("Поддерживаются Excel, CSV, TSV, PDF, Word (.docx), текст, PNG, JPEG и WebP.")
+    sql_file = allow_sql and filename.casefold().endswith(".sql")
+    if kind not in FILE_TYPES and not sql_file:
+        formats = "Excel, CSV, TSV, PDF, Word (.docx), текст, PNG, JPEG, WebP"
+        raise ValueError(f"Поддерживаются {formats}{', SQL' if allow_sql else ''}.")
     if not 0 < len(content) <= 4 * ((MAX_BYTES + 2) // 3):
         raise ValueError("Приложите непустой файл размером до 1 МиБ.")
     try:
@@ -294,6 +296,17 @@ def read_attachment(payload: dict) -> list:
         raise ValueError("Не удалось прочитать вложение. Выберите файл повторно.") from None
     if not 0 < len(data) <= MAX_BYTES:
         raise ValueError("Приложите непустой файл размером до 1 МиБ.")
+    if sql_file:
+        if len(data) > 64000 or len(filename) > 180:
+            raise ValueError("Выберите файл .sql размером до 64 КБ с именем до 180 символов.")
+        try:
+            sql = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            sql = ""
+        if not sql.strip() or "\0" in sql or len(sql) > 16000:
+            raise ValueError("Укажите непустой текст в UTF-8 длиной до 16 000 символов.")
+        lines = sql.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        return [("SQL", number, [line]) for number, line in enumerate(lines, 1) if line.strip()]
     return read_rows(data, kind)
 
 

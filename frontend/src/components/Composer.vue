@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from "vue";
 import { attachmentTypes, fileError, preparePhoto } from "../calendar-proposal.js";
+import { readSubmissionFile } from "../submission-file.js";
 import ModelPicker from "./ModelPicker.vue";
 import Icon from "./Icon.vue";
 
@@ -50,12 +51,16 @@ async function attach(files) {
   fileProblem.value = "";
   try {
     if (selected.length > 1) throw new Error("Можно приложить один файл за сообщение.");
-    let file;
-    try { file = await preparePhoto(selected[0]); }
-    catch { throw new Error("Не удалось открыть изображение. Выберите другую копию."); }
+    let [file] = selected;
+    if (/\.sql$/iu.test(file.name)) {
+      await readSubmissionFile(file);
+    } else {
+      try { file = await preparePhoto(file); }
+      catch { throw new Error("Не удалось открыть изображение. Выберите другую копию."); }
+      const problem = fileError(file);
+      if (problem) throw new Error(problem);
+    }
     if (id !== selection) return;
-    const problem = fileError(file);
-    if (problem) throw new Error(problem);
     attachment.value = file;
   } catch (error) {
     if (id === selection) fileProblem.value = error.message;
@@ -105,7 +110,7 @@ function enter(event) {
       :placeholder="showExample ? 'Спросите о расписании или материалах курса…' : 'Продолжите разговор…'"
       rows="1" :required="!attachment" :aria-invalid="length > limit || undefined"
       :aria-describedby="nearLimit ? 'chat-length' : undefined" @paste="paste" @keydown.enter="enter"></textarea>
-    <input ref="fileInput" hidden type="file" :accept="attachmentTypes" @change="attach($event.target.files)">
+    <input ref="fileInput" hidden type="file" :accept="`${attachmentTypes},.sql`" @change="attach($event.target.files)">
     <button type="button" class="attach-schedule" title="Прикрепить файл" aria-label="Прикрепить файл"
       :disabled="disabled" @click="fileInput.click()"><Icon name="paperclip" /></button>
     <ModelPicker :models="models" :model-id="modelId" :disabled="disabled" @select="emit('select-model', $event)" />
