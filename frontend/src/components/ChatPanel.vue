@@ -177,6 +177,7 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     || Array.isArray(message.announcementOptions));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
     homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
+    ...((file || attachmentId) && last?.homeworkId ? { attachmentHomeworkId: last.homeworkId } : {}),
     ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
     ...(materialOption ? { materialCourse: materialOption.id, materialSource: materialOption.source } : {}),

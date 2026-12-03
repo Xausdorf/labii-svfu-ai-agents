@@ -715,6 +715,49 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                                            "model": DEFAULT_CHAT_MODEL, "synthetic": True}, 404)
             select.assert_not_called()
 
+    def test_chat_finds_owned_homework_and_keeps_the_selected_assignment_for_the_attachment(self):
+        self.draft(title="Практика 4 — JOIN", group="ИС-21", body="Критерии для ИС-21.")
+        self.draft(title="Практика 4 — JOIN", courseId="analytics", group="ПИ-22", body="Критерии для ПИ-22.")
+        self.draft(title="Практика 40 — SQL")
+        self.post("homework/save", {
+            "id": str(uuid4()), "version": 0, "title": "Практика 4 — чужое задание", "courseId": "db",
+            "group": "ИС-21", "body": "Чужое условие", "criteria": [],
+        }, session=self.other)
+
+        def complete(messages, tools, **options):
+            observations = [loads(message["content"]) for message in messages if message["role"] == "tool"]
+            if observations:
+                self.assertEqual(observations[-1]["assignment"]["group"], "ПИ-22")
+                self.assertEqual(observations[-1]["assignment"]["body"], "Критерии для ПИ-22.")
+                return {"content": "Для этого задания нужен второй запрос."}
+            self.assertTrue(options["require_tool"])
+            question = messages[-1]["content"]
+            args = {"query": "практика 4"} if "практику" in question else {}
+            if "ПИ-22" in question:
+                args["group"] = "ПИ-22"
+            return {"role": "assistant", "tool_calls": [{"id": "search", "type": "function",
+                    "function": {"name": "find_homework", "arguments": dumps(args)}}]}
+
+        with patch.object(LocalModel, "complete", side_effect=complete):
+            ctx = {"chatId": str(uuid4())}
+            choices = self.post("ask", {**ctx, "question": "Проверь практику 4",
+                                "attachment": {"filename": "work.sql", "content": b64encode(b"SELECT 1;").decode()}})
+            self.assertIn("ИС-21", choices["answer"])
+            self.assertIn("ПИ-22", choices["answer"])
+            self.assertNotIn("чужое", choices["answer"])
+            self.assertNotIn("Практика 40", choices["answer"])
+            number = next(line.split(".", 1)[0] for line in choices["answer"].splitlines() if "ПИ-22" in line)
+            ctx["attachmentId"] = choices["attachmentId"]
+            reviewed = self.post("ask", {**ctx, "question": number})
+            self.assertIn("Для этого задания нужен второй запрос.", reviewed["answer"])
+            self.assertIn("ПИ-22", reviewed["answer"])
+            self.assertEqual(reviewed["attachmentId"], ctx["attachmentId"])
+            clarified = self.post("ask", {**ctx, "question": "Какой второй запрос?"})
+            self.assertIn("Для этого задания нужен второй запрос.", clarified["answer"])
+            by_group = self.post("ask", {"chatId": str(uuid4()), "question": "Проверь практику 4 для ПИ-22",
+                                "attachment": {"filename": "work.txt", "content": b64encode(b"SELECT 1;").decode()}})
+            self.assertIn("Для этого задания нужен второй запрос.", by_group["answer"])
+
     def published(self, **fields):
         due = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
         draft = self.draft(dueAt=due, **fields)

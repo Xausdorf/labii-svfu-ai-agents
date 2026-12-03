@@ -152,8 +152,10 @@ class DocumentChatTests(unittest.TestCase):
         handler = object.__new__(Handler)
         handler.jury_request = False
         handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
+        assignment_id = str(uuid4())
         handler.homework_action = Mock(return_value={"assignment": {
-            "title": "Практика по JOIN", "body": "Сравните результаты двух соединений.", "format": "SQL",
+            "id": assignment_id, "title": "Практика по JOIN", "group": "ИС-21", "course": "Базы данных",
+            "body": "Сравните результаты двух соединений.", "format": "SQL",
             "criteria": [{"title": "Сравнение результатов", "max": 4}],
         }})
         catalog = Mock(token_hash=b"session")
@@ -163,12 +165,15 @@ class DocumentChatTests(unittest.TestCase):
         def feedback(messages, tools, **_):
             source = json.loads(messages[1]["content"].split("\n", 1)[1])
             self.assertEqual(source["numbered_sql"], "1\t-- Решение\n3\tSELECT 'a;b' AS label;")
-            self.assertEqual(source["assignment"]["criteria"], [{"title": "Сравнение результатов", "max": 4}])
-            self.assertEqual({item["function"]["name"] for item in tools}, {"read_attachment", "continue_chat"})
+            self.assertEqual({item["function"]["name"] for item in tools}, {"read_attachment", "continue_chat", "find_homework"})
+            if messages[-1]["role"] != "tool":
+                return call("find_homework")
+            assignment = json.loads(messages[-1]["content"])["assignment"]
+            self.assertEqual(assignment["criteria"], [{"title": "Сравнение результатов", "max": 4}])
             return {"content": "На строке 3 приведён запрос. Добавьте сравнение результатов соединений."}
 
         self.model.complete.side_effect = feedback
-        context = {"chatId": self.scope[2], "homeworkId": str(uuid4())}
+        context = {"chatId": self.scope[2], "attachmentHomeworkId": assignment_id}
         result = handler.ask_about_attachment(catalog, {
             **context, "question": "Проверь ДЗ",
             "attachment": {"filename": "ответ.SQL", "content": base64.b64encode(sql.encode()).decode()},
@@ -186,9 +191,10 @@ class DocumentChatTests(unittest.TestCase):
         handler = object.__new__(Handler)
         handler.models, handler.jury_request = AccountModels(), False
         handler.attachments, handler.headers = ChatAttachments(), {"X-Account-Id": "owner"}
+        handler.homework_action = Mock(return_value={"assignments": []})
         catalog = Mock(token_hash=b"session")
         catalog.calendar_display_name.return_value = "Преподаватель"
-        self.model.complete.return_value = {"content": "Проверьте второй шаг решения."}
+        self.model.complete.side_effect = [call("find_homework"), {"content": "Проверьте второй шаг решения."}]
         context = {"chatId": self.scope[2], "model": handler.models.default_id}
         payload = {**context, "question": "Проверь, пожалуйста!",
                    "attachment": {"filename": "решение.txt", "content": base64.b64encode(b"2 + 2 = 5").decode()}}
@@ -203,4 +209,4 @@ class DocumentChatTests(unittest.TestCase):
                 **context, "attachmentId": checked["attachmentId"], "question": "Объясни подробнее",
             }, self.model)
         self.assertEqual(denied.exception.code, "synthetic_work_required")
-        self.assertEqual(self.model.complete.call_count, 1)
+        self.assertEqual(self.model.complete.call_count, 2)

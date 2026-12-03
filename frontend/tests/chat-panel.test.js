@@ -493,6 +493,29 @@ test("подтверждение конкурсной проверки повт�
   await followup;
 });
 
+test("вкладка проверки предлагает задание из предыдущего сообщения чата", async t => {
+  const { mount, requests } = await chatFixture(t);
+  const homeworkId = crypto.randomUUID();
+  const assignment = { role: "assistant", text: "Практика готова.", homeworkId };
+  for (const [messages, expected] of [
+    [[assignment], homeworkId],
+    [[assignment, { role: "assistant", text: "Перешли к другой теме." }], undefined],
+  ]) {
+    const chat = reactive({ id: crypto.randomUUID(), modelId: small, draft: "", messages: [...messages],
+      draftFile: new File(["SELECT 1;"], "решение.sql") });
+    const panel = mount(chat, "teacher", [], mixed);
+    t.after(panel.unmount);
+    const pending = panel.ask("Проверь ДЗ");
+    await new Promise(resolve => setImmediate(resolve));
+    const request = requests.at(-1);
+    const body = JSON.parse(request.body);
+    assert.equal(body.homeworkId, homeworkId);
+    assert.equal(body.attachmentHomeworkId, expected);
+    request.resolve({ answer: "Отзыв в чате." });
+    await pending;
+  }
+});
+
 test("остановка после возврата в чат восстанавливает вопрос и отбрасывает запоздалый ответ", async t => {
   const { mount, requests } = await chatFixture(t);
   const chat = reactive({ id: "one", draft: "Задание", modelId: "local", messages: [], busy: false });
