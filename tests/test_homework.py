@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
+from json import dumps, loads
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from uuid import uuid4
 
 from teaching_assistant.contest_model import AccountModels, DEFAULT_CHAT_MODEL
 from teaching_assistant.db import connect
+from teaching_assistant.local_model import LocalModel, ModelDirectory
 from web_fixture import WebWorkflowTestCase
 
 
@@ -92,6 +94,49 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                          [saved["id"]])
         self.assertEqual(self.post("homework/get-review", {"assignmentId": draft["id"], "id": saved["id"]})["review"],
                          saved)
+
+    def test_join_without_materials_replaces_a_model_planning_note_with_an_exercise(self):
+        lesson = {"id": "personal:" + str(uuid4()), "revision": 0, "course": "Учебный курс", "group": "ИС-21",
+                  "topic": "JOIN", "room": "404", "start": "2026-12-03T23:51:00+09:00",
+                  "end": "2026-12-04T01:21:00+09:00"}
+        self.post("calendar/save", lesson)
+        planned = {"title": "Практика по JOIN", "body": "Подготовить черновик практического задания по теме JOIN. "
+                    "Конкретные материалы будут добавлены после согласования источников.",
+                    "format": "", "criteria": []}
+        models = ModelDirectory(default_id="fixture", discover=False)
+        prompt = {"question": "Подготовь практику\nпо JOIN для ИС-21", "day": "2026-12-03"}
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(
+            LocalModel, "complete", return_value={"content": dumps(planned)},
+        ) as generation:
+            result = self.post("ask", {**prompt, "model": "fixture"})
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertIn("INNER JOIN", draft["body"])
+        self.assertIn("LEFT JOIN", draft["body"])
+        self.assertIn("customers", draft["body"])
+        self.assertIn("orders", draft["body"])
+        self.assertNotIn("черновик", draft["body"])
+        self.assertIn("учебный пример", result["answer"])
+        self.assertEqual(draft["lessonId"], lesson["id"])
+        self.assertEqual(draft["sourceIds"], [])
+        self.assertEqual(draft["criteria"], [])
+        self.assertNotIn("room", loads(generation.call_args.args[0][-1]["content"]).get("lesson", {}))
+        demo = self.post("ask", {**prompt, "model": "demo"})
+        demo_draft = self.post("homework/detail", {"id": demo["homeworkId"]})["assignment"]
+        self.assertEqual(demo_draft["body"], draft["body"])
+
+    def test_student_facing_model_condition_is_kept(self):
+        condition = "Напишите INNER JOIN и LEFT JOIN для таблиц из практикума и сравните результаты."
+        ready = {"title": "Практика SQL", "body": condition, "format": "Один файл .sql",
+                 "criteria": [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]}
+        with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), patch.object(
+            LocalModel, "complete", return_value={"content": dumps(ready)},
+        ):
+            result = self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21", "day": "2026-12-02",
+                                       "model": "fixture"})
+        draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
+        self.assertEqual(draft["body"], condition)
+        self.assertEqual(draft["criteria"], ready["criteria"])
+        self.assertEqual(draft["sourceIds"], ["db/practicum#practice-4"])
 
     def test_wrong_recipient_and_conflicting_sources(self):
         self.post("homework/save", {"id": str(uuid4()), "version": 0, "title": "JOIN", "courseId": "db",
