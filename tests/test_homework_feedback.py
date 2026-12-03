@@ -3,7 +3,8 @@ import unittest
 from unittest.mock import Mock
 
 from teaching_assistant.homework_agent import _feedback, analyze
-from teaching_assistant.local_model import LocalModelError
+from teaching_assistant.local_model import LocalModelTimeout
+from teaching_assistant.homework_sql import incomplete_joins
 
 
 class HomeworkFeedback(unittest.TestCase):
@@ -34,8 +35,9 @@ class HomeworkFeedback(unittest.TestCase):
     def test_unsubstantiated_evidence_is_never_returned_as_a_success(self):
         model = Mock()
         model.complete.return_value = self.report("Ответ: пять минут.")
-        with self.assertRaises(LocalModelError):
-            analyze(self.task, self.work, model)
+        review = analyze(self.task, self.work, model)
+        self.assertIn("не удалось подтвердить", review["summary"])
+        self.assertEqual(review["items"], [{"comment": "", "score": None, "lines": []}])
         self.assertEqual(model.complete.call_count, 2)
 
     def test_repeated_calculations_can_be_cited_by_their_actual_start_line(self):
@@ -68,3 +70,87 @@ class HomeworkFeedback(unittest.TestCase):
             with self.subTest(rule=rule):
                 result, = _feedback({"items": [{**item, "score_rule": rule}]}, self.task["criteria"], work, task)
                 self.assertEqual(result["score"], expected)
+
+
+class HomeworkJoinFeedback(unittest.TestCase):
+    task = {
+        "id": "joins", "version": 1, "title": "JOIN",
+        "body": "Подготовьте два запроса к одним и тем же таблицам: один с INNER JOIN, второй с LEFT JOIN. "
+                "В комментарии поясните, почему результаты различаются.",
+        "format": ".sql",
+        "criteria": [
+            {"title": "Корректность запросов", "max": 6},
+            {"title": "Сравнение результатов", "max": 4},
+            {"title": "Условие соединения по ключу", "max": 2},
+        ],
+    }
+    inner = "SELECT a.id FROM a INNER JOIN b\nON a.id = b.id;"
+
+    def test_sql_lexer_excludes_comments_and_quoted_data_and_recognizes_equivalent_joins(self):
+        body = self.task["body"]
+        for fake in ("-- LEFT JOIN", "/* outer\n/* nested */ LEFT JOIN\n*/",
+                     """SELECT 'LEFT JOIN', E'it\\'s LEFT JOIN', $tag$LEFT JOIN$tag$, "LEFT JOIN";"""):
+            with self.subTest(fake=fake):
+                facts = incomplete_joins(body, self.inner + "\n" + fake)
+                self.assertEqual(facts.missing, ["LEFT JOIN"])
+                self.assertEqual(list(facts.present), ["INNER JOIN"])
+        for inner in (self.inner, self.inner.replace("INNER JOIN", "JOIN")):
+            left = "SELECT a.id FROM a LEFT /* gap */ OUTER\nJOIN b ON b.id = a.id;"
+            self.assertIsNone(incomplete_joins(body, inner + "\n" + left))
+
+    def test_theory_and_alternatives_do_not_impose_an_additional_query(self):
+        for body in ("Напишите один запрос с INNER JOIN или LEFT JOIN.", "Напишите запрос с INNER JOIN без LEFT JOIN.",
+                     "Напишите объяснение различий INNER JOIN и LEFT JOIN.",
+                     "Напишите запрос с INNER JOIN и объясните отличие от LEFT JOIN.",
+                     "Объясните, почему у этих двух запросов с INNER JOIN и LEFT JOIN разные результаты."):
+            with self.subTest(body=body):
+                self.assertIsNone(incomplete_joins(body, self.inner))
+
+    def test_model_revises_impossible_grade_and_its_specific_advice_survives(self):
+        assignment = {**self.task, "criteria": self.task["criteria"][:1]}
+        row = {"criterion": 1, "strengths": [{"finding": "В первом запросе соединены ключи a и b.", "quote": self.inner}],
+               "score": 6, "improvement": ""}
+        advice = "Второй запрос отсутствует. Добавьте LEFT JOIN и проверьте, где появятся строки без пары."
+        model = Mock()
+        model.complete.side_effect = [{"content": json.dumps({"items": [item]})}
+                                      for item in (row, {**row, "score": None, "improvement": advice})]
+        review = analyze(assignment, {"text": self.inner}, model)
+        self.assertIsNone(review["items"][0]["score"])
+        self.assertIn(advice, review["items"][0]["comment"])
+        self.assertEqual(review["items"][0]["lines"], [1, 2])
+        messages = model.complete.call_args.args[0]
+        self.assertEqual(json.loads(messages[-1]["content"])["sql_syntax"]["absent_required_operators"], ["LEFT JOIN"])
+        self.assertEqual(model.complete.call_count, 2)
+
+    def test_criteria_for_other_properties_remain_independent_of_missing_query(self):
+        comparison = "-- INNER JOIN отбрасывает строки без пары, LEFT JOIN сохраняет их."
+        work = self.inner + "\n" + comparison
+        facts = incomplete_joins(self.task["body"], work)
+        for title, fragment in (("Корректность запроса с INNER JOIN", self.inner),
+                                ("Сравнение результатов", comparison), ("Читаемость запроса", self.inner),
+                                ("Оформление SQL-кода", self.inner)):
+            row = {"criterion": 1, "strengths": [{"finding": "Обоснование по критерию.", "quote": fragment}],
+                   "score": 6, "improvement": ""}
+            with self.subTest(title=title):
+                item, = _feedback({"items": [row]}, [{"title": title, "max": 6}], work, incomplete=facts)
+                self.assertEqual(item["score"], 6)
+                self.assertIn(fragment, item["comment"])
+        for score in (3, 6):
+            with self.subTest(score=score), self.assertRaises(ValueError):
+                _feedback({"items": [{**row, "score": score}]}, [{"title": "Корректность запроса с LEFT JOIN", "max": 6}],
+                          work, incomplete=facts)
+
+    def test_two_unverifiable_sql_responses_leave_only_empty_manual_fields(self):
+        model = Mock()
+        model.complete.return_value = {"content": "Некорректный JSON"}
+        review = analyze(self.task, {"text": self.inner}, model)
+        self.assertEqual(review["items"], [{"comment": "", "score": None, "lines": []}] * len(self.task["criteria"]))
+        self.assertIn("не удалось подтвердить", review["summary"])
+        self.assertEqual(model.complete.call_count, 2)
+
+    def test_model_timeout_after_invalid_response_is_preserved(self):
+        model = Mock()
+        model.complete.side_effect = [{"content": "Некорректный JSON"}, LocalModelTimeout("Таймаут модели")]
+        with self.assertRaises(LocalModelTimeout):
+            analyze(self.task, {"text": self.inner}, model)
+        self.assertEqual(model.complete.call_count, 2)

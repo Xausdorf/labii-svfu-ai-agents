@@ -1,12 +1,13 @@
 <script>
 // A chat can keep generating while its panel is unmounted.
 const inFlight = new WeakMap();
+const pageInterrupted = Symbol("page interrupted");
 </script>
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { selectedModel, routeModel, workstationModel } from "../chat-models.js";
-import { assistantMessage, emptyAnswer } from "../chat-messages.js";
+import { assistantMessage, connectionError, emptyAnswer, interruptedAnswer } from "../chat-messages.js";
 import { encodeFile } from "../calendar-proposal.js";
 import AssistantReply from "./AssistantReply.vue";
 import CopyReply from "./CopyReply.vue";
@@ -221,12 +222,17 @@ function stop() {
 async function send(chat, payload, replaceAt = chat.messages.length) {
   const { persist, request } = props;
   const controller = new AbortController();
+  let unload;
+  const markUnload = event => { unload = event; };
+  const interrupt = () => controller.abort(pageInterrupted);
   inFlight.set(chat, { controller, model: payload.model, startedAt: Date.now() });
   chat.busy = true;
   persist(chat);
   const userMessage = chat.messages[replaceAt - 1];
   function finish(message) {
     if (inFlight.get(chat)?.controller !== controller) return;
+    window.removeEventListener("beforeunload", markUnload);
+    window.removeEventListener("pagehide", interrupt);
     inFlight.delete(chat);
     if (userMessage?.role === "user") delete userMessage.pending;
     chat.messages.splice(replaceAt, 1, message);
@@ -234,9 +240,15 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     persist(chat);
   }
   controller.signal.addEventListener("abort", () => {
+    if (controller.signal.reason === pageInterrupted) {
+      finish({ role: "service", text: interruptedAnswer, request: payload });
+      return;
+    }
     if (!chat.draft && userMessage?.role === "user") chat.draft = payload.question;
     finish({ role: "service", text: "Ответ остановлен.", request: payload, stopped: true });
   }, { once: true });
+  window.addEventListener("beforeunload", markUnload);
+  window.addEventListener("pagehide", interrupt);
   try {
     const headers = { "Content-Type": "application/json" };
     if (props.profile) headers["X-Account-Id"] = props.profile.id;
@@ -257,6 +269,11 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
       publication.value = { preview, message: chat.messages[replaceAt] };
     }
   } catch (error) {
+    // The browser can reject fetch between beforeunload and pagehide.
+    if (unload && !unload.defaultPrevented && error?.message === connectionError) {
+      interrupt();
+      return;
+    }
     finish({ role: "service", text: error?.message || "Не удалось получить ответ.",
       ...(typeof error?.code === "string" ? { code: error.code } : {}),
       ...(error?.code === "attachment_expired" ? {} : { request: payload }) });

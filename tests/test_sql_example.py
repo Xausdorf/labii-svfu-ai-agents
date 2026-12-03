@@ -2,7 +2,9 @@ import unittest
 from io import BytesIO
 
 from pptx import Presentation
+from pptx.util import Inches
 
+from evals.graders.artifact_grader import readable_pptx
 from teaching_assistant.presentation import PresentationError, presentation_tool
 from teaching_assistant.sql_example import SqlExampleError, display_sql_cell, prepare_sql_example
 
@@ -76,6 +78,37 @@ class TeachingSqlTests(unittest.TestCase):
                 deck = export(example="Select two colors from the palette.", example_code=code)
                 self.assertIn("Пример", [slide.shapes.title.text for slide in deck.slides])
                 self.assertFalse(tables_in(deck))
+
+    def test_artifact_grader_accepts_both_editable_example_layouts(self):
+        readings = [{"name": "readings", "columns": ["sample"], "rows": [[i] for i in range(5)]}]
+        code = ("SELECT sample FROM readings UNION ALL SELECT sample FROM readings;\n"
+                "SELECT sample FROM readings WHERE sample > 10;")
+        for deck in (export(), export(example_code=code, example_tables=readings)):
+            output = BytesIO()
+            deck.save(output)
+            self.assertTrue(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
+            self.assertFalse(readable_pptx(output.getvalue(), ["lab/another-chapter"]))
+
+    def test_artifact_grader_requires_native_tables_and_matching_editable_sql(self):
+        code = "SELECT celsius FROM readings;"
+        for title in ("Исходные данные · readings", "Запрос 1", "Результат 1", "Цели", "Задание"):
+            with self.subTest(title=title):
+                deck = export(example_code=code, example_tables=INSTRUMENTS)
+                slide = next(slide for slide in deck.slides if slide.shapes.title.text == title)
+                for shape in list(slide.shapes):
+                    if shape.shape_id != slide.shapes.title.shape_id:
+                        node = shape._element
+                        node.getparent().remove(node)
+                if title.startswith(("Исходные данные", "Результат", "Запрос")):
+                    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(2)).text = "Элемент примера"
+                output = BytesIO()
+                deck.save(output)
+                self.assertFalse(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
+        deck = export(example_code=code, example_tables=INSTRUMENTS)
+        next(slide for slide in deck.slides if slide.shapes.title.text == "Результат 1").shapes.title.text = "Результат 2"
+        output = BytesIO()
+        deck.save(output)
+        self.assertFalse(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
 
     def test_missing_data_bad_query_and_explicit_sql_get_actionable_validation(self):
         for sql, data, field in (

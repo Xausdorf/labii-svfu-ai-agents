@@ -1,20 +1,55 @@
 import json
 import re
+import unittest
 from base64 import b64encode
 from http.client import HTTPConnection
 from io import BytesIO
 from secrets import token_urlsafe
 from unittest.mock import patch
+from urllib.parse import urlencode
 from uuid import uuid4
 
 from read_model_fixture import ReadModel
 from teaching_assistant.account_http import COOKIE
 from teaching_assistant.catalog_db import PostgresCatalog
 from teaching_assistant.contest_model import AccountModels
+from teaching_assistant.courses import submission_formats
 from teaching_assistant.db import connect
 from teaching_assistant.local_model import LocalModel, ModelDirectory
 from teaching_assistant.provision_demo import provision_demo
 from web_fixture import WebWorkflowTestCase
+
+
+class SubmissionFormatTests(unittest.TestCase):
+    def test_explicit_format_notation_allows_prepositions_and_punctuation(self):
+        cases = {
+            "Сохраните результат практики по SQL JOIN в PDF.": {"pdf"},
+            "Сдайте отчёт в PDF.": {"pdf"},
+            "Экспортируйте результаты в CSV.": {"csv"},
+            "Формат сдачи — PDF.": {"pdf"},
+            "Формат сдачи: `CSV`.": {"csv"},
+            "Сдайте работу в формате PDF.": {"pdf"},
+            "Представьте результат в формате PDF.": {"pdf"},
+            "Работа должна быть представлена в формате PDF.": {"pdf"},
+            "Отчёт в формате PDF.": {"pdf"},
+            "Сдайте отчёт report.pdf.": {"pdf"},
+            "Приложите solution.sql.": {"sql"},
+            "solution.sql": {"sql"},
+            "Сдайте `.sql`.": {"sql"},
+            "SQL JOIN. Разберитесь в SQL JOIN.": set(),
+            "В курсе есть примеры в SQL.": set(),
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(submission_formats(content), expected)
+
+    def test_reading_a_pdf_does_not_make_it_a_submission_format(self):
+        self.assertEqual(submission_formats("Прочитайте условие в PDF."), set())
+        self.assertEqual(submission_formats("Прочитайте условие в формате PDF."), set())
+        self.assertEqual(submission_formats("Прочитайте условие в методичке handout.pdf."), set())
+        self.assertEqual(submission_formats("Сдайте SQL-файл и прочитайте условие в PDF."), {"sql"})
+        self.assertEqual(submission_formats("Сдайте SQL-файл и прочитайте условие в формате PDF."), {"sql"})
+        self.assertEqual(submission_formats("Прочитайте .pdf и сдайте отчёт в формате CSV."), {"csv"})
 
 
 class CourseMaterialsTests(WebWorkflowTestCase):
@@ -156,7 +191,9 @@ class CourseMaterialsTests(WebWorkflowTestCase):
 
     def test_conflicting_submission_formats_require_a_visible_section_of_the_chosen_course(self):
         teacher, colleague = self.profile(), self.profile()
-        alternative = self.upload(teacher, course="db", filename="Дополнение.md", content="SQL JOIN. Сдайте работу в формате PDF.")
+        alternative = self.upload(teacher, course="db", filename="Дополнение.md",
+                                  content="# Вариант практики по JOIN\n\nСохраните результат практики по JOIN в PDF.")
+        self.upload(teacher, course="db", filename="Условие.md", content="SQL JOIN. Прочитайте условие в handout.pdf.")
         private = self.upload(colleague, course="db", content="SQL JOIN. Сдайте файл .docx.")
         pdf_id = alternative["id"] + "#1"
         sql_id = "db/practicum#practice-4"
@@ -184,6 +221,10 @@ class CourseMaterialsTests(WebWorkflowTestCase):
             self.assertNotIn("materialOptions", reply)
         for unowned in ("analytics/guide#topic-4", private["id"] + "#1"):
             self.assertFalse(ask(materialCourse="db", materialSource=unowned)["sources"])
+        self.assertIn("[Дополнение.md, Вариант практики по JOIN](/api/materials?source=",
+                      ask(materialCourse="db", materialSource=pdf_id)["answer"])
+        catalog = PostgresCatalog(self.dsn, teacher["Cookie"].removeprefix(COOKIE + "="))
+        self.assertNotIn(pdf_id, {s["source_id"] for s in catalog.search_course(course_id="db", query="SQL")})
 
     def test_quoted_question_clarifies_course_in_chat_and_asks_about_conflicting_dates(self):
         teacher = self.profile()
@@ -334,10 +375,12 @@ class CourseMaterialsTests(WebWorkflowTestCase):
 
     def test_markdown_edits_in_place_and_preserves_cited_revisions(self):
         teacher, colleague = self.profile(), self.profile()
-        original = self.upload(teacher, content="# Первый раздел\n\nРазбор квазипорядка")
+        original = self.upload(teacher, content="Пример Markdown:\r\n```md\r\n# Пример\r\n```\r\n"
+                               "\r\n# Первый раздел ###\r\n\r\nРазбор квазипорядка")
         token = teacher["Cookie"].removeprefix(COOKIE + "=")
         catalog = PostgresCatalog(self.dsn, token)
         old_source, = catalog.search_course(course_id="db", query="квазипорядка")
+        self.assertEqual((old_source["source_id"], old_source["section"]), (original["id"] + "#1", "Первый раздел"))
         edit = {"id": original["id"], "version": 1, "text": "# Новый раздел\n\nРазбор изоморфизма"}
         updated = self.request(teacher, "edit", edit)["material"]
         self.assertEqual((updated["id"], updated["version"], updated["text"]), (original["id"], 2, edit["text"]))
@@ -345,17 +388,49 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         self.assertEqual(self.request(teacher, "edit", edit)["material"], updated)
         self.assertEqual(self.upload(teacher, content=original["text"]), updated)
         self.assertEqual(catalog.search_course(course_id="db", query="квазипорядка"), [])
-        self.assertEqual(catalog.get_source(old_source["source_id"])["text"], original["text"])
+        cited_revision = catalog.get_source(old_source["source_id"])
+        self.assertEqual((cited_revision["section"], cited_revision["text"]), ("Первый раздел", original["text"]))
         new_source, = catalog.search_course(course_id="db", query="изоморфизма")
-        self.assertNotEqual(new_source["source_id"], old_source["source_id"])
+        self.assertEqual((new_source["source_id"], new_source["section"]), (original["id"] + "#v2-1", "Новый раздел"))
+        for source in (old_source, new_source):
+            source_id = source["source_id"]
+            detail = self.request(teacher, "detail", {"id": source_id})["material"]
+            self.assertEqual(detail["section"], source["section"])
+            self.request(colleague, "detail", {"id": source_id}, 404)
         self.assertTrue(catalog.has_visible_sources([old_source["source_id"], new_source["source_id"]]))
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            path = "/api/materials?" + urlencode({"source": old_source["source_id"]})
+            connection.request("GET", path, headers=teacher)
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn("<h1>Первый раздел</h1>", response.read().decode())
+            connection.request("GET", path, headers=colleague)
+            response = connection.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+        finally:
+            connection.close()
 
         stale = self.request(teacher, "edit", {**edit, "text": "Перезапись"}, 409)
         self.assertEqual(stale["code"], "material_conflict")
         self.request(colleague, "edit", {**edit, "version": 2}, 404)
         self.request(teacher, "edit", {"id": "db/practicum#practice-4", "version": 1, "text": "Подмена"}, 404)
-        plain = self.upload(teacher, filename="Лекция.txt")
+        plain = self.upload(teacher, filename="Лекция.txt", content="# Текст без разметки")
+        self.assertEqual(catalog.get_source(plain["id"] + "#1")["section"], "Текст документа")
         self.request(teacher, "edit", {"id": plain["id"], "version": 1, "text": "Новая версия"}, 415)
+
+    def test_fragment_starting_inside_fenced_code_keeps_its_numbered_label(self):
+        teacher = self.profile()
+        material = self.upload(teacher, content=(
+            "# Методичка\n\n```python\n" + "print('x')\n" * 320 + "# Комментарий квазипорядка\n```\n"
+        ))
+        catalog = PostgresCatalog(self.dsn, teacher["Cookie"].removeprefix(COOKIE + "="))
+        first, = catalog.search_course(course_id="db", query="методичка")
+        self.assertEqual((first["source_id"], first["section"]), (material["id"] + "#1", "Методичка"))
+        second, = catalog.search_course(course_id="db", query="квазипорядка")
+        self.assertEqual((second["source_id"], second["section"]), (material["id"] + "#2", "Фрагмент 2"))
+        self.assertEqual(catalog.get_source(second["source_id"])["section"], "Фрагмент 2")
 
     def test_pdf_with_text_is_available_for_viewing(self):
         from pypdf import PdfWriter

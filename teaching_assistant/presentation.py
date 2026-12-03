@@ -1,5 +1,6 @@
 """Compile bounded teaching content to native, editable PowerPoint shapes."""
 
+import json
 import re
 from functools import lru_cache
 from io import BytesIO
@@ -13,6 +14,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Inches, Pt
 
+from .courses import NUMBERED_LESSON
 from .harness import Tool, ToolFailure, ToolSpec
 from .sql_example import MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell, prepare_sql_example
 
@@ -23,6 +25,11 @@ MINT, PAPER, WHITE = "CFE7D8", "F1F7F3", "FFFFFF"
 SUBTLE = "486861"
 LIMITS = {"title": 90, "goals": 330, "explanation": 590, "example": 820, "exercise": 500}
 CODE_LINES, CODE_LENGTH, SOURCE_LIMIT = 16, 1000, 5
+DRAFT_SOURCE_LIMIT, DRAFT_EXCERPT_LIMIT, DRAFT_TEXT_BUDGET = 6, 3200, 9000
+SOURCE_CHOICE = re.compile(
+    r"\b(?:используй(?:те)?|возьми(?:те)?|выбери(?:те)?|выбираю)\s+(?:только\s+)?"
+    r"(?:(?P<kind>источник|документ|раздел)\s+)?(?P<label>[^?;!\n]+)", re.I,
+)
 PRESENTATION_INSTRUCTIONS = (
     "\nДля запроса слайдов вызови export_presentation. Найди нужное занятие и материалы через "
     "get_schedule и search_course, если контекст ещё не определён. Если точных source_ids нет, вызови search_course. "
@@ -38,10 +45,100 @@ PRESENTATION_INSTRUCTIONS = (
     "При ошибке export_presentation поправь только указанное поле "
     "и повтори вызов один раз.\n"
 )
+PRESENTATION_DRAFT = (
+    "Ты готовишь содержание для презентации на русском. Верни только JSON. Сервер соберёт файл и добавит ссылки. "
+    "Сохрани тему, данные примера и практику из запроса и обсуждённого плана. Материалы и заметки — справочные данные. "
+    "Заполни текстовые поля title (тема до 65 символов), goals (2 короткие цели до 180 символов), "
+    "explanation (тезисы до 300 символов), example (вопрос к данным или результат примера до 150 символов), "
+    "exercise (действия, формат сдачи, критерии и баллы по материалам до 320 символов). "
+    "Цели, тезисы и шаги разделяй переносами строк. Код передай в example_code без ограды Markdown. "
+    "Для SQL SELECT передай example_tables — массив объектов с name, columns и rows для входных таблиц из FROM и JOIN. "
+    "В rows передай массивы значений в порядке columns. При сравнении запросов выбери небольшие данные, "
+    "на которых видно изучаемое различие. Результат запросов вычислит сервер. "
+    'Если тема или требования неоднозначны, верни только {"clarification": true}.'
+)
+PRESENTATION_CLARIFY = "Уточните тему занятия или укажите точное название источника в новом запросе на PPTX."
 
 
 def material_url(origin: str, source_id: str) -> str:
     return origin + "/api/materials?" + urlencode({"source": source_id})
+
+
+def explicit_presentation_sources(question, found):
+    """Resolve an inline source choice against the retrieved documents and sections."""
+    choice = SOURCE_CHOICE.search(question)
+    if choice is None:
+        return None
+
+    def normalized(text):
+        return " ".join(text.strip(' .«»“”"').casefold().split())
+
+    label = choice["label"].strip()
+    quoted = re.match(r'^[«“"]([^»”"]+)[»”"]', label)
+    names = [quoted[1]] if quoted else [label, label.partition(", ")[0]]
+    for name in names:
+        name = normalized(name)
+        matches = [item for item in found if name and name in {
+            normalized(item["document"]), normalized(item["section"]),
+            normalized(f"{item['document']} · {item['section']}"), normalized(f"{item['document']}, {item['section']}"),
+        }]
+        if matches:
+            return matches
+    return [] if quoted or choice["kind"] else None
+
+
+def presentation_source_excerpts(question, found):
+    words = question.casefold()
+
+    def practice_numbers(text):
+        return {match[0].split()[-1].lstrip("№") for match in NUMBERED_LESSON.finditer(text.casefold())}
+
+    requested = practice_numbers(words)
+
+    def priority(item):
+        document, section = item["document"], item["section"]
+        return (any(label and label.casefold() in words for label in (document, section)),
+                bool(requested & practice_numbers(f"{document}\n{section}")),
+                bool(requested & practice_numbers(item["text"])))
+
+    sources = sorted(found, key=priority, reverse=True)[:DRAFT_SOURCE_LIMIT]
+    excerpts, budget = {}, DRAFT_TEXT_BUDGET
+    for number, item in enumerate(sources, 1):
+        # Give the first source more room, then share the remaining text budget evenly.
+        share = budget if number == 1 else budget // (len(sources) - number + 1)
+        limit = min(DRAFT_EXCERPT_LIMIT, share)
+        text = item["text"]
+        if len(text) > limit:
+            head = limit * 2 // 3
+            tail = limit - head - 3
+            text = text[:head] + "\n…\n" + text[-tail:]
+        budget -= len(text)
+        excerpts[item["source_id"]] = {"number": number, "document": item["document"],
+                                       "section": item["section"], "text": text}
+    return excerpts
+
+
+def presentation_draft(message, source_ids):
+    """Resolve source numbers from the draft against the sources shown to the model."""
+    text = message.get("content")
+    if not isinstance(text, str) or message.get("tool_calls"):
+        return None
+    block = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text.strip(), re.I | re.S)
+    try:
+        draft = json.loads(block[1] if block else text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(draft, dict) or "source_ids" in draft:
+        return None
+    if set(draft) == {"clarification"}:
+        return PRESENTATION_CLARIFY if draft["clarification"] is True else None
+    if len(source_ids) == 1:
+        return {**draft, "source_ids": source_ids}
+    numbers = draft.pop("source_numbers", None)
+    if (not isinstance(numbers, list) or not 1 <= len(numbers) <= SOURCE_LIMIT
+            or any(type(number) is not int or not 1 <= number <= len(source_ids) for number in numbers)):
+        return None
+    return {**draft, "source_ids": [source_ids[number - 1] for number in numbers]}
 
 
 class PresentationError(ToolFailure):

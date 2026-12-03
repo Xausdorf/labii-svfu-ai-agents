@@ -1,6 +1,8 @@
 import { validChanges } from "./calendar-proposal.js";
 
 export const emptyAnswer = "Ассистент вернул пустой ответ. Повторите вопрос.";
+export const interruptedAnswer = "Ответ прервался при обновлении страницы.";
+export const connectionError = "Нет связи с сервером. Проверьте соединение и повторите запрос.";
 const homeworkKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 // Older clients saved these two gateway responses without the server's error code.
 const legacyProviderErrors = new Set([
@@ -61,7 +63,7 @@ export function restoreMessages(saved) {
   });
   const last = saved.at(-1);
   if (last?.role === "user" && typeof last.pending?.question === "string") {
-    messages.push({ role: "service", text: "Ответ прервался при обновлении страницы.", request: last.pending });
+    messages.push({ role: "service", text: interruptedAnswer, request: last.pending });
   }
   return messages;
 }

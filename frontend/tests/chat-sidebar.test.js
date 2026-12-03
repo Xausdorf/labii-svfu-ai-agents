@@ -116,6 +116,44 @@ function dragEvent(node, type, dataTransfer, relatedTarget = null) {
 const highlighted = node => String(node.attrs.class || "").split(/\s+/).includes("is-drop-target");
 const byClass = (root, name) => find(root, node => String(node.attrs.class || "").split(/\s+/).includes(name));
 
+test("предпросмотр и опубликованная карточка безопасно форматируют условие задания", async t => {
+  const [Publication, Workspace] = await Promise.all([
+    sidebarApp("src/components/HomeworkPublication.vue"), sidebarApp("src/components/HomeworkWorkspace.vue"),
+  ]);
+  const id = crypto.randomUUID();
+  const assignment = { id, version: 1, title: "Практика по JOIN", courseId: "db", course: "Базы данных", group: "ИС-21",
+    body: "# Порядок работы\n\n1. Выполните запрос.\n\n## Пример\n\n| Тип | Таблица |\n| --- | --- |\n| INNER | students |\n\n<img src=x onerror=alert(1)> [опасная ссылка](javascript:alert(1))",
+    dueAt: "2026-12-06T18:00:00+09:00", publicationId: id, format: ".sql", sourceIds: [],
+    criteria: [{ title: "Запрос", max: 6 }, { title: "Пояснение", max: 4 }] };
+  const previousWindow = globalThis.window;
+  globalThis.window = browserWindow();
+  t.after(() => { if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; });
+  for (const [component, props, heading, published] of [
+    [Publication, { preview: { assignment, token: "token" }, call: async () => ({}) }, 4, false],
+    [Workspace, { selected: id, courses: [], models: [], call: async () => ({ assignment, sources: [], reviews: [] }) }, 3, true],
+  ]) {
+    const tree = element("root");
+    const app = renderer.createApp(component, props);
+    app.mount(tree);
+    try {
+      await settle();
+      assert.ok(find(tree, node => node.tag === `h${heading}` && renderedText(node) === "Порядок работы"));
+      assert.ok(find(tree, node => node.tag === `h${heading + 1}` && renderedText(node) === "Пример"));
+      assert.ok(find(tree, node => node.tag === "ol"));
+      const table = find(tree, node => node.tag === "table");
+      assert.ok(table);
+      assert.match(renderedText(table), /INNERstudents/);
+      assert.match(renderedText(tree), /<img src=x onerror=alert\(1\)>/);
+      assert.equal(find(tree, node => node.tag === "img" || node.attrs.href?.startsWith("javascript:")), undefined);
+      assert.match(renderedText(tree), /6 б\./);
+      assert.match(renderedText(tree), /4 б\./);
+      if (published) assert.match(renderedText(tree), /10 б\./);
+    } finally {
+      app.unmount();
+    }
+  }
+});
+
 test("предпросмотр объявления после конфликта показывает новую версию до отдельного подтверждения", async t => {
   const Dialog = await sidebarApp("src/components/HomeworkPublication.vue");
   const original = { id: crypto.randomUUID(), kind: "announcement", version: 1, title: "Консультация",

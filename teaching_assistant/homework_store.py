@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 from .account_errors import AccountError
 from .announcement_dates import replace_announcement_date
 from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
-from .course_materials import ACCOUNT_SOURCES
+from .course_materials import ACCOUNT_SOURCES, label_material_source
 from .courses import YAKUTSK
 
 
@@ -160,10 +160,12 @@ def detail(db, owner, data):
         FROM homework_reviews WHERE assignment_id=%s ORDER BY updated_at DESC, id
     """, (row["id"],)).fetchall()
     sources = db.execute(ACCOUNT_SOURCES + """
-        SELECT source_id AS id, document, section FROM material_sources
+        SELECT source_id AS id, document, section, text, uploaded, starts_document FROM material_sources
         WHERE course_id=%s AND source_id=ANY(%s) ORDER BY document, section
     """, (owner, row["course_id"], row["content"]["sourceIds"])).fetchall()
-    return {"assignment": assignment(row), "reviews": reviews, "sources": sources}
+    citations = [{key: source[key] for key in ("id", "document", "section")}
+                 for source in map(label_material_source, sources)]
+    return {"assignment": assignment(row), "reviews": reviews, "sources": citations}
 
 
 def review_context(db, owner, data):

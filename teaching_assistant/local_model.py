@@ -11,14 +11,22 @@ from ipaddress import ip_address
 from threading import Lock
 from urllib.parse import urlsplit
 
-from .courses import CourseCatalog, course_tools, reference_time
+from .courses import CourseCatalog, course_tools, reference_time, submission_formats
 from .harness import Call, Observation, Tool, ToolSpec, run
 from .memory_prompt import memory_context, with_memory
+from .presentation import (
+    PRESENTATION_DRAFT, SOURCE_LIMIT, explicit_presentation_sources, presentation_draft, presentation_source_excerpts,
+)
 from .schedule_chat import describe_schedule, named_groups
+from .source_links import material_citation
 
 
 DEFAULT_URL = "http://127.0.0.1:1234/v1"
 PRESENTATION_NOT_CREATED = "Не удалось собрать презентацию. Уточните тему или сократите материалы и повторите запрос."
+PRESENTATION_TOKENS = 3072
+PRESENTATION_CLAIM = re.compile(
+    r"скача[йть]|прикрепил|приложил|во вложении|(?:презентаци\w*|слайды|файл)\s+(?:готов|создан|собран)", re.I,
+)
 
 
 def is_presentation_request(question: str) -> bool:
@@ -41,6 +49,10 @@ class LocalConnectionError(LocalModelError):
 
 class LocalModelTimeout(LocalModelError):
     """The local inference endpoint exceeded its request timeout."""
+
+
+class LocalModelTruncated(LocalModelError):
+    """The model stopped at its output token budget."""
 
 
 def local_address(base_url: str) -> tuple[str, int, str]:
@@ -81,7 +93,7 @@ class LocalModel:
         if not isinstance(choice, dict):
             raise ValueError("choice")
         if choice.get("finish_reason") == "length":
-            raise LocalModelError("Ответ модели прерван по лимиту токенов.")
+            raise LocalModelTruncated("Ответ модели прерван по лимиту токенов.")
         message = choice["message"]
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("message")
@@ -187,6 +199,9 @@ class LocalModel:
             deck_group = next((_single_group(message["content"]) for message in reversed(dialogue)
                                if message["role"] == "user" and _single_group(message["content"])), None)
         deck_course = lesson_draft["courseId"] if lesson_draft else None
+        deck_source = None
+        deck_search_results = {}
+        recovered_export = False
         needs_material = deadline or (deck_request and not slides_followup) or bool(
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
         comparison_groups = named_groups(question) if guarded and needs_material and not deck_request else ()
@@ -204,10 +219,11 @@ class LocalModel:
             re.search(r"\b(?:подготов|состав|придум|разработ|напи[шс]|созда|сдела|сгенерир)", question.casefold()))
 
         def complete_step(available_tools, *, personalize, export=False):
+            options = {"max_tokens": PRESENTATION_TOKENS} if export else {}
             if not notes or not personalize:
-                return self.complete(messages, available_tools)
+                return self.complete(messages, available_tools, **options)
             contextual = with_memory(messages, notes, request_index=request_index)
-            reply = self.complete(contextual, available_tools)
+            reply = self.complete(contextual, available_tools, **options)
             calls = reply.get("tool_calls")
             if not calls:
                 return reply
@@ -217,10 +233,37 @@ class LocalModel:
                 if isinstance(function, dict) and function.get("name") == "export_presentation":
                     return reply
             # Replan any other tool call from the actual request, without the notes or proposed arguments.
-            return self.complete(messages, available_tools)
+            return self.complete(messages, available_tools, **options)
+
+        def recover_export(hint=""):
+            nonlocal recovered_export
+            recovered_export = True
+            eligible = (item for item in sources.values() if item["course_id"] == deck_course
+                        and (deck_source is None or item["source_id"] == deck_source))
+            excerpts = presentation_source_excerpts(question, eligible)
+            if not excerpts:
+                return PRESENTATION_NOT_CREATED
+            prompt = PRESENTATION_DRAFT
+            if len(excerpts) > 1:
+                prompt += (f" Для слайдов добавь source_numbers — от 1 до {SOURCE_LIMIT} номеров материалов из поля number. "
+                           "Если запрошен конкретный раздел, включи его номер.")
+            context = "Проверенные материалы (JSON):\n" + json.dumps(list(excerpts.values()), ensure_ascii=False)
+            if hint and not hint.startswith("source_ids:"):
+                context += "\nПри предыдущей сборке возникла ошибка: " + hint
+            drafting = [{"role": "system", "content": prompt}, *messages[1:request_index + 1],
+                        {"role": "user", "content": context}]
+            try:
+                message = self.complete(with_memory(drafting, notes, request_index=-2), [],
+                                        max_tokens=PRESENTATION_TOKENS, json_mode=True)
+            except LocalModelTruncated:
+                return PRESENTATION_NOT_CREATED
+            draft = presentation_draft(message, list(excerpts))
+            if isinstance(draft, dict):
+                return Call("export_presentation", draft, allowed_tools=frozenset({"export_presentation"}))
+            return draft or PRESENTATION_NOT_CREATED
 
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
-            nonlocal last_id, deck_course, schedule_lesson
+            nonlocal last_id, deck_course, deck_source, schedule_lesson
             last = history[-1] if history else None
             if (last and last.call.name in {"search_course", "get_schedule", "get_next_lesson"}
                     and last.error in {"timeout", "tool_error", "http_500"}):
@@ -254,9 +297,12 @@ class LocalModel:
                     goals = last.call.arguments.get("goals")
                     heading = f"Готова презентация «{title}»." if isinstance(title, str) and title else "Презентация готова."
                     return f"{heading}\n\n{goals}" if isinstance(goals, str) and goals else heading
-                if (was_export and last.error and not pending
-                        and (len(history) >= 5 or sum(step.call.name == "export_presentation" for step in history) >= 2)):
-                    return PRESENTATION_NOT_CREATED
+                if was_export and last.error and not pending:
+                    if (recovered_export or len(history) >= 5 or last.error not in {"invalid_presentation", "invalid_arguments"}
+                            or sum(step.call.name == "export_presentation" for step in history) >= 2):
+                        return PRESENTATION_NOT_CREATED
+                    if guarded and deck_request and deck_course and sources:
+                        return recover_export((last.value or {}).get("hint", ""))
                 value = {"error": last.error, **(last.value or {})} if last.error else last.value
                 messages.append({"role": "tool", "tool_call_id": last_id,
                                  "content": json.dumps(value, ensure_ascii=False)})
@@ -268,28 +314,13 @@ class LocalModel:
                         if needs_source_lookup else "Исправь указанное поле и вызови export_presentation повторно."
                     )})
                 if not last.error and last.call.name == "search_course":
-                    searched_courses.add(last.call.arguments["course_id"])
-                    for item in last.value:
-                        sources[item["source_id"]] = {**item, "course_id": last.call.arguments["course_id"]}
-                    suggest_export = guarded and deck_request and bool(last.value) and not pending
-                    if suggest_export:
-                        if lesson_draft:
-                            plan_hint = ("Построй демонстрационный пример и упражнение по актуальному полю body "
-                                         "сохранённого задания. Сохрани указанные там сущности, данные и имена. ")
-                        elif slides_followup:
-                            plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. "
-                        else:
-                            plan_hint = ""
-                        messages.append({"role": "user", "content": (
-                            "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
-                            "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
-                            f"{plan_hint}"
-                            "Передай код через example_code. Для SQL SELECT приложи входные таблицы через "
-                            "example_tables: для каждой укажи name, columns и rows. Результат вычислит SQLite. "
-                            "Выбери строки, на которых видно изучаемое различие. "
-                            "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
-                            "спроси, какой источник выбрать."
-                        )})
+                    course_id = last.call.arguments["course_id"]
+                    searched_courses.add(course_id)
+                    if guarded and deck_request and course_id == deck_course:
+                        deck_search_results[len(messages) - 1] = last.value
+                    else:
+                        for item in last.value:
+                            sources[item["source_id"]] = {**item, "course_id": course_id}
                     if guarded and deadline_only and not last.value and not pending and len(comparison_groups) < 2:
                         attempts = sum(s.call.name == "search_course" and isinstance(s.call.arguments, dict) and
                                        s.call.arguments.get("course_id") == last.call.arguments["course_id"] for s in history)
@@ -329,6 +360,50 @@ class LocalModel:
                                          "уточняющий вопрос о выборе группы, перечисли группы из расписания."})
 
             if not pending:
+                if deck_search_results:
+                    candidates = {item["source_id"]: item for items in deck_search_results.values() for item in items}
+                    found = list(candidates.values())
+                    chosen = explicit_presentation_sources(question, found) if found else None
+                    if chosen is not None and len(chosen) == 1:
+                        deck_source = chosen[0]["source_id"]
+                        found = chosen
+                        # Keep a result for each tool call, with only the source the teacher selected.
+                        for index, items in deck_search_results.items():
+                            selected = [item for item in items if item["source_id"] == deck_source]
+                            messages[index]["content"] = json.dumps(selected, ensure_ascii=False)
+                    deck_search_results.clear()
+                    for item in found:
+                        sources[item["source_id"]] = {**item, "course_id": deck_course}
+                    if found:
+                        suggest_export = True
+                        formats = [(item, known) for item in found if (known := submission_formats(item["text"]))]
+                        if len(formats) > 1 and not set.intersection(*(known for _, known in formats)):
+                            options = "\n".join(f"- {material_citation(item)} — {', '.join(sorted(known)).upper()}"
+                                                for item, known in formats)
+                            return ("В материалах указаны разные форматы сдачи. Какой источник использовать? "
+                                    "Повторите запрос на PPTX и добавьте «используй только» с точным названием "
+                                    "документа или раздела.\n\n" + options)
+                        if chosen is not None and len(chosen) != 1:
+                            options = "\n".join("- " + material_citation(item) for item in chosen or found)
+                            return ("Укажите точное название одного документа или раздела в новом запросе на PPTX.\n\n"
+                                    + options)
+                        if lesson_draft:
+                            plan_hint = ("Построй демонстрационный пример и упражнение по актуальному полю body "
+                                         "сохранённого задания. Сохрани указанные там сущности, данные и имена. ")
+                        elif slides_followup:
+                            plan_hint = "Сохрани пример и практику из плана в предыдущих репликах. "
+                        else:
+                            plan_hint = ""
+                        messages.append({"role": "user", "content": (
+                            "Продолжи запрос на создание PPTX. Если найденные материалы согласуются, "
+                            "сейчас вызови export_presentation с заполненными полями и точными source_ids. "
+                            f"{plan_hint}"
+                            "Передай код через example_code. Для SQL SELECT приложи входные таблицы через "
+                            "example_tables: для каждой укажи name, columns и rows. Результат вычислит SQLite. "
+                            "Выбери строки, на которых видно изучаемое различие. "
+                            "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
+                            "спроси, какой источник выбрать."
+                        )})
                 missing_courses = comparison_courses - searched_courses
                 if missing_courses:
                     require_search = True
@@ -346,17 +421,20 @@ class LocalModel:
                               and (not suggest_export or spec.name == "export_presentation")
                               and (not guarded or not needs_material or spec.name != "get_next_lesson")]
                 personalized_answer = (general_reply and not history) or (compose_material and bool(sources))
-                grounded_export = deck_request and suggest_export and bool(sources)
-                message = complete_step(advertised, personalize=personalized_answer or grounded_export, export=grounded_export)
+                grounded_export = guarded and deck_request and deck_course is not None and suggest_export and bool(sources)
+                try:
+                    message = complete_step(advertised, personalize=personalized_answer or grounded_export, export=grounded_export)
+                except LocalModelTruncated:
+                    if grounded_export and len(history) < 5:
+                        return recover_export()
+                    raise
                 calls = message.get("tool_calls")
-                if suggest_export and not calls and len(sources) == 1 and not last.error:
+                if grounded_export and not calls and len(history) < 5:
                     reply = message.get("content") or ""
-                    if not re.search(r"\?|уточн|противореч|выбери", reply, re.I):
-                        messages.append({"role": "user", "content": (
-                            "Файл ещё не создан. Вызови export_presentation с заполненными полями."
-                        )})
-                        message = complete_step(advertised, personalize=True, export=True)
-                        calls = message.get("tool_calls")
+                    if (not isinstance(reply, str) or PRESENTATION_CLAIM.search(reply)
+                            or not re.search(r"\?|уточн|противореч|выбер", reply, re.I)
+                            or reply.lstrip().casefold().startswith("не удалось")):
+                        return recover_export()
                 if guarded and not history and (schedule or needs_schedule) and not calls:
                     required = schedule.name if schedule else "search_course" if material_course else "get_schedule"
                     advertised = [tool for tool in advertised if tool["function"]["name"] == required]
@@ -376,9 +454,7 @@ class LocalModel:
                         return PRESENTATION_NOT_CREATED
                     answer = message.get("content")
                     if isinstance(answer, str) and answer.strip():
-                        if deck_request and re.search(
-                            r"скача[йть]|прикрепил|(?:презентаци\w*|слайды|файл)\s+(?:готов|создан|собран)", answer, re.I
-                        ):
+                        if deck_request and PRESENTATION_CLAIM.search(answer):
                             return PRESENTATION_NOT_CREATED
                         return answer.strip()
                     raise LocalModelError("Модель завершила шаг без текста или вызова инструмента.")
@@ -422,6 +498,8 @@ class LocalModel:
                     action = replace(action, argument_overrides={"group": deck_group})
                 if action.name == "search_course" and deck_course:
                     action = replace(action, argument_overrides={"course_id": deck_course})
+                if action.name == "export_presentation" and deck_source:
+                    action = replace(action, argument_overrides={"source_ids": [deck_source]})
             return action
 
         def record(event):

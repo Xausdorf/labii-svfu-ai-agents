@@ -194,7 +194,8 @@
 .hw-source-list small { display: block; color: var(--secondary); }
 .hw-actions { justify-content: flex-end; }
 .hw-editor-actions { padding-block-start: 1rem; }
-.hw-read-text { white-space: pre-wrap; max-width: 68ch; margin-block: .6rem; }
+.hw-read-text { white-space: pre-wrap; max-width: 68ch; }
+.hw-read-text, .hw-panel > .formatted-reply { margin-block: .6rem; }
 .hw-details, .hw-rubric-read { margin-block: .75rem; }
 .hw-details div + div { margin-block-start: .65rem; }
 .hw-details dt { font-size: .84rem; color: var(--secondary); }

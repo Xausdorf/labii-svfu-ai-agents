@@ -126,9 +126,10 @@ function blocks(lines, depth, math, headings) {
     const title = line.match(heading);
     if (title) {
       const rank = title[1].length;
-      while (headings.length && headings.at(-1) >= rank) headings.pop();
-      headings.push(rank);
-      nodes.push(h("h" + Math.min(6, headings.length + 1), inline(title[2], math)));
+      const { ranks, firstHeadingLevel } = headings;
+      while (ranks.length && ranks.at(-1) >= rank) ranks.pop();
+      ranks.push(rank);
+      nodes.push(h("h" + Math.min(6, firstHeadingLevel + ranks.length - 1), inline(title[2], math)));
       continue;
     }
     const quoted = line.match(quote);
@@ -167,6 +168,6 @@ function blocks(lines, depth, math, headings) {
   return nodes;
 }
 
-export function renderReply(text, { math } = {}) {
-  return blocks(text.replace(/\r\n?/g, "\n").split("\n"), 0, math, []);
+export function renderReply(text, { math, firstHeadingLevel = 2 } = {}) {
+  return blocks(text.replace(/\r\n?/g, "\n").split("\n"), 0, math, { ranks: [], firstHeadingLevel });
 }

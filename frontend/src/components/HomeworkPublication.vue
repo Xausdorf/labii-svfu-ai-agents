@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
 import { dueLabel } from "../homework.js";
+import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
 import "./homework.css";
 
@@ -108,10 +109,14 @@ async function publish() {
       <div v-if="announcement"><dt>Дата или срок</dt><dd>{{ assignment.announcementDate || "Не указаны" }}</dd></div>
       <div v-else><dt>Срок сдачи</dt><dd>{{ dueLabel(assignment.dueAt) }} по Якутску</dd></div>
     </dl>
-    <section><h3>{{ announcement ? "Текст объявления" : "Условие" }}</h3><p class="hw-read-text">{{ assignment.body }}</p></section>
+    <section>
+      <h3>{{ announcement ? "Текст объявления" : "Условие" }}</h3>
+      <p v-if="announcement" class="hw-read-text">{{ assignment.body }}</p>
+      <AssistantReply v-else :text="assignment.body" :first-heading-level="4" />
+    </section>
     <section v-if="!announcement"><h3>Формат сдачи</h3><p>{{ assignment.format }}</p></section>
     <section v-if="!announcement"><h3>Критерии</h3><dl class="hw-rubric-read">
-      <div v-for="(item, index) in assignment.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} балл.</dd></div>
+      <div v-for="(item, index) in assignment.criteria" :key="index"><dt>{{ item.title }}</dt><dd>{{ item.max }} б.</dd></div>
     </dl></section>
     <p v-if="error" class="hw-error" role="status">{{ error }}</p>
     <footer class="hw-actions">

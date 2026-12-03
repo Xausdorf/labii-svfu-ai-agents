@@ -13,6 +13,7 @@ import PresentationChat from "./components/PresentationChat.vue";
 import { usePresentationChats } from "./presentation-chats.js";
 import Icon from "./components/Icon.vue";
 import { selectedModel } from "./chat-models.js";
+import { connectionError } from "./chat-messages.js";
 import { useChatHistory } from "./chat-history.js";
 import { useCalendar } from "./use-calendar.js";
 import { useWorkspaceClock } from "./use-workspace-clock.js";
@@ -58,7 +59,7 @@ async function request(url, options) {
   try { response = await fetch(url, options); }
   catch (error) {
     if (options?.signal?.aborted) throw error;
-    throw new Error("Нет связи с сервером. Проверьте соединение и повторите запрос.");
+    throw new Error(connectionError);
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {

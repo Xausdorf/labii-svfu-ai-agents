@@ -24,7 +24,7 @@ class DryModel(LocalModel):
     def __init__(self):
         self.identifier = "offline-script"
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, **options):
         start = max(i for i, m in enumerate(messages)
                     if m["role"] == "user" and m["content"].startswith("Дата:"))
         original = messages[start]["content"]

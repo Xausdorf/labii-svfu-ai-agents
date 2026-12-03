@@ -1,5 +1,6 @@
 """Account-scoped course files and the fragments exposed to citation and search."""
 
+import re
 from base64 import b64decode
 from dataclasses import dataclass
 from hashlib import sha256
@@ -18,6 +19,9 @@ FRAGMENT_SIZE = 3200
 PDF_SLOTS = BoundedSemaphore(2)
 FULL_UPLOAD_ID = "('upload/' || u.id::text)"
 UPLOAD_SECTION = "CASE WHEN cardinality(u.fragments) = 1 THEN 'Текст документа' ELSE 'Фрагмент ' || part.n END"
+MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*)$")
+HEADING_CLOSING_MARKS = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
+MARKDOWN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 MATERIAL_COURSES = PERSONAL_CTE + """,
     personal_material_courses AS (
@@ -64,12 +68,13 @@ UPLOAD_HISTORY = """,
 def _material_sources(uploads):
     return f""",
         material_sources AS (
-            SELECT s.source_id, d.title AS document, s.heading AS section, s.content AS text, c.id AS course_id, false AS uploaded
+            SELECT s.source_id, d.title AS document, s.heading AS section, s.content AS text, c.id AS course_id,
+                false AS uploaded, false AS starts_document
             FROM visible c JOIN catalog_documents d ON d.course_id=c.id JOIN catalog_sections s ON s.document_id=d.id
             UNION ALL
             SELECT {FULL_UPLOAD_ID} || '#' ||
                 CASE WHEN u.version > 1 THEN 'v' || u.version || '-' ELSE '' END || part.n,
-                u.filename, {UPLOAD_SECTION}, part.body, u.course_id, true
+                u.filename, {UPLOAD_SECTION}, part.body, u.course_id, true, part.n = 1
             FROM {uploads} u
             CROSS JOIN LATERAL unnest(u.fragments) WITH ORDINALITY AS part(body, n)
         )
@@ -82,6 +87,31 @@ _ACCOUNT_VIEWER = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSE
 ACCOUNT_COURSES = _ACCOUNT_VIEWER + MATERIAL_COURSES
 ACCOUNT_UPLOADS = _ACCOUNT_VIEWER + MATERIAL_UPLOADS
 ACCOUNT_SOURCES = _ACCOUNT_VIEWER + MATERIAL_SOURCES
+
+
+def _markdown_heading(text):
+    fence = None
+    for line in text.splitlines():
+        marker = MARKDOWN_FENCE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+        elif heading := MARKDOWN_HEADING.match(line):
+            label = HEADING_CLOSING_MARKS.sub("", heading[1]).strip()
+            if label:
+                return label
+    return None
+
+
+def label_material_source(row):
+    """Use the first Markdown fragment's heading when its fence context is known."""
+    row.pop("uploaded")
+    if row.pop("starts_document") and PurePath(row["document"]).suffix.lower() == ".md":
+        row["section"] = _markdown_heading(row["text"]) or row["section"]
+    return row
 
 
 def _identifier(value, label, limit):
@@ -179,12 +209,13 @@ def _detail(db, owner, data):
     if upload is not None:
         return _upload_detail(upload)
     row = db.execute(ACCOUNT_SOURCES + """
-        SELECT source_id AS id, course_id AS "courseId", document, section, text, NULL::int AS version
+        SELECT source_id AS id, course_id AS "courseId", document, section, text, NULL::int AS version,
+            uploaded, starts_document
         FROM material_sources WHERE source_id=%s
     """, (owner, identifier)).fetchone()
     if row is None:
         raise AccountError("Материал недоступен.", 404, "material_unavailable")
-    return {"material": row}
+    return {"material": label_material_source(row)}
 
 
 def require_course(db, owner, course):
