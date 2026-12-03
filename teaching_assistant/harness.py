@@ -27,7 +27,7 @@ class Tool:
 @dataclass(frozen=True)
 class Call:
     name: str
-    arguments: dict[str, Any]
+    arguments: dict[str, Any] | None
     # Scope and overrides come from the server, not from model arguments.
     allowed_tools: frozenset[str] | None = None
     argument_overrides: dict[str, Any] | None = None
@@ -59,7 +59,7 @@ def _invoke(tool: Tool | None, call: Call) -> Observation:
     if not tool.enabled or (call.allowed_tools is not None and call.name not in call.allowed_tools):
         return Observation(call, error="tool_not_available")
 
-    validator = Draft202012Validator(tool.spec.parameters)
+    validator = Draft202012Validator(tool.spec.parameters, format_checker=Draft202012Validator.FORMAT_CHECKER)
     if not isinstance(call.arguments, dict) or not validator.is_valid(call.arguments):
         return Observation(call, error="invalid_arguments")
     if call.argument_overrides:

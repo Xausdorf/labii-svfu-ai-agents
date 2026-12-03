@@ -324,17 +324,26 @@ class LocalModel:
                         return answer.strip()
                     raise LocalModelError("Модель завершила шаг без текста или вызова инструмента.")
                 allowed_tools = frozenset(tool["function"]["name"] for tool in advertised)
+                normalized_calls = []
                 try:
                     for call in calls:
                         function = call["function"]
                         identifier, name = call["id"], function["name"]
-                        args = json.loads(function["arguments"])
-                        if not isinstance(identifier, str) or not identifier or not isinstance(name, str):
+                        if not isinstance(identifier, str) or not identifier or not isinstance(name, str) or not name:
                             raise ValueError("tool_call")
+                        raw = function.get("arguments")
+                        try:
+                            args = json.loads(raw) if isinstance(raw, str) else None
+                        except (ValueError, RecursionError):
+                            args = None
+                        if not isinstance(args, dict):
+                            args = None
+                            call = {**call, "function": {**function, "arguments": "null"}}
+                        normalized_calls.append(call)
                         pending.append((identifier, Call(name, args, allowed_tools=allowed_tools)))
                 except (ValueError, TypeError, KeyError) as error:
                     raise LocalModelError("Модель вернула некорректный tool_call.") from error
-                messages.append(message)
+                messages.append({**message, "tool_calls": normalized_calls})
             last_id, action = pending.popleft()
             if deck_request:
                 if action.name == "get_schedule" and deck_group:

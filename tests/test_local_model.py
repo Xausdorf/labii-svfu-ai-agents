@@ -68,6 +68,45 @@ class LocalModelTests(unittest.TestCase):
         export.assert_not_called()
         self.assertEqual([entry["status"] for entry in result["trace"]], ["ok", "tool_not_available"])
 
+    def test_malformed_arguments_keep_named_rejections_and_valid_siblings(self):
+        model = LocalModel("gigachat-local")
+        recorded = []
+
+        def record(value):
+            recorded.append(value)
+
+        schema = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+        visible = Tool(ToolSpec("record_fixture", "Записать пример", schema), record)
+        hidden = Tool(ToolSpec("hidden_fixture", "Записать служебный пример", schema), record, enabled=False)
+        invalid = tool_call("invalid", "record_fixture", {})
+        invalid["function"]["arguments"] = "{"
+        unavailable = tool_call("hidden", "hidden_fixture", {})
+        unavailable["function"]["arguments"] = {"value": "Служебное значение"}
+        request = {"role": "assistant", "tool_calls": [
+            tool_call("before", "record_fixture", {"value": "Первый"}),
+            invalid, unavailable,
+            tool_call("after", "record_fixture", {"value": "Второй"}),
+        ]}
+
+        def complete(messages, tools):
+            exchange = messages[2 + len(TOOL_EXAMPLE):]
+            if not exchange:
+                return request
+            denied = exchange[0]["tool_calls"][1:3]
+            self.assertEqual([call["function"]["arguments"] for call in denied], ["null", "null"])
+            self.assertEqual([message["tool_call_id"] for message in exchange[1:]], ["before", "invalid", "hidden", "after"])
+            self.assertEqual([json.loads(message["content"]) for message in exchange[2:4]],
+                             [{"error": "invalid_arguments"}, {"error": "tool_not_available"}])
+            return {"content": "Записаны два примера."}
+
+        with patch.object(model, "complete", side_effect=complete):
+            result = model.ask(CATALOG, "Запиши примеры", DEMO_DAY, None, tools=(visible, hidden))
+
+        self.assertEqual(recorded, ["Первый", "Второй"])
+        self.assertEqual([(entry["tool"], entry["status"]) for entry in result["trace"]],
+                         [("record_fixture", "ok"), ("record_fixture", "invalid_arguments"),
+                          ("hidden_fixture", "tool_not_available"), ("record_fixture", "ok")])
+
     def test_narrowed_completions_reject_other_registered_tools(self):
         schedule = tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})
         cases = [
