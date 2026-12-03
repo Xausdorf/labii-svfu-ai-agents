@@ -4,12 +4,17 @@ import { createRenderer, h, reactive, ssrContextKey } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createServer } from "vite";
 import { restoreMessages } from "../src/chat-messages.js";
-import { workstationModel } from "../src/chat-models.js";
+import { routeModel, workstationModel } from "../src/chat-models.js";
 
 const small = "GigaChat/GigaChat-4-37B-A3";
 const large = "GigaChat/GigaChat-4-708B-A41";
 const models = { defaultId: small, models: [{ id: small, label: "GigaChat 4 · 37B" }, { id: large, label: "GigaChat 4 · 708B" }] };
 const mixed = { defaultId: workstationModel, models: [{ id: workstationModel, label: "GigaChat на ПК" }, ...models.models] };
+
+test("при повторе старого запроса жюри используется назначенная сервером модель", () => {
+  const jury = { defaultId: small, models: [models.models[0]], fixedModel: true };
+  assert.equal(routeModel({ model: workstationModel }, jury).model, small);
+});
 
 test("восстановленный ответ показывает формулы, таблицу, код и источник в одном сообщении", async t => {
   const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });

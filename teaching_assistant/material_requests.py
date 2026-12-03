@@ -235,6 +235,8 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         result["sources"] = sources
         if chosen is not None and not sources:
             return "Выбранный раздел больше недоступен для этого курса и темы. Запросите материалы заново."
+        if not sources:
+            return "В материалах курса не найден раздел по этой теме. Уточните название темы или методички."
         conflict = conflict_reply(result, original, sources, day)
         if conflict:
             return conflict

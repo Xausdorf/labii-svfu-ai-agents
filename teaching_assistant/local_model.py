@@ -276,7 +276,15 @@ class LocalModel:
                             "В задании сохрани формат сдачи и шкалу из источника. Если требования противоречат друг другу, "
                             "спроси, какой источник выбрать."
                         )})
-                    if guarded and deadline_only and not pending:
+                    if guarded and deadline_only and not last.value and not pending and len(comparison_groups) < 2:
+                        attempts = sum(s.call.name == "search_course" and isinstance(s.call.arguments, dict) and
+                                       s.call.arguments.get("course_id") == last.call.arguments["course_id"] for s in history)
+                        if attempts >= 2:
+                            return "Раздел по этой теме не найден. Уточните название практики или укажите методичку для проверки срока."
+                        require_search = True
+                        messages.append({"role": "user", "content": "По этому запросу раздел не найден. Повтори search_course "
+                                         "по названию темы занятия без слова об искомом сроке, группы и названия курса."})
+                    elif guarded and deadline_only and not pending:
                         messages.append({"role": "user", "content": "Ответь на вопрос о дедлайне. Используй "
                                          "только поле text из найденного материала. Дата занятия в расписании "
                                          "не является сроком сдачи. Если срок отсутствует, спроси его у преподавателя."})

@@ -106,7 +106,7 @@ def check_pptx(path, context, base, artifact_origin):
     return len(deck.slides)
 
 
-def run_browser(context, base, password, dsn, output, tool_events, *, provider, jury, completions, artifact_origin):
+def run_browser(context, base, password, dsn, output, tool_events, *, provider, jury, completions, artifact_origin, results):
     guest = context.request.get(base + "/api/account").json()["profile"]["id"]
     headers = {"X-Account-Id": guest, "Origin": base}
     username = "demo" if jury else "synthetic-teacher"
@@ -149,7 +149,6 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
             "homeworkPreview" in m for chat in chats for m in chat["messages"])
         return dialog
 
-    results = []
     def passed(number, outcome):
         results.append((number, outcome))
         print(f"{number}. {outcome}", flush=True)
@@ -347,14 +346,18 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     passed("Конфликт источников", "В запросе требований и при подготовке задания для SQL и PDF показаны обе ссылки. Выбор SQL сохранил черновик с «Практикой 4», выбор PDF в чате показал только требования дополнения.")
 
     notice = show_preview("Сохрани объявление для ИС-21 о консультации по JOIN 6 декабря 2026 в 18:00 по Якутску, покажи предпросмотр.")
-    expect(notice).to_contain_text("консультации")
+    expect(notice).to_contain_text(re.compile(r"консультац\w*", re.I))
+    for detail in ("JOIN", "ИС-21", "6 декабря 2026", "18:00 по Якутску"):
+        expect(notice).to_contain_text(detail)
     assert published_count(dsn) == 1
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/homework/confirm") as confirmation:
         notice.get_by_role("button", name="Опубликовать для ИС-21").click()
     published = confirmation.value.json()["assignment"]
     assert published["kind"] == "announcement" and published["publicationId"] and published_count(dsn) == 2
+    assert (published["courseId"], published["group"]) == ("db", "ИС-21")
+    assert published["announcementDate"] == "6 декабря 2026 в 18:00 по Якутску"
+    assert re.search(r"консультац\w*", published["body"], re.I) and "JOIN" in published["body"]
     passed("Объявление", "Отдельный черновик и предпросмотр объявления для ИС-21. Подтверждение создало вторую запись в журнале, с типом «объявление».")
-    return results
 
 
 def provision_teacher(dsn, password):
@@ -438,13 +441,16 @@ def main():
         stack.callback(browser.close)
         context = browser.new_context(locale="ru-RU", viewport={"width": 1360, "height": 860})
         browser_version = browser.version
+        results = []
         try:
-            results = run_browser(context, f"http://127.0.0.1:{server.server_port}", password, dsn, output, server.tool_events,
-                                  provider=provider, jury=jury, completions=completions, artifact_origin=args.artifact_origin)
+            run_browser(context, f"http://127.0.0.1:{server.server_port}", password, dsn, output, server.tool_events,
+                        provider=provider, jury=jury, completions=completions, artifact_origin=args.artifact_origin,
+                        results=results)
             assert completions, "Протокол приёмки требует фактических ответов модели."
             assert {turn["provider"] for turn in completions} == {provider}
         except Exception:
-            write_json(output / "inference.json", {"status": "incomplete", "completions": completions})
+            write_json(output / "inference.json", {"status": "incomplete", "passed_scenarios": [n for n, _ in results],
+                                                   "completions": completions})
             raise
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     write_json(output / "inference.json", {"status": "passed", "completions": completions})

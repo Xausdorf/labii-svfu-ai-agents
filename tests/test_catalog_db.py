@@ -58,6 +58,16 @@ class PostgresCatalogTests(unittest.TestCase):
         self.assertEqual(len(lessons), 3)
         self.assertTrue(all(row["room"] == "А-301" for row in lessons if row["course_id"] == "db"))
 
+    def test_find_topic_even_when_the_requested_fact_word_is_absent(self):
+        seed_demo(self.dsn)
+        for catalog in (self.jury, Catalog(DATA_DIR, {"db", "analytics"})):
+            with self.subTest(catalog=type(catalog).__name__):
+                result = catalog.search_course(course_id="db", query="SQL JOIN дедлайн")
+                self.assertEqual([row["source_id"] for row in result], ["db/practicum#practice-4"])
+                self.assertEqual({c["id"] for c in catalog.matching_material_courses("JOIN критерии")}, {"db", "analytics"})
+                self.assertEqual(catalog.search_course(course_id="db", query="энтропия дедлайн"), [])
+                self.assertEqual(catalog.search_course(course_id="db", query="дедлайн"), [])
+
     def test_visibility_follows_verified_unexpired_session_on_each_read(self):
         token, other_token = "a" * 43, "b" * 43
         with connect(self.dsn) as db:

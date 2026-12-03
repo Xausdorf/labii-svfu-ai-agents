@@ -138,7 +138,10 @@ class AccountModels:
                 # Chats saved before local:workstation used the runtime's model identifier.
                 option["aliases"] = [self.local.identifier]
             models.append(option)
-        return {"models": models, "defaultId": next(iter(labels), None)}
+        directory = {"models": models, "defaultId": next(iter(labels), None)}
+        if mode == "demo":
+            directory["fixedModel"] = True
+        return directory
 
     def user_choice(self, requested):
         # A chat saved with an old LM Studio instance or "demo" resumes using the default.

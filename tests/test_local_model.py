@@ -200,6 +200,18 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(result["sources"], [])
         self.assertEqual([(t["tool"], t["status"]) for t in result["trace"]], [("search_course", "timeout")])
 
+    def test_deadline_for_a_topic_without_sources_requests_a_broader_search(self):
+        model = LocalModel("test")
+        def search(key, query):
+            return {"tool_calls": [tool_call(key, "search_course", {"course_id": "db", "query": query})]}
+        with patch.object(model, "complete", side_effect=[search("read1", "энтропия дедлайн"),
+                                                          search("read2", "энтропия")]) as complete:
+            result = model.ask(CATALOG, "Какой дедлайн по энтропии?", DEMO_DAY, None, material_course="db")
+        self.assertIn("Раздел по этой теме не найден", result["answer"])
+        self.assertEqual(result["sources"], [])
+        self.assertEqual(len(result["trace"]), 2)
+        self.assertEqual([x["function"]["name"] for x in complete.call_args.args[1]], ["search_course"])
+
     def test_only_accepts_loopback(self):
         with self.assertRaises(ValueError):
             LocalModel("gigachat-local", "http://example.org/v1")

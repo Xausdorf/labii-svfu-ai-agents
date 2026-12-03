@@ -134,7 +134,8 @@ def public_submit(db, data):
     if filename and (not filename.casefold().endswith(".sql") or re.search(r"[\\/:\x00-\x1f\x7f]", filename)):
         raise AccountError("Выберите файл .sql или вставьте работу как текст.")
     if row["submitted_at"]:
-        if (submission, filename) != (row["submission"], row["filename"]):
+        # Older records trimmed surrounding whitespace when accepting the original upload.
+        if filename != row["filename"] or row["submission"] not in (submission, submission.strip()):
             raise AccountError("По этой ссылке работа уже сдана. Для повторной сдачи обратитесь к преподавателю.",
                                409, "submission_already_received")
     else:

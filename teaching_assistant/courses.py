@@ -84,8 +84,25 @@ def fragment_matches(fragment, terms: set[str]) -> bool:
     return terms.issubset(re.findall(r"\w+", content.casefold()))
 
 
+FACT_TERMS = re.compile(r"(?:дедлайн\w*|срок(?:и|а|ов|ам|у)?|критери\w*|оценивани\w*|"
+                        r"балл(?:ы|а|ов|ам|у)?|формат(?:ы|а|ов|ам|у)?|deadline|rubric|criteria|format)")
+
+
+def material_topic_terms(terms):
+    """Keep the original lookup when the requested fact is itself the entire query."""
+    topic = {term for term in terms if not FACT_TERMS.fullmatch(term)}
+    return topic or terms
+
+
 def matching_fragments(fragments, terms: set[str]) -> list[dict[str, str]]:
-    return [fragment for fragment in fragments if fragment_matches(fragment, terms)]
+    exact, by_topic = [], []
+    topic = material_topic_terms(terms)
+    for fragment in fragments:
+        if fragment_matches(fragment, terms):
+            exact.append(fragment)
+        elif topic != terms and fragment_matches(fragment, topic):
+            by_topic.append(fragment)
+    return exact + by_topic
 
 
 class CourseCatalog(Protocol):
@@ -93,7 +110,8 @@ class CourseCatalog(Protocol):
     def list_materials(self) -> list[dict[str, str]]: ...
 
     def matching_material_courses(self, query: str) -> list[dict[str, str]]:
-        ids = {row["course_id"] for row in matching_fragments(self.list_materials(), search_terms(query))}
+        topic = material_topic_terms(search_terms(query))
+        ids = {row["course_id"] for row in self.list_materials() if fragment_matches(row, topic)}
         names = {row["id"]: row["name"] for row in self.list_courses() if row["id"] in ids}
         return [{"id": key, "name": name} for key, name in names.items()]
 
