@@ -1,7 +1,9 @@
 import json
+import os
 import unittest
 from unittest.mock import patch
 
+from teaching_assistant.contest_model import CHAT_MODELS, DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestHTTPError
 from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
 from teaching_assistant.presentations import (
     MAX_BODY, MAX_BRIEF, MAX_SLIDES, MAX_TITLE, PresentationFormatError, generate_presentation,
@@ -33,6 +35,40 @@ class PresentationTests(unittest.TestCase):
     def test_accepts_valid_json_content_from_model_without_tool_call(self):
         with patch.object(LocalModel, "complete", return_value={"content": json.dumps({"slides": self.slides})}):
             self.assertEqual(generate_presentation(self.request, self.models)["slides"], self.slides)
+
+    def test_contest_drafts_with_the_presentation_tool_subject_and_memories(self):
+        tool_call = {"type": "function", "id": "draft", "function": {
+            "name": "submit_presentation", "arguments": json.dumps({"slides": self.slides})}}
+        notes = [{"text": "Использовать вольты и омы", "subjectId": "physics"}]
+        for selected in CHAT_MODELS:
+            with (self.subTest(model=selected), patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
+                  patch("teaching_assistant.contest_model.HTTPSConnection") as https):
+                reply = https.return_value.getresponse.return_value
+                reply.status = 200
+                reply.read.return_value = json.dumps({"choices": [{"message": {
+                    "role": "assistant", "tool_calls": [tool_call]}}]}).encode()
+                deck = generate_presentation({"brief": self.request["brief"], "model": selected}, AccountModels(),
+                                             subject_name="Физика", memories=notes)
+                self.assertEqual(deck["slides"], self.slides)
+                https.return_value.request.assert_called_once()
+                payload = json.loads(https.return_value.request.call_args.args[2])
+                self.assertEqual(payload["model"], selected)
+                self.assertEqual(payload["max_tokens"], 3072)
+                self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["submit_presentation"])
+                self.assertEqual(payload["tool_choice"], "required")
+                self.assertEqual([msg["role"] for msg in payload["messages"]], ["system", "user"])
+                prompt = payload["messages"][1]["content"]
+                for expected in [self.request["brief"], "Физика", notes[0]["text"]]:
+                    self.assertIn(expected, prompt)
+
+    def test_upstream_failure_does_not_trigger_a_second_generation(self):
+        with (patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
+              patch("teaching_assistant.contest_model.HTTPSConnection") as https):
+            https.return_value.getresponse.return_value.status = 502
+            with self.assertRaises(ContestHTTPError) as caught, self.assertLogs("teaching_assistant.contest_model"):
+                generate_presentation({**self.request, "model": DEFAULT_CHAT_MODEL}, AccountModels())
+            self.assertEqual(caught.exception.status, 502)
+            https.return_value.request.assert_called_once()
 
     def test_lm_studio_fenced_content_receives_the_same_slide_validation(self):
         payload = json.dumps({"slides": self.slides}, ensure_ascii=False, indent=2)

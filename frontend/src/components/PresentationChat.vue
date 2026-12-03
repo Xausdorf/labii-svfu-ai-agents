@@ -5,6 +5,7 @@ import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
 import PresentationEditor from "./PresentationEditor.vue";
 import { downloadPresentation } from "../presentation-drafts.js";
+import { alternativeRetryModel } from "../presentation-chats.js";
 import "../deck-themes.css";
 
 const props = defineProps({
@@ -19,6 +20,13 @@ const latestCard = computed(() => props.deck ? props.chat.messages.findLastIndex
 const question = computed(() => props.chat.draft.trim());
 const canSend = computed(() => !props.chat.busy && question.value && [...question.value].length <= 2000);
 const pendingQuestion = computed(() => props.turn?.body?.question);
+const retryLabel = computed(() => {
+  const alternative = alternativeRetryModel(props.turn, props.models, props.modelId);
+  if (alternative) return `Отправить через ${alternative.label}`;
+  const previous = props.models?.find(model => model.id === props.turn?.body?.model);
+  if (previous && previous.id !== props.modelId) return `Повторить через ${previous.label}`;
+  return "Повторить запрос";
+});
 let downloadRequest;
 function scrollToEnd() { if (log.value) log.value.scrollTop = log.value.scrollHeight; }
 onMounted(scrollToEnd);
@@ -106,7 +114,7 @@ onBeforeUnmount(() => downloadRequest?.abort());
           <span>{{ deck ? "Обновляю слайды…" : "Готовлю презентацию…" }}</span>
         </div>
         <p v-else-if="turn?.error" class="turn-error" role="alert">{{ turn.error }}
-          <button v-if="pendingQuestion && !profile.guest" type="button" class="deck-action" @click="send(chat, pendingQuestion, true)">Повторить запрос</button>
+          <button v-if="pendingQuestion && !profile.guest" type="button" class="deck-action" @click="send(chat, pendingQuestion, true)">{{ retryLabel }}</button>
         </p>
         <button v-else-if="!chat.messages.length && !profile.guest" type="button" class="deck-action resume-turn" @click="send(chat, chat.brief)">Подготовить слайды</button>
         <p v-if="downloadError" class="turn-error" role="alert">{{ downloadError }}</p>

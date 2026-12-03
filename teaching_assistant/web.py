@@ -699,8 +699,18 @@ class Handler(BaseHTTPRequestHandler):
         except ContestUnavailable as error:
             self.json_reply(503, {"error": str(error), "code": "model_unavailable"})
         except ContestHTTPError as error:
-            if error.status == 429:
+            if error.status in (401, 403):
+                self.json_reply(503, {"error": "Шлюз отказал приложению в доступе к модели. Сообщите администратору."})
+            elif error.status in (400, 422):
+                self.json_reply(502, {"error": "Шлюз отклонил параметры запроса к модели. Сообщите администратору."})
+            elif error.status == 404:
+                self.json_reply(503, {"error": "Выбранная модель недоступна. Попробуйте другую модель.",
+                                      "code": "provider_unavailable"})
+            elif error.status == 429:
                 self.json_reply(429, {"error": "Достигнут лимит конкурсного API. Попробуйте позже."})
+            elif 500 <= error.status < 600:
+                self.json_reply(503, {"error": "Сбой на стороне конкурсного API. Повторите запрос позже.",
+                                      "code": "provider_unavailable"})
             else:
                 self.json_reply(502, {"error": "Конкурсный API не смог обработать запрос."})
         except TimeoutError:
