@@ -1,6 +1,7 @@
 import { validChanges } from "./calendar-proposal.js";
 
 export const emptyAnswer = "Ассистент вернул пустой ответ. Повторите вопрос.";
+const homeworkKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 export function assistantMessage(text, sources, choices, question, day, presentation, calendar = {}) {
   return {
@@ -11,6 +12,11 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     ...(typeof presentation === "string" && /^\/api\/presentations\/[a-f0-9]{32}$/u.test(presentation)
       ? { presentation } : {}),
     ...(typeof calendar.presentationId === "string" ? { presentationId: calendar.presentationId } : {}),
+    ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
+      ? { homeworkId: calendar.homeworkId } : {}),
+    ...(Array.isArray(calendar.homeworkOptions) ? { homeworkOptions: calendar.homeworkOptions.filter(option =>
+      option && typeof option.lesson === "string" && typeof option.label === "string"
+      && (option.source === undefined || typeof option.source === "string")) } : {}),
     ...(calendar.calendarClarification === true ? { calendarClarification: true } : {}),
     ...(validChanges(calendar.calendarChanges) ? { calendarChanges: calendar.calendarChanges } : {}),
     ...(typeof calendar.attachmentId === "string" && calendar.attachmentId.length <= 128 && calendar.attachmentId

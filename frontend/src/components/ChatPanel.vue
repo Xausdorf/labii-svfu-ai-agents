@@ -24,7 +24,7 @@ const props = defineProps({
   profile: Object,
   applyCalendar: Function,
 });
-const emit = defineEmits(["login", "select-model"]);
+const emit = defineEmits(["login", "select-model", "open-homework"]);
 const modelId = computed(() => selectedModel(props.directory, props.chat.modelId));
 const messages = computed(() => props.chat.messages);
 const busy = computed(() => props.chat.busy);
@@ -75,13 +75,14 @@ watch(busy, async (pending, previous) => {
   if (reply) pane.scrollTop += reply.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
 });
 
-async function ask(text, selectedGroup) {
+async function ask(text, selectedGroup, homeworkOption) {
   const chat = props.chat;
-  const file = !selectedGroup && chat.draftFile;
+  const choice = selectedGroup || homeworkOption;
+  const file = !choice && chat.draftFile;
   if (props.profile?.guest || chat.busy || (!text.trim() && !file)) return;
-  if (selectedGroup) composer.value?.focus?.();
+  if (choice) composer.value?.focus?.();
   const last = chat.messages.at(-1);
-  if (!file && !selectedGroup && last?.stopped && last.request
+  if (!file && !choice && last?.stopped && last.request
     && selectedModel(props.directory, last.request.model) === modelId.value
     && (!last.request.attachmentName || chat.retryFile)
     && last.request.day === props.day && last.request.subjectId === (chat.subjectId ?? null)
@@ -91,8 +92,8 @@ async function ask(text, selectedGroup) {
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
   const group = !file && !attachmentId && !last?.calendarClarification && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
     || (!props.profile?.demo && last?.question && matchingCourse?.group));
-  const question = (group && typeof last?.question === "string" && last.question) || text;
-  const day = ((group || last?.calendarClarification) && last?.day) || props.day;
+  const question = ((group || homeworkOption) && typeof last?.question === "string" && last.question) || text;
+  const day = ((group || homeworkOption || last?.calendarClarification) && last?.day) || props.day;
   const slides = /(?:\bpptx\b|слайд|презентаци)/iu.test(question);
   const history = chat.messages.filter((m, i, all) => m.role !== "service" && all[i + 1]?.role !== "service")
     .slice(-6).map(({ role, text }, i, all) => ({
@@ -101,10 +102,12 @@ async function ask(text, selectedGroup) {
 
   if (modelId.value) chat.modelId = modelId.value;
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
+    homeworkRequestId: crypto.randomUUID(), homeworkId: chat.messages.findLast(message => message.homeworkId)?.homeworkId,
+    ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
     chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) }, props.directory, chat.modelId);
   chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });
   chat.retryFile = file || null;
-  if (!selectedGroup) { chat.draft = ""; chat.draftFile = null; }
+  if (!choice) { chat.draft = ""; chat.draftFile = null; }
   scrollToReply();
   await send(chat, payload);
 }
@@ -205,10 +208,16 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
                 target="_blank" rel="noopener">Открыть раздел<span class="sr-only"> «{{ source.section || source.document }}» в новой вкладке</span></a>
             </details>
           </div>
-          <div v-if="!profile?.guest && message.choices?.length && index === messages.length - 1" class="message-choices">
+          <div v-if="!profile?.guest && message.homeworkOptions?.length && index === messages.length - 1" class="message-choices">
+            <button v-for="option in message.homeworkOptions" :key="option.source || option.lesson" type="button"
+              class="choice-button" :disabled="busy" @click="ask(option.label, option.group, option)">{{ option.label }}</button>
+          </div>
+          <div v-else-if="!profile?.guest && message.choices?.length && index === messages.length - 1" class="message-choices">
             <button v-for="group in message.choices" :key="group" type="button" class="choice-button"
               @click="ask(group, group)">{{ group }}</button>
           </div>
+          <button v-if="!profile?.guest && message.homeworkId" type="button" class="choice-button presentation-download"
+            @click="emit('open-homework', message.homeworkId)"><Icon name="file" />Открыть задание</button>
           <button v-if="profile && !profile.guest && message.calendarChanges?.length" class="choice-button" type="button"
             aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />

@@ -1,0 +1,283 @@
+"""Versioned homework and reviews. The account boundary supplies the current owner."""
+
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from psycopg.types.json import Jsonb
+
+from .account_errors import AccountError
+from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
+from .courses import YAKUTSK
+
+
+RECIPIENTS = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES + PERSONAL_CTE + """,
+    recipients AS (
+        SELECT c.id, c.name, g.group_code FROM visible c
+        JOIN catalog_course_groups g ON g.course_id = c.id
+        UNION
+        SELECT p.course_id, COALESCE(c.name, min(p.course)), p.group_code
+        FROM personal p LEFT JOIN visible c ON c.id=p.course_id
+        WHERE p.group_code <> '' GROUP BY p.course_id, c.name, p.group_code
+    )
+"""
+MAX_SUBMISSION = 16000
+
+
+def key(value):
+    try:
+        if isinstance(value, str) and len(value) == 36:
+            return str(UUID(value))
+    except ValueError:
+        pass
+    raise AccountError("Проверьте идентификатор записи.")
+
+
+def text(value, label, limit, *, required=False):
+    if not isinstance(value, str) or len(value) > limit or "\x00" in value or (required and not value.strip()):
+        raise AccountError(f"Проверьте поле «{label}». Допустимо до {limit} символов.")
+    return value.strip()
+
+
+def criteria(value):
+    if not isinstance(value, list) or len(value) > 20:
+        raise AccountError("Добавьте до 20 критериев.")
+    result = []
+    for item in value:
+        if not isinstance(item, dict) or type(item.get("max")) is not int or not 1 <= item["max"] <= 100:
+            raise AccountError("Укажите максимум от 1 до 100 для каждого критерия.")
+        result.append({"title": text(item.get("title"), "Критерий", 180, required=True), "max": item["max"]})
+    return result
+
+
+def normalized_content(data):
+    due = data.get("dueAt")
+    if due:
+        try:
+            stamp = datetime.fromisoformat(due)
+            if stamp.utcoffset() is None:
+                raise ValueError
+            due = stamp.astimezone(YAKUTSK).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            raise AccountError("Укажите срок сдачи с часовым поясом.") from None
+    ids = data.get("sourceIds", [])
+    if not isinstance(ids, list) or len(ids) > 12:
+        raise AccountError("Выберите до 12 источников.")
+    return {
+        "title": text(data.get("title"), "Название", 180, required=True),
+        "body": text(data.get("body", ""), "Условие", 8000),
+        "format": text(data.get("format", ""), "Формат сдачи", 240),
+        "dueAt": due or None,
+        "criteria": criteria(data.get("criteria", [])),
+        "sourceIds": list(dict.fromkeys(text(item, "Источник", 500, required=True) for item in ids)),
+        "lessonId": text(data.get("lessonId") or "", "Занятие", 128) or None,
+        "aiDraft": data.get("aiDraft") is True,
+    }
+
+
+def assignment(row):
+    return {**row["content"], "id": str(row["id"]), "subjectId": str(row["subject_id"]) if row["subject_id"] else None,
+            "courseId": row["course_id"], "course": row["name"], "group": row["group_code"],
+            "version": row["version"], "publicationId": str(row["id"]) if row["published_at"] else None,
+            "publishedAt": row["published_at"].isoformat() if row["published_at"] else None}
+
+
+def require_recipient(db, owner, course, group):
+    if not db.execute(RECIPIENTS + "SELECT 1 FROM recipients WHERE id=%s AND group_code=%s",
+                      (owner, course, group)).fetchone():
+        raise AccountError("Курс или группа недоступны.", 404, "recipient_unavailable")
+
+
+def current(db, owner, identifier):
+    row = db.execute(RECIPIENTS + """
+        SELECT a.*, r.name FROM homework_assignments a
+        JOIN recipients r ON (r.id, r.group_code) = (a.course_id, a.group_code)
+        WHERE a.owner=%s AND a.id=%s LIMIT 1 FOR UPDATE OF a
+    """, (owner, owner, identifier)).fetchone()
+    if not row:
+        raise AccountError("Задание недоступно.", 404, "homework_unavailable")
+    return row
+
+
+def verify_version(row, data):
+    if type(data.get("version")) is not int or row["version"] != data["version"]:
+        raise AccountError("Задание изменилось. Откройте актуальную версию.", 409, "homework_conflict",
+                           assignment=assignment(row))
+
+
+def list_assignments(db, owner, data):
+    subject = data.get("subjectId")
+    rows = db.execute(RECIPIENTS + """
+        SELECT DISTINCT ON (a.updated_at, a.id) a.id::text, a.subject_id::text AS "subjectId",
+            a.content->>'title' AS title, a.content->>'dueAt' AS "dueAt", a.group_code AS "group", r.name AS course,
+            CASE WHEN a.published_at IS NOT NULL THEN a.id::text END AS "publicationId"
+        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+        WHERE a.owner=%s AND (%s::uuid IS NULL OR a.subject_id=%s)
+        ORDER BY a.updated_at DESC, a.id DESC
+    """, (owner, owner, key(subject) if subject else None, subject)).fetchall()
+    return {"assignments": rows}
+
+
+def detail(db, owner, data):
+    row = current(db, owner, key(data.get("id")))
+    reviews = db.execute("""
+        SELECT id::text, filename, assignment_version AS "assignmentVersion", updated_at::text AS "updatedAt"
+        FROM homework_reviews WHERE assignment_id=%s ORDER BY updated_at DESC, id
+    """, (row["id"],)).fetchall()
+    sources = db.execute("""
+        SELECT s.source_id AS id, d.title AS document, s.heading AS section
+        FROM catalog_sections s JOIN catalog_documents d ON d.id=s.document_id
+        WHERE d.course_id=%s AND s.source_id=ANY(%s) ORDER BY d.title, s.heading
+    """, (row["course_id"], row["content"]["sourceIds"])).fetchall()
+    return {"assignment": assignment(row), "reviews": reviews, "sources": sources}
+
+
+def save(db, owner, data, *, generated=False):
+    identifier = key(data.get("id"))
+    version = data.get("version")
+    if version == 0 and type(version) is int:
+        existing = db.execute("SELECT id FROM homework_assignments WHERE id=%s AND owner=%s",
+                              (identifier, owner)).fetchone()
+        if existing and generated:
+            return {"assignment": assignment(current(db, owner, identifier))}
+        if existing:
+            verify_version(current(db, owner, identifier), data)
+    else:
+        original = current(db, owner, identifier)
+        verify_version(original, data)
+        if original["published_at"]:
+            raise AccountError("Опубликованное задание можно скопировать в черновик.", 409, "homework_published")
+    content = normalized_content(data)
+    subject = key(data["subjectId"]) if data.get("subjectId") else None
+    if subject and not db.execute("SELECT 1 FROM subjects WHERE owner=%s AND id=%s", (owner, subject)).fetchone():
+        raise AccountError("Предмет недоступен.", 404, "subject_unavailable")
+    course = text(data.get("courseId"), "Курс", 180, required=True)
+    group = text(data.get("group"), "Группа", 80, required=True)
+    require_recipient(db, owner, course, group)
+    actual = db.execute("""
+        SELECT s.source_id FROM catalog_sections s JOIN catalog_documents d ON d.id=s.document_id
+        WHERE d.course_id=%s AND s.source_id=ANY(%s)
+    """, (course, content["sourceIds"])).fetchall()
+    if len(actual) != len(content["sourceIds"]):
+        raise AccountError("Проверьте источники выбранного курса.", 422, "invalid_homework_source")
+    if version == 0:
+        inserted = db.execute("""
+            INSERT INTO homework_assignments (id, owner, subject_id, course_id, group_code, content, version)
+            VALUES (%s,%s,%s,%s,%s,%s,1) ON CONFLICT (id) DO NOTHING RETURNING id
+        """, (identifier, owner, subject, course, group, Jsonb(content))).fetchone()
+        if not inserted:
+            raise AccountError("Задание недоступно.", 404, "homework_unavailable")
+    else:
+        db.execute("""
+            UPDATE homework_assignments SET subject_id=%s, course_id=%s, group_code=%s, content=%s,
+                version=version+1, confirmation=NULL, updated_at=clock_timestamp() WHERE id=%s
+        """, (subject, course, group, Jsonb(content), identifier))
+    return {"assignment": assignment(current(db, owner, identifier))}
+
+
+def preview(db, owner, data):
+    row = current(db, owner, key(data.get("id")))
+    verify_version(row, data)
+    if row["published_at"]:
+        return {"assignment": assignment(row)}
+    fields = {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"}
+    missing = [label for field, label in fields.items() if not row["content"][field]]
+    if missing:
+        raise AccountError("Заполните поля для публикации: " + ", ".join(missing) + ".", 422, "homework_incomplete")
+    token = row["confirmation"] or uuid4()
+    db.execute("UPDATE homework_assignments SET confirmation=%s WHERE id=%s", (token, row["id"]))
+    return {"assignment": assignment(row), "token": str(token)}
+
+
+def cancel(db, owner, data):
+    row = current(db, owner, key(data.get("id")))
+    if not row["published_at"] and row["confirmation"] and str(row["confirmation"]) == data.get("token"):
+        db.execute("UPDATE homework_assignments SET confirmation=NULL WHERE id=%s", (row["id"],))
+    return {"assignment": assignment(row)}
+
+
+def confirm(db, owner, data):
+    row = current(db, owner, key(data.get("id")))
+    verify_version(row, data)
+    if not row["confirmation"] or str(row["confirmation"]) != data.get("token"):
+        raise AccountError("Откройте предпросмотр заново и проверьте актуальную версию.", 409, "homework_stale")
+    if not row["published_at"]:
+        stamp = db.execute("""
+            UPDATE homework_assignments SET published_at=clock_timestamp(), updated_at=clock_timestamp()
+            WHERE id=%s RETURNING published_at
+        """, (row["id"],)).fetchone()
+        row.update(stamp)
+    return {"assignment": assignment(row)}
+
+
+def review_items(items, rubric, line_count):
+    if not isinstance(items, list) or len(items) != len(rubric):
+        raise AccountError("Заполните отзыв по всем критериям.")
+    result = []
+    for item, criterion in zip(items, rubric):
+        if not isinstance(item, dict):
+            raise AccountError("Проверьте формат отзыва.")
+        score, lines = item.get("score"), item.get("lines", [])
+        if score is not None and (type(score) is not int or not 0 <= score <= criterion["max"]):
+            raise AccountError("Балл должен быть в пределах критерия.")
+        if not isinstance(lines, list) or len(lines) > 20 or any(type(n) is not int or not 1 <= n <= line_count for n in lines):
+            raise AccountError("Проверьте ссылки на строки работы.")
+        result.append({"comment": text(item.get("comment", ""), "Комментарий", 1000),
+                       "score": score, "lines": sorted(set(lines))})
+    return result
+
+
+def review_record(row):
+    return {"id": str(row["id"]), "assignmentId": str(row["assignment_id"]),
+            "assignmentVersion": row["assignment_version"], "version": row["version"], "text": row["submission"],
+            "filename": row["filename"], "criteria": row["criteria"], "items": row["items"], "summary": row["summary"]}
+
+
+def get_review(db, owner, data):
+    row = current(db, owner, key(data.get("assignmentId")))
+    saved = db.execute("SELECT * FROM homework_reviews WHERE id=%s AND assignment_id=%s",
+                       (key(data.get("id")), row["id"])).fetchone()
+    if not saved:
+        raise AccountError("Отзыв недоступен.", 404)
+    return {"review": review_record(saved)}
+
+
+def save_review(db, owner, data):
+    row = current(db, owner, key(data.get("assignmentId")))
+    identifier = key(data.get("id"))
+    saved = db.execute("SELECT * FROM homework_reviews WHERE id=%s AND assignment_id=%s",
+                       (identifier, row["id"])).fetchone()
+    expected = data.get("version")
+    if type(expected) is not int or expected != (saved["version"] if saved else 0):
+        raise AccountError("Отзыв изменился в другой вкладке. Откройте его заново.", 409, "review_conflict")
+    if saved:
+        rubric, submission, filename = saved["criteria"], saved["submission"], saved["filename"]
+    else:
+        verify_version(row, {"version": data.get("assignmentVersion")})
+        rubric = row["content"]["criteria"]
+        if not rubric:
+            raise AccountError("Укажите критерии в задании.", 422, "homework_incomplete")
+        submission = text(data.get("text"), "Работа", MAX_SUBMISSION, required=True)
+        filename = text(data.get("filename", ""), "Имя файла", 180)
+    items = review_items(data.get("items"), rubric, len(submission.split("\n")))
+    summary = text(data.get("summary", ""), "Общий отзыв", 4000)
+    if saved:
+        row = db.execute("""
+            UPDATE homework_reviews SET items=%s, summary=%s, version=version+1, updated_at=clock_timestamp()
+            WHERE id=%s RETURNING *
+        """, (Jsonb(items), summary, identifier)).fetchone()
+    else:
+        row = db.execute("""
+            INSERT INTO homework_reviews (id, assignment_id, assignment_version, version, submission, filename, criteria, items, summary)
+            VALUES (%s,%s,%s,1,%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING RETURNING *
+        """, (identifier, row["id"], row["version"], submission, filename, Jsonb(rubric), Jsonb(items), summary)).fetchone()
+        if not row:
+            raise AccountError("Отзыв недоступен.", 404)
+    return {"review": review_record(row)}
+
+
+HOMEWORK_ACTIONS = {
+    "homework_list": list_assignments, "homework_detail": detail, "homework_save": save,
+    "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
+    "homework_get_review": get_review, "homework_save_review": save_review,
+    "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),
+}
