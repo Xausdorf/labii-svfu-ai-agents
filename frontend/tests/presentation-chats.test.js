@@ -40,12 +40,45 @@ test("после обрыва и перезагрузки повтор испо�
   await history.open(account);
   const resumed = usePresentationChats(history, post, directory); resumed.load(account);
   const pending = resumed.turns.value.get(chat.id).body;
+  history.active.value.modelId = small;
   await resumed.turn(history.active.value, pending.question, true);
   assert.equal(bodies[0].model, large);
   assert.deepEqual(bodies[1], bodies[0]);
   assert.equal(history.active.value.messages.at(-1).presentationId, deck.id);
   assert.equal(history.active.value.revision, 2);
   assert.deepEqual(resumed.decks.value, [deck]);
+  assert.equal(resumed.turns.value.size, 0);
+});
+
+test("после отказа провайдера повтор той же моделью сохраняет ключ, а явная отправка другой создаёт новый", async t => {
+  storage(t);
+  const bodies = [];
+  const post = async (_url, body) => {
+    bodies.push({ ...body });
+    if (bodies.length < 3) throw Object.assign(Error("Модель недоступна"), { data: { code: "provider_unavailable" } });
+    return reply;
+  };
+  const history = useChatHistory(post);
+  await history.open(account);
+  const presentations = usePresentationChats(history, post, directory);
+  presentations.load(account);
+  history.active.value.modelId = small;
+  await presentations.turn(history.active.value, chat.brief);
+  await presentations.turn(history.active.value, chat.brief, true);
+  assert.deepEqual(bodies[1], bodies[0]);
+
+  await history.open(account);
+  const resumed = usePresentationChats(history, post, directory);
+  resumed.load(account);
+  const pending = resumed.turns.value.get(chat.id);
+  assert.equal(pending.code, "provider_unavailable");
+  assert.equal(pending.error, "Модель недоступна");
+  history.active.value.modelId = large;
+  assert.equal(bodies.length, 2);
+  await resumed.turn(history.active.value, pending.body.question, true);
+  const [first, , switched] = bodies;
+  assert.notEqual(switched.requestId, first.requestId);
+  assert.deepEqual(switched, { ...first, model: large, requestId: switched.requestId });
   assert.equal(resumed.turns.value.size, 0);
 });
 
