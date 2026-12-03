@@ -100,11 +100,13 @@ class HomeworkLessonDates(unittest.TestCase):
         class InvalidFirstDraft(ClassroomFixtureModel):
             def complete(self, messages, tools, **kwargs):
                 reply = super().complete(messages, tools, **kwargs)
+                if kwargs.get("json_mode"):
+                    return reply
                 function = reply["tool_calls"][0]["function"]
                 if function["name"] == "save_draft" and len(messages) == 6:
                     args = json.loads(function["arguments"])
                     args["criteria"] = [{"title": "Проверка", "max": 8.0}]
-                    args["plan"][0]["activity"] += "\x00"
+                    args["body"] += "\x00"
                     function["arguments"] = json.dumps(args)
                 return reply
         def save(data):

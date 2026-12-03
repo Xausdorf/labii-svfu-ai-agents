@@ -32,20 +32,21 @@ class ClassroomFixtureModel:
             if sources:
                 sentences = re.split(r"(?<=[.!?])\s+|\n+", sources[0]["text"])
                 exercise = " ".join(line for line in sentences if not re.search(r"\d+\s+балл", line, re.I)) or exercise
-            draft = dict(lesson_id=lesson["id"], title=lesson["topic"], body=exercise, format="",
+            file_format = ", ".join(results[1]["required_formats"]) or "Письменное решение с пояснением"
+            draft = dict(lesson_id=lesson["id"], title=lesson["topic"], body=exercise, format=file_format,
                          criteria=[{"title": "Обоснование решения", "max": 4}])
-            if "duration_minutes" in lesson:
-                minutes = lesson["duration_minutes"]
-                intro = min(10, minutes // 2)
-                plan = [{"title": "Практика", "activity": "Выполнить упражнение и обсудить решение.", "minutes": minutes - intro}]
-                if intro:
-                    plan.insert(0, {"title": "Разбор условия", "activity": "Определить цель работы.", "minutes": intro})
-                draft.update(plan=plan, learningOutcomes=[f"Решить упражнение по теме «{lesson['topic']}» и объяснить результат"])
             return _call("save_draft", **draft)
         if not kwargs.get("json_mode"):
             return {"role": "assistant", "content": "Проверьте материал курса."}
         data = json.loads(messages[-1]["content"])
-        if "submission" in data:
+        if "duration_minutes" in data:
+            minutes = data["duration_minutes"]
+            intro = min(10, minutes // 2)
+            plan = [{"title": "Практика", "activity": "Выполнить упражнение и обсудить решение.", "minutes": minutes - intro}]
+            if intro:
+                plan.insert(0, {"title": "Разбор условия", "activity": "Определить цель работы.", "minutes": intro})
+            result = {"plan": plan, "learningOutcomes": [f"Решить упражнение по теме «{data['topic']}» и объяснить результат"]}
+        elif "submission" in data:
             received = "\n".join(line.partition("\t")[2] for line in data["submission"]["numbered_text"].splitlines())
             result = {"items": [{"criterion": i, "strengths": [
                 {"finding": "В работе корректно записан INNER JOIN.", "quote": received}] if i == 1 else [],

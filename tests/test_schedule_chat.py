@@ -57,6 +57,37 @@ class ScheduleChatTests(unittest.TestCase):
                 self.assertIn(f"Расписание на {expected}", result["answer"])
                 self.assertIn("Занятий в расписании нет", result["answer"])
 
+    def test_explicit_ranges_filter_each_row_before_describing_the_schedule(self):
+        for expression in ("со 2 по 4 декабря", "2–4 декабря.", "с 2026-12-02 по 2026-12-04",
+                           "с 02.12. по 04.12.2026"):
+            with self.subTest(expression=expression):
+                result = self.ask({"question": "Покажи расписание по базам данных для ИС-21 " + expression})
+                self.assertIn("02.12.2026 — 04.12.2026", result["answer"])
+                self.assertIn("Агрегация", result["answer"])
+                self.assertNotIn("ПИ-22", result["answer"])
+        for expression, expected in (("с 30 декабря по 2 января 2027", ("2026-12-30", 4)),
+                                     ("за декабрь", ("2026-12-01", 31)), ("на следующий месяц", ("2027-01-01", 31)),
+                                     ("с сегодня по завтра", ("2026-12-02", 2))):
+            with self.subTest(expression=expression):
+                lookup = schedule_call("Расписание " + expression, date(2026, 12, 2), None, self.catalog)
+                self.assertEqual(lookup.arguments, dict(day=expected[0], days=expected[1]))
+        for invalid in ("с 4 декабря по 2 декабря", "с 1 января 2026 по 1 января 2028"):
+            self.assertTrue(self.ask({"question": "Расписание " + invalid})["calendarClarification"])
+
+    def test_nearest_lesson_within_a_day_or_range_cannot_select_a_later_date(self):
+        for period in ("сегодня", "завтра", "с 1 по 3 декабря"):
+            selected = "2026-12-02" if period == "завтра" else "2026-12-03"
+            group = "ИС-21" if period != "с 1 по 3 декабря" else "НЕ-01"
+            with self.subTest(period=period):
+                result = self.ask({"question": f"Какая ближайшая пара {period} у {group}?", "day": selected})
+                self.assertIn("Занятий в расписании нет", result["answer"])
+                self.assertNotIn("04.12.2026", result["answer"])
+                self.assertNotIn("scheduleLesson", result)
+        next_day = self.ask({"question": "Какая ближайшая пара завтра у ИС-21?", "day": "2026-12-03"})
+        self.assertIn("04.12.2026 14:00", next_day["answer"])
+        unbounded = self.ask({"question": "Какая ближайшая пара у ИС-21?", "day": "2026-12-03"})
+        self.assertIn("04.12.2026 14:00", unbounded["answer"])
+
     def test_schedule_asks_about_invalid_or_ambiguous_day_of_month(self):
         for question in (
             "Какие пары будут 30-го?",
@@ -88,7 +119,7 @@ class ScheduleChatTests(unittest.TestCase):
         self.assertEqual(catalog.get_schedule(day=DEMO_DAY, days=7, course_id="analytics"), [])
         with self.assertRaises(ValueError):
             catalog.get_next_lesson(after="2026-12-02T08:00")
-        for days in (True, 2, "7"):
+        for days in (True, 0, 367, "7"):
             with self.subTest(days=days), self.assertRaises(ValueError):
                 catalog.get_schedule(day=DEMO_DAY, days=days)
         with self.assertRaises(ValueError):

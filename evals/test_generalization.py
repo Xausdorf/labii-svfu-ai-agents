@@ -51,6 +51,8 @@ class GeneralizationSuiteTests(unittest.TestCase):
 
         def complete(messages, tools, **kwargs):
             decision = ClassroomFixtureModel().complete(messages, tools, **kwargs)
+            if kwargs.get("json_mode"):
+                return decision
             fn = decision["tool_calls"][0]["function"]
             selections.append(fn["name"])
             if fn["name"] == "save_draft":

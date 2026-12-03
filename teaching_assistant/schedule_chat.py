@@ -4,13 +4,14 @@ import re
 from datetime import date, datetime, time, timedelta
 
 from .calendar_dates import CLOCK_ZONE, RELATIVE, CalendarDateQuestion, WEEKDAY, calendar_date, clock_zone
+from .calendar_dates import schedule_date_range
 from .courses import YAKUTSK, CourseCatalog, name_words, reference_time, schedule_end
 from .harness import Call
 
 
 ROLLING_WEEK = re.compile(r"\b(?:(?:на|в)\s+(?:(?:ближайш|следующ)\w*\s+)?"
                           r"|за\s+ближайш\w*\s+)(?:семь|7)\s+дней\b")
-GROUP_CODE = re.compile(r"\b[а-яёa-z]+-\d+\b", re.I)
+GROUP_CODE = re.compile(r"\b(?:[а-яёa-z]+-)+\d+\b", re.I)
 GROUP_LIST = re.compile(
     rf"{GROUP_CODE.pattern}(?:\s*(?:,\s*(?:(?:и|а также)\s+)?|(?:и|а также)\s+){GROUP_CODE.pattern})*",
     re.I,
@@ -86,14 +87,33 @@ def named_groups(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(code.upper() for code in GROUP_CODE.findall(match[0]))) if match else ()
 
 
-def course_filter(question: str, courses) -> str | None:
-    words = name_words(question)
-    for course in courses:
-        name = name_words(course["name"])
-        if any(words[i:i + len(name)] == name for i in range(len(words))):
-            return course["id"]
-        if re.search(rf"(?<!\w){re.escape(course['id'].casefold())}(?!\w)", question):
-            return course["id"]
+_ADJECTIVE_END = re.compile(r"(?<=[а-яё]{3})(?:ая|яя|ую|юю|ый|ий|ой|ей|ое|ее|ого|его|ому|ему|ые|ие|ыми|ими|ых|их)\b")
+
+
+def _course_words(text):
+    return name_words(_ADJECTIVE_END.sub("", text.casefold()))
+
+
+def named_course_ids(question, courses):
+    words = _course_words(question)
+    matches = []
+    ids = {course["id"]: course["name"] for course in courses}
+    for identifier, label in ids.items():
+        name = _course_words(label)
+        if not name:
+            continue
+        for i in range(len(words) - len(name) + 1):
+            if words[i:i + len(name)] == name:
+                matches.append((i, i + len(name), identifier))
+    # A full course name takes precedence over a shorter name contained at the same position.
+    found = {key for start, end, key in matches if not any(
+        a <= start and end <= b and b - a > end - start for a, b, _ in matches)}
+    if not found:
+        found = {key for key in ids if re.search(rf"(?<!\w){re.escape(key.casefold())}(?!\w)", question)}
+    return found
+
+
+def _unknown_course(question):
     # Явный, но неизвестный курс должен дать пустую выборку, в том числе после «по физике».
     requested = re.search(r"\b(?:курсу|курса|дисциплине|предмету)\s+[«\"]?([\w-]+)", question)
     if requested:
@@ -104,8 +124,52 @@ def course_filter(question: str, courses) -> str | None:
     return None
 
 
+def course_filter(question: str, courses) -> str | None:
+    found = named_course_ids(question, courses)
+    if len(found) == 1:
+        return next(iter(found))
+    return None if found else _unknown_course(question)
+
+
+class ScheduleChoiceRequired(ValueError):
+    def __init__(self, options):
+        self.options = options
+        super().__init__("Для какого курса показать расписание?\n\n" + "\n".join("- " + o["label"] for o in options))
+
+
+def course_options(courses, ids):
+    options = []
+    for identifier in sorted(ids):
+        rows = [c for c in courses if c["id"] == identifier]
+        groups = sorted({c["group"] for c in rows if c.get("group")})
+        name = rows[0]["name"]
+        options.append({"courseId": identifier, "label": " · ".join([name, *groups]), "aliases": [name, *groups]})
+    return unique_option_labels(options, "courseId")
+
+
+def unique_option_labels(options, id_key):
+    labels = [o["label"] for o in options]
+    for option in options:
+        if labels.count(option["label"]) > 1:
+            option["label"] += " · " + option[id_key]
+    return options
+
+
+def lesson_options(lessons):
+    options = []
+    for lesson in lessons:
+        if not lesson.get("id"):
+            continue
+        aliases = [lesson[key] for key in ("course", "group", "topic", "kind", "room") if lesson.get(key)]
+        label = " · ".join(value for value in (lesson["course"], lesson.get("group"), lesson.get("topic"), lesson.get("kind"),
+                           ("ауд. " + lesson["room"]) if lesson.get("room") else "") if value)
+        options.append({"lessonId": lesson["id"], "courseId": lesson["course_id"], "label": label, "aliases": aliases})
+    return unique_option_labels(options, "lessonId")
+
+
 def schedule_call(
-    question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None, history=()
+    question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None, history=(),
+    choice=None,
 ) -> Call | None:
     words = cutoff_followup(question.casefold(), history)
     period_words = words
@@ -134,34 +198,60 @@ def schedule_call(
     else:
         group = group or next(iter(requested_groups), None)
         filters = {"group": group.strip()} if group else {}
+    window, period_words = schedule_date_range(period_words, day)
+    course_words = period_words if window else words
     courses = catalog.list_courses()
-    course_id = course_filter(words, courses)
+    matches = named_course_ids(course_words, courses)
+    if len(matches) > 1 and group:
+        compatible = {c["id"] for c in courses if c["id"] in matches and (c.get("group") or "").casefold() == group.casefold()}
+        if compatible:
+            matches = compatible
+    selected = choice and choice["courseId"]
+    if len(matches) > 1 and selected not in matches:
+        raise ScheduleChoiceRequired(course_options(courses, matches))
+    if selected and (matches and selected not in matches or not matches and not choice.get("lessonId")):
+        raise ValueError("Этот вариант не относится к запросу. Повторите поиск расписания.")
+    course_id = (selected or next(iter(matches))) if matches else _unknown_course(course_words)
     if course_id:
         filters["course_id"] = course_id
     try:
-        cutoff = requested_cutoff(words, courses) if nearest else None
+        cutoff = requested_cutoff(period_words if window else words, courses) if nearest else None
         period = ROLLING_WEEK.sub("", CUTOFF.sub("", period_words) if cutoff else period_words)
         anchor_day = day
         if cutoff and RELATIVE.search(period):
             anchor_day = reference_time(day, now).astimezone(cutoff[0].tzinfo).date()
-        day = calendar_date(period, anchor_day, allow_day_of_month=True) or day
-        if ROLLING_WEEK.search(words):
-            schedule_end(day, 7)
-            return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
-        if nearest:
-            after = reference_time(day, now)
-            if cutoff:
-                local_time, adjustment = cutoff
-                after = datetime.combine(day, local_time).astimezone(YAKUTSK) + adjustment
-            return Call("get_next_lesson", {"after": after.isoformat(), **filters})
-        if "недел" in words and not WEEKDAY.search(words):
+        requested_day = calendar_date(period, anchor_day, allow_day_of_month=True)
+        if window and requested_day:
+            raise CalendarDateQuestion("Уточните один период расписания, указав начальную и конечную даты.")
+        day = window[0] if window else requested_day or day
+        if not window and ROLLING_WEEK.search(words):
+            window = (day, schedule_end(day, 7))
+            if re.search(r"\b(?:пары|занятия|лекции)\b", words):
+                nearest = False
+        if not window and "недел" in words and not WEEKDAY.search(words):
             day -= timedelta(days=day.weekday())
             if re.search(r"следующ\w*\s+недел", words):
                 day += timedelta(days=7)
             if re.search(r"прошл\w*\s+недел", words):
                 day -= timedelta(days=7)
-            schedule_end(day, 7)
-            return Call("get_schedule", {"day": day.isoformat(), "days": 7, **filters})
+            window = (day, schedule_end(day, 7))
+        if nearest:
+            after = reference_time(day, now)
+            # An explicitly requested day or interval ends the search. A dated cutoff alone
+            # ("после 17:00 2 декабря") is a starting instant and may lead to the next day.
+            if window or (requested_day and (not cutoff or RELATIVE.search(period))):
+                zone = cutoff[0].tzinfo if cutoff else YAKUTSK
+                last = window[1] if window else day
+                filters["until"] = datetime.combine(last, time.max, tzinfo=zone).isoformat()
+                after = datetime.combine(day, time.min, tzinfo=zone)
+                if now and day <= now.astimezone(zone).date() <= last:
+                    after = max(after, now)
+            if cutoff:
+                local_time, adjustment = cutoff
+                after = datetime.combine(day, local_time).astimezone(YAKUTSK) + adjustment
+            return Call("get_next_lesson", {"after": after.isoformat(), **filters})
+        if window:
+            return Call("get_schedule", {"day": day.isoformat(), "days": (window[1] - day).days + 1, **filters})
     except OverflowError:
         raise ValueError("Период выходит за пределы календаря.") from None
     return Call("get_schedule", {"day": day.isoformat(), **filters})
@@ -169,15 +259,18 @@ def schedule_call(
 
 def describe_schedule(call: Call, lessons: list[dict]) -> tuple[str, list[str]]:
     nearest = call.name == "get_next_lesson"
-    weekly = call.arguments.get("days") == 7
+    days = call.arguments.get("days", 1)
     if nearest:
         after = datetime.fromisoformat(call.arguments["after"])
         heading = f"Ближайшее занятие с {after:%d.%m.%Y %H:%M}"
+        if until := call.arguments.get("until"):
+            end = datetime.fromisoformat(until).astimezone(YAKUTSK)
+            heading += f" по {end:%d.%m.%Y %H:%M}"
     else:
         day = date.fromisoformat(call.arguments["day"])
         period = f"{day:%d.%m.%Y}"
-        if weekly:
-            period += f" — {schedule_end(day, 7):%d.%m.%Y}"
+        if days > 1:
+            period += f" — {schedule_end(day, days):%d.%m.%Y}"
         heading = f"Расписание на {period}"
     if not lessons:
         return f"{heading} (Якутск). Занятий в расписании нет.", []
@@ -185,15 +278,15 @@ def describe_schedule(call: Call, lessons: list[dict]) -> tuple[str, list[str]]:
     for lesson in lessons:
         start, end = (datetime.fromisoformat(lesson[key]) for key in ("start", "end"))
         crosses_midnight = end.date() != start.date()
-        start_label = start.strftime("%d.%m.%Y %H:%M" if weekly or nearest or crosses_midnight else "%H:%M")
+        start_label = start.strftime("%d.%m.%Y %H:%M" if days > 1 or nearest or crosses_midnight else "%H:%M")
         end_label = end.strftime("%d.%m.%Y %H:%M" if crosses_midnight else "%H:%M")
-        subject = ", ".join(filter(None, (lesson["course"], lesson["group"])))
+        subject = ", ".join(filter(None, (lesson["course"], lesson.get("group"))))
         row = f"{start_label}–{end_label} · {subject}"
-        room = f"аудитория {lesson['room']}" if lesson["room"] else ""
-        details = " · ".join(filter(None, (lesson["topic"], lesson["kind"], room)))
+        room = f"аудитория {lesson['room']}" if lesson.get("room") else ""
+        details = " · ".join(filter(None, (lesson.get("topic"), lesson.get("kind"), room)))
         rows.append(f"{row}\n{details}" if details else row)
     if nearest and len(lessons) > 1 and not call.arguments.get("groups"):
-        groups = list(dict.fromkeys(lesson["group"] for lesson in lessons))
+        groups = list(dict.fromkeys(lesson["group"] for lesson in lessons if lesson.get("group")))
         clarify = "Для какой группы показать занятие?" if len(groups) > 1 else "Какое из этих занятий вас интересует?"
         details = "\n\n".join(rows)
         return f"В одно время начинаются несколько занятий (Якутск).\n\n{details}\n\n{clarify}", groups if len(groups) > 1 else []

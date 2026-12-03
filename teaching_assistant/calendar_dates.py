@@ -1,9 +1,10 @@
 """Russian calendar dates relative to a supplied Yakutsk reference day."""
 
 import re
+from calendar import monthrange
 from datetime import date, timedelta, timezone
 
-from .courses import YAKUTSK
+from .courses import YAKUTSK, schedule_end
 
 
 class CalendarDateQuestion(ValueError):
@@ -50,6 +51,68 @@ WEEKDAY = re.compile(r"\b(?:(следующ\w*|прошл\w*|эт\w*|ближа�
 RELATIVE = re.compile(r"\b(позавчера|послезавтра|вчера|сегодня|завтра)(?:шн\w*)?\b")
 OFFSETS = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
 WEEK = re.compile(r"\b(следующ\w*|прошл\w*|эт\w*)\s+недел")
+
+# A date range is valid for a schedule lookup. A calendar edit still needs one unambiguous date.
+_ENDPOINT = (rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\.\d{{1,2}}(?:\.\d{{4}})?|"
+             rf"\d{{1,2}}(?:-го)?\s+(?:{MONTH_NAMES})(?:\s+\d{{4}})?|"
+             rf"{RELATIVE.pattern}|{WEEKDAY.pattern}|\d{{1,2}}(?:-го)?)")
+_DATE_RANGE = re.compile(rf"(?<![\w.-])(?:с(?:о)?\s+)?(?P<first>{_ENDPOINT})\.?"
+                         rf"(?:\s+(?:по|до)\s+|\s*[–—-]\s*)(?P<last>{_ENDPOINT})(?![\w:\-]|\.\d)")
+_MONTH_PERIOD = re.compile(r"\b(?:за|на|в)\s+(?:(этот|прошлый|следующий)\s+месяц|"
+                           r"(январ[ье]|феврал[ье]|март[е]?|апрел[ье]|ма[йе]|ию[нл][ье]|август[е]?|"
+                           r"сентябр[ье]|октябр[ье]|ноябр[ье]|декабр[ье])(?:\s+(\d{4})\b)?)\b")
+
+
+def schedule_date_range(words, anchor):
+    """Resolve the range and remove its endpoints before parsing an optional time cutoff."""
+    match = _DATE_RANGE.search(words)
+    if not match:
+        month = _MONTH_PERIOD.search(words)
+        if not month:
+            return None, words
+        if month[1]:
+            offset = {"этот": 0, "следующий": 1, "прошлый": -1}[month[1]]
+            year, index = divmod(anchor.year * 12 + anchor.month - 1 + offset, 12)
+            number = index + 1
+        else:
+            number = next(i for i, name in enumerate(MONTHS, 1) if month[2].startswith(name[:-1]))
+            year = int(month[3] or anchor.year)
+        try:
+            window = date(year, number, 1), date(year, number, monthrange(year, number)[1])
+        except ValueError:
+            raise CalendarDateQuestion("Уточните год расписания.") from None
+        return window, words[:month.start()] + words[month.end():]
+    first, last = match["first"], match["last"]
+    # Bare clocks or numbered groups are not calendar ranges.
+    if all(re.fullmatch(r"\d{1,2}", token) for token in (first, last)):
+        return None, words
+    remaining = words[:match.start()] + " " + words[match.end():]
+    try:
+        end = calendar_date(last, anchor, allow_day_of_month=True)
+        if end is None:
+            raise ValueError
+        if re.fullmatch(r"\d{1,2}(?:-го)?", first):
+            start = end.replace(day=int(first.split("-")[0]))
+        elif WEEKDAY.fullmatch(first) and WEEKDAY.fullmatch(last):
+            start = calendar_date(first, anchor)
+            end = calendar_date(last, start)
+        else:
+            start_anchor = end if re.search(r"\d{4}", last) and MONTH.fullmatch(first) else anchor
+            start = calendar_date(first, start_anchor, allow_day_of_month=True)
+            if start and re.search(r"\d{4}", first) and not re.search(r"\d{4}", last) and (MONTH.fullmatch(last) or NUMERIC.fullmatch(last)):
+                end = end.replace(year=start.year)
+            if start and start.month > end.month:
+                # Across New Year a single written year belongs to the endpoint it accompanies.
+                if not re.search(r"\d{4}", last):
+                    end = end.replace(year=start.year + 1)
+                elif not re.search(r"\d{4}", first):
+                    start = start.replace(year=end.year - 1)
+        if start is None:
+            raise ValueError
+        schedule_end(start, (end - start).days + 1)
+    except (ValueError, OverflowError):
+        raise CalendarDateQuestion("Проверьте даты периода. Конец должен быть не раньше начала, период — до 366 дней.") from None
+    return (start, end), remaining
 
 
 def calendar_date(text, anchor, *, allow_day_of_month=False):

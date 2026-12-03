@@ -14,6 +14,7 @@ from .homework_sql import incomplete_joins
 from .homework_tools import run_draft_tools
 from .homework_store import criteria, review_items, submission_text, text
 from .local_model import LocalModelError, is_presentation_request
+from .tool_journal import ToolTrace
 from .schedule_chat import GROUP_LIST, ROLLING_WEEK, course_filter, named_groups
 from .source_links import material_citation
 
@@ -151,20 +152,21 @@ def material_criteria(content):
     return items
 
 
-def _plan_text(plan):
-    if not plan:
-        return ""
+def _lesson_plan(lesson, assignment):
+    plan = assignment["plan"]
     duration = sum(stage["minutes"] for stage in plan)
-    lines = []
-    start = 0
-    for stage in plan:
-        end = start + stage["minutes"]
-        lines.append(f"- **{start}–{end} мин. {stage['title']}.** {stage['activity']}")
-        start = end
     minutes = "минут"
     if not 11 <= duration % 100 <= 14:
         minutes = {1: "минута", 2: "минуты", 3: "минуты", 4: "минуты"}.get(duration % 10, minutes)
-    return f"\n\n**План занятия ({duration} {minutes})**\n" + "\n".join(lines)
+    start = datetime.fromisoformat(lesson["start"]).astimezone(YAKUTSK)
+    end = datetime.fromisoformat(lesson["end"]).astimezone(YAKUTSK)
+    end_label = end.strftime("%H:%M" if end.date() == start.date() else "%d.%m.%Y %H:%M")
+    outcomes = "\n".join("- " + outcome for outcome in assignment["learningOutcomes"])
+    stages = "\n".join(f"- **{stage['minutes']} мин · {stage['title'].rstrip('.')}** — {stage['activity']}" for stage in plan)
+    return (f"## План занятия ({duration} {minutes})\n\n**Тема:** {lesson['topic']}\n\n"
+            f"{lesson['course']} · {lesson['group']} · {start:%d.%m.%Y}, {start:%H:%M}–{end_label} по Якутску\n\n"
+            f"Предложение преподавателю\n\n**Учебные результаты**\n\n{outcomes}\n\n"
+            f"**Этапы и работа студентов**\n\n{stages}")
 
 
 def _deadline_clause(question):
@@ -231,6 +233,11 @@ _TEACHER_HEADING = re.compile(
     r"(?:пары|урока|практики|(?:практического[ \t]+)?занятия)|этапы(?=[ \t]*\([ \t]*минут)|"
     r"учебные[ \t]+результаты)[ \t*_]*(?:[:(]|$)", re.M | re.I,
 )
+_IN_CLASS_TASK = re.compile(
+    r"\b(?:что\s+(?:сделать|делать)\s+на\s+(?:занятии|паре)|(?:задание\s+на\s+пару|на\s+занятии\s+сделайте)|"
+    r"(?:работайте|поработайте)\s+в\s+парах|"
+    r"(?:обсудите|разберите|выполните|решите)\s+(?:вместе\s+)?с\s+преподавателем)\b", re.I,
+)
 _LESSON_TIME_IN_FORMAT = re.compile(
     r"\b(?:в\s+рамках|в\s+течение|к\s+концу)\s+(?:занятия|пары|урока)\b", re.I,
 )
@@ -254,6 +261,9 @@ _EXTRA_DOCUMENT = re.compile(
     r"(?:\+|\bи\b|\bтакже\b|\b(?:отдельн|дополнительн)\w*|приложите|прикрепите)\s+"
     r"(?:[\w-]+\s+){0,3}?(?P<item>отч[её]т|презентаци|скриншот|пояснительн\w*\s+записк)", re.I,
 )
+_SEPARATE_EXPLANATION = re.compile(r"\bотдельн\w*\s+(?:(?:текстов|письменн)\w*\s+)?пояснени\w*"
+                                   r"(?!\w|\s+(?:в\s+(?:том\s+же|файле|комментари)|внутри)\b)", re.I)
+_SINGLE_FILE = re.compile(r"\b(?:один|одном|едином|единственный)\s+(?:[\w-]+\s+){0,2}[\w-]*файл\w*\b", re.I)
 
 
 def _submission_clauses(text):
@@ -276,6 +286,8 @@ def _extra_submission(body, deliverable, requirements):
             if extension not in allowed and "." + extension not in source_delivery:
                 return True
         if submission_formats(clause) - allowed:
+            return True
+        if _SEPARATE_EXPLANATION.search(clause) and not _SEPARATE_EXPLANATION.search(source_delivery):
             return True
         if any(match["item"].casefold().replace("ё", "е") not in source_delivery for match in _EXTRA_DOCUMENT.finditer(clause)):
             return True
@@ -323,7 +335,7 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
         return _reply("Уточните дату занятия для черновика задания.")
     lesson_day = requested_day or anchor
     reference = payload.get("scheduleLesson") if not (requested_day or payload.get("homeworkLesson")) else None
-    trace = []
+    trace = ToolTrace()
 
     def find_lesson(use_previous):
         if use_previous:
@@ -455,10 +467,11 @@ def _save_assignment(lesson, requirements, content, payload, deadline, date_only
     if not _has_student_condition(content):
         return _reply("Не удалось составить условие для студента. Уточните, что он должен сделать или какие "
                       "исходные данные использовать.", sources=sources)
-    if _TEACHER_HEADING.search(content["body"]):
+    if _TEACHER_HEADING.search(content["body"]) or _IN_CLASS_TASK.search(content["body"]):
         return _reply("Перепиши body как самостоятельное упражнение для студента. Укажи исходные данные, "
                       "действия и результат для сдачи. Убери заголовки и этапы плана занятия, учебные результаты "
-                      "преподавателя и тайминг пары. Оставь план в отдельном поле, если он запрошен.")
+                      "преподавателя, работу в аудитории и тайминг пары. Студент выполняет новое упражнение дома, "
+                      "без помощи преподавателя. Оставь ход занятия только в plan, если он запрошен.")
     if _RUBRIC_HEADING.search(content["body"]) or material_criteria(content["body"]):
         return _reply("Убери шкалу оценивания и распределение баллов из body: они отображаются студенту из "
                       "отдельного поля criteria. В нём используй required_criteria из search_course, если они заданы.")
@@ -474,6 +487,14 @@ def _save_assignment(lesson, requirements, content, payload, deadline, date_only
                       "файлов или отдельного отчёта. Сохрани саму учебную задачу и указания по её решению.")
     if required_formats and not required_formats.issubset(submission_formats(content["format"])):
         content["format"] = ", ".join(sorted(name.upper() for name in required_formats))
+    # An explicit single-file submission is a course requirement. Preserve the actual instruction.
+    single_file = {clause.strip() for source in sources for clause in _submission_clauses(source["text"])
+                   if _SINGLE_FILE.search(clause) and len(clause.strip()) <= 240
+                   and required_formats and submission_formats(clause) == required_formats}
+    if len(single_file) == 1:
+        content["format"] = single_file.pop()
+    if not content["format"]:
+        return _reply("Предложи подходящий формат сдачи в format: укажи, в каком виде студент отдаёт результат.")
     content["criteria"] = criteria(content.get("criteria", []))
     if not content["criteria"]:
         return _reply("Предложи критерии оценки в criteria: за какой проверяемый результат студент получит баллы "
@@ -500,24 +521,27 @@ def _save_assignment(lesson, requirements, content, payload, deadline, date_only
     publication = preview(assignment["id"], assignment["version"]) if preview else {}
     parts = []
     if assignment.get("plan"):
-        start = datetime.fromisoformat(lesson["start"]).astimezone(YAKUTSK)
-        end = datetime.fromisoformat(lesson["end"]).astimezone(YAKUTSK)
-        parts.append(f"**{lesson['topic']} · {lesson['group']}**\n\nПо расписанию: {lesson['course']}, "
-                     f"{start:%d.%m.%Y}, {start:%H:%M}–{end:%H:%M} по Якутску.")
-        outcome_text = "\n".join("- " + outcome for outcome in assignment["learningOutcomes"])
-        parts.append("**Предложение преподавателю · Учебные результаты**\n\nК концу занятия студент сможет:\n"
-                     + outcome_text + _plan_text(assignment["plan"]))
-    parts.append(f"**Черновик домашнего задания · {assignment['title']}**\n\n" + assignment["body"])
-    if assignment["format"]:
-        parts.append("**Формат сдачи:** " + assignment["format"])
+        parts.append(_lesson_plan(lesson, assignment))
+    parts.append(f"## Черновик домашнего задания\n\n**{assignment['title']}**")
+    copied = [source for source in sources if assignment["body"].strip() == source["text"].strip()]
+    condition = "Условие из материала курса" if copied else "Условие · предложение преподавателю"
+    parts.append(f"**{condition}**\n\n" + assignment["body"])
+    format_sources = [source for source in sources if submission_formats(source["text"])]
+    label = "Формат сдачи" if format_sources else "Формат сдачи · предложение преподавателю"
+    parts.append(f"**{label}:** " + assignment["format"])
     rubric_sources = [source for source in sources if assignment["criteria"]
                       and material_criteria(source["text"]) == assignment["criteria"]]
-    parts.append("**Критерии оценки**\n" + "\n".join(f"- {item['title']} — {item['max']} б." for item in assignment["criteria"]))
+    points = sum(item["max"] for item in assignment["criteria"])
+    parts.append(f"**Критерии оценки** (максимум {points} б.)\n\n"
+                 + "\n".join(f"- {item['title']} — {item['max']} б." for item in assignment["criteria"]))
+    if format_sources and format_sources != rubric_sources:
+        parts.append("Источник формата сдачи — " + ", ".join(material_citation(source) for source in format_sources) + ".")
     if rubric_sources:
-        parts.append("Источник критериев — " + ", ".join(material_citation(source) for source in rubric_sources) + ".")
+        label = "Источник критериев и формата сдачи" if format_sources == rubric_sources else "Источник критериев"
+        parts.append(label + " — " + ", ".join(material_citation(source) for source in rubric_sources) + ".")
     else:
         parts.append("Предложение преподавателю. Сверьте шкалу перед публикацией.")
-    other_sources = [source for source in sources if source not in rubric_sources]
+    other_sources = [source for source in sources if source not in rubric_sources and source not in format_sources]
     if other_sources:
         parts.append("**Материалы занятия**\n" + "\n".join("- " + material_citation(source) for source in other_sources))
     parts.append(publication.get("answer") or "Черновик сохранён. " + " ".join(notes))
