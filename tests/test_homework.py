@@ -797,6 +797,31 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                                 "attachment": {"filename": "work.txt", "content": b64encode(b"SELECT 1;").decode()}})
             self.assertIn("Для этого задания нужен второй запрос.", by_group["answer"])
 
+    def test_chat_reviews_latest_available_homework_when_no_assignment_is_named(self):
+        self.draft(title="Предыдущее задание")
+        self.draft(title="Последнее задание", body="Сравните результаты соединений.")
+        self.draft(title="Новое объявление", kind="announcement")
+        self.post("homework/save", {
+            "id": str(uuid4()), "version": 0, "title": "Чужое задание", "courseId": "db",
+            "group": "ИС-21", "body": "Чужое условие", "criteria": [],
+        }, session=self.other)
+
+        def complete(messages, tools, **options):
+            if messages[-1]["role"] == "tool":
+                result = loads(messages[-1]["content"])
+                self.assertEqual(result["assignment"]["title"], "Последнее задание")
+                self.assertEqual(result["assignment"]["body"], "Сравните результаты соединений.")
+                return {"content": "Добавьте сравнение результатов."}
+            self.assertTrue(options["require_tool"])
+            return {"role": "assistant", "tool_calls": [{"id": "latest", "type": "function",
+                    "function": {"name": "find_homework", "arguments": "{}"}}]}
+
+        with patch.object(LocalModel, "complete", side_effect=complete):
+            response = self.post("ask", {"chatId": str(uuid4()), "question": "Проверь ДЗ",
+                                 "attachment": {"filename": "work.sql", "content": b64encode(b"SELECT 1;").decode()}})
+        self.assertIn("Задание «Последнее задание»", response["answer"])
+        self.assertIn("Добавьте сравнение результатов.", response["answer"])
+
     def published(self, **fields):
         due = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
         draft = self.draft(dueAt=due, **fields)
