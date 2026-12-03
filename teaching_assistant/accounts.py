@@ -19,6 +19,7 @@ from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
 from .chat_records import CHAT_ROWS, chat_record as _chat, owned_chat as _owned_chat, presentation_record
 from .db import connect
 from .homework_store import HOMEWORK_ACTIONS
+from .homework_submissions import SUBMISSION_ACTIONS
 from .memory import observe_memories
 from .presentation_store import PRESENTATION_ACTIONS
 
@@ -255,6 +256,7 @@ def _save_chat(db, owner, data):
 
 _OWNED_ACTIONS = {
     **HOMEWORK_ACTIONS,
+    **SUBMISSION_ACTIONS,
     **PRESENTATION_ACTIONS,
     "observe_memories": observe_memories,
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,
@@ -295,7 +297,7 @@ class AccountStore:
                 if action in _OWNED_ACTIONS:
                     # Separate browser sessions for one owner must agree on revision and tombstones.
                     profile = db.execute("SELECT login FROM profiles WHERE id=%s FOR UPDATE", (owner,)).fetchone()
-                    if action in HOMEWORK_ACTIONS and profile["login"] is None:
+                    if (action in HOMEWORK_ACTIONS or action in SUBMISSION_ACTIONS) and profile["login"] is None:
                         raise AccountError("Войдите в аккаунт, чтобы открыть задания.", 401, "login_required")
                     return _OWNED_ACTIONS[action](db, owner, data), None
                 if action == "profile":

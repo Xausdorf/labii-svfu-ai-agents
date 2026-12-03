@@ -1,17 +1,19 @@
 <script setup>
 import { computed, nextTick, ref } from "vue";
 import Icon from "./Icon.vue";
+import { readSubmissionFile, submissionLimit } from "../submission-file.js";
 
 const props = defineProps({
   assignment: { type: Object, required: true },
   reviews: { type: Array, required: true },
   models: { type: Array, required: true },
   model: String,
+  incoming: Object,
   call: { type: Function, required: true },
 });
 const emit = defineEmits(["saved", "edit"]);
-const submission = ref("");
-const filename = ref("");
+const submission = ref(props.incoming?.text || "");
+const filename = ref(props.incoming?.filename || "");
 const modelId = ref(props.models.some(entry => entry.id === props.model && !entry.disabled) ? props.model : "demo");
 const activeReview = ref(null);
 const pending = ref("");
@@ -26,7 +28,9 @@ const lines = computed(() => activeReview.value?.text.split("\n") || []);
 const points = computed(() => activeReview.value?.items.reduce((sum, item) => sum + (item.score ?? 0), 0) || 0);
 const missing = computed(() => activeReview.value?.items.some(item => item.score === null));
 const maximum = computed(() => activeReview.value?.criteria.reduce((sum, row) => sum + row.max, 0) || 0);
-const changed = computed(() => activeReview.value && JSON.stringify(activeReview.value) !== savedVersion.value);
+const changed = computed(() => activeReview.value
+  ? JSON.stringify(activeReview.value) !== savedVersion.value
+  : submission.value !== (props.incoming?.text || ""));
 defineExpose({ changed });
 
 async function run(action, operation) {
@@ -43,19 +47,14 @@ async function attach(event) {
   const file = event.target.files[0];
   event.target.value = "";
   if (!file || reading.value) return;
-  if (!/\.sql$/iu.test(file.name) || file.size > 64_000 || file.name.length > 180) {
-    error.value = "Выберите файл .sql размером до 64 КБ с именем до 180 символов.";
-    return;
-  }
   reading.value = true;
   try {
-    const content = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-    if (!content.trim() || content.includes("\0") || content.length > 16000) throw new Error();
+    const work = await readSubmissionFile(file);
     error.value = "";
-    submission.value = content;
-    filename.value = file.name;
-  } catch {
-    error.value = "Укажите непустой текст в UTF-8 длиной до 16 000 символов.";
+    submission.value = work.text;
+    filename.value = work.filename;
+  } catch (problem) {
+    error.value = problem.message;
   } finally {
     reading.value = false;
   }
@@ -91,6 +90,10 @@ function save() {
     const result = await props.call("save-review", activeReview.value);
     activeReview.value = result.review;
     savedVersion.value = JSON.stringify(result.review);
+    if (!props.incoming) {
+      submission.value = "";
+      filename.value = "";
+    }
     notice.value = "Черновик отзыва сохранён.";
     emit("saved");
   });
@@ -144,13 +147,14 @@ function closeReport() {
         <p class="hw-muted hw-version">{{ assignment.publicationId ? "Критерии публикации" : "Критерии из черновика" }}
           · версия {{ assignment.version }}</p>
         <template v-if="assignment.criteria.length">
+          <p v-if="incoming?.label" class="hw-file-picked"><Icon name="file" />{{ incoming.label }}</p>
           <fieldset class="hw-fields" :disabled="Boolean(pending) || reading">
             <label class="hw-field">Текст работы
-              <textarea v-model="submission" rows="8" maxlength="16000" spellcheck="false" required
+              <textarea v-model="submission" rows="8" :maxlength="submissionLimit" :readonly="Boolean(incoming?.label)" spellcheck="false" required
                 placeholder="Вставьте ответ или загрузите файл .sql" />
             </label>
             <div class="hw-upload-controls">
-              <label class="hw-field hw-file">Файл .sql
+              <label v-if="!incoming?.label" class="hw-field hw-file">Файл .sql
                 <input type="file" accept=".sql" @change="attach" />
               </label>
               <label class="hw-field">Проверка

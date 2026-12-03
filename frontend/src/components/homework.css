@@ -273,3 +273,26 @@
   .hw-assignment-row > .icon { display: none; }
   .hw-actions > .hw-button { flex: 1 1 auto; }
 }
+.hw-review-pick { display: grid; gap: .55rem; margin-block-end: 1rem; }
+.hw-review-pick .hw-field { max-width: 22rem; }
+.hw-link-form { display: grid; gap: .6rem; }
+.hw-link-form > :is(h2, p) { margin: 0; }
+.hw-link-fields {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; align-items: end;
+}
+.hw-issued { padding: .8rem; background: var(--user-fill); border-radius: .65rem; display: grid; gap: .6rem; }
+.hw-submitted-heading {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .45rem .7rem; margin-block: 1.15rem .65rem;
+}
+.hw-link-row {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(7.5rem,auto) minmax(7.5rem,auto);
+  align-items: center; gap: .5rem; padding: .66rem .8rem;
+}
+.hw-link-row small { display: block; color: var(--secondary); }
+.hw-link-row .hw-text-action { justify-self: start; }
+@container (max-width: 32rem) {
+  .hw-link-fields { grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .hw-link-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .hw-link-row button { grid-column: 1 / -1; justify-self: start; }
+}

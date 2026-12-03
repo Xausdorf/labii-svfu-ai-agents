@@ -1,4 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -128,3 +132,85 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
                                           "text": "SELECT 1;", "model": "demo"})
             select.assert_not_called()
+
+    def published(self, **fields):
+        due = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        draft = self.draft(dueAt=due, **fields)
+        ref = {"id": draft["id"], "version": draft["version"]}
+        token = self.post("homework/preview", ref)["token"]
+        return self.post("homework/confirm", {**ref, "token": token})["assignment"]
+
+    def test_student_link_is_scoped_single_use_and_visible_only_to_owner(self):
+        draft = self.draft()
+        self.post("homework/create-link", {"id": draft["id"], "label": "ИС-21-01"}, 409)
+        assignment = self.published()
+        other_assignment = self.published()
+        data = {"id": assignment["id"], "label": "ИС-21-01"}
+        self.post("homework/create-link", data, 404, self.other)
+        created = self.post("homework/create-link", data)
+        token = created["token"]
+        code, result, headers = self.call("/api/submit/view", {"token": token}, self.other)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(set(result["assignment"]), {"title", "body", "format", "dueAt", "criteria"})
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertNotIn("Set-Cookie", headers)
+        self.assertNotIn(data["label"], str(result))
+        record = {"token": token, "text": "SELECT 1;", "filename": "example.sql"}
+        code, _, _ = self.call("/api/submit/work", record, {"Origin": "https://example.invalid"})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.call("/api/submit/work", {**record, "filename": "example.html"})[0], 400)
+        self.assertEqual(self.call("/api/submit/work", {**record, "id": other_assignment["id"]})[0], 400)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.call("/api/submit/work", record)[:2], range(2)))
+        self.assertEqual(results, [(200, {"status": "submitted"})] * 2)
+        self.assertEqual(self.call("/api/submit/work", {**record, "text": "SELECT 2;"})[0], 409)
+        self.assertEqual(self.call("/api/submit/view", {"token": token})[1], {"status": "submitted"})
+        links = self.post("homework/links", {"id": assignment["id"]})["links"]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["status"], "submitted")
+        self.assertNotIn("token", links[0])
+        self.assertNotIn("text", links[0])
+        ref = {"id": assignment["id"], "linkId": links[0]["id"]}
+        self.post("homework/submission", ref, 404, self.other)
+        self.post("homework/submission", {**ref, "id": other_assignment["id"]}, 404)
+        self.assertEqual(self.post("homework/submission", ref)["submission"]["text"], "SELECT 1;")
+
+    def test_revoked_and_expired_links_have_no_public_payload(self):
+        assignment = self.published()
+        ref = {"id": assignment["id"], "label": "ИС-21-02"}
+        issued = self.post("homework/create-link", ref)
+        self.post("homework/revoke-link", {"id": assignment["id"], "linkId": issued["link"]["id"]})
+        expired = self.post("homework/create-link", ref)
+        with connect(self.dsn) as db:
+            db.execute("UPDATE homework_submission_links SET expires_at = now() - interval '1 minute' WHERE id=%s",
+                       (expired["link"]["id"],))
+        failure = self.call("/api/submit/view", {"token": "invalid"})[:2]
+        self.assertEqual(failure[0], 404)
+        for token in (issued["token"], expired["token"]):
+            self.assertEqual(self.call("/api/submit/view", {"token": token})[:2], failure)
+            self.assertEqual(self.call("/api/submit/work", {"token": token, "text": "SELECT 1;"})[:2], failure)
+        third = self.post("homework/create-link", {**ref, "label": "ИС-21-03"})
+        with connect(self.dsn) as db:
+            db.execute("DELETE FROM catalog_course_access WHERE profile_id=%s AND course_id='db'",
+                       (self.owner["X-Account-Id"],))
+        self.assertEqual(self.call("/api/submit/view", {"token": third["token"]})[:2], failure)
+
+    def test_student_page_has_own_entry_point_and_strict_response_headers(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "submit"
+            path.mkdir()
+            (path / "index.html").write_text("<!doctype html><title>Студенческая форма</title>", encoding="utf-8")
+            with patch("teaching_assistant.web.STATIC", Path(directory)):
+                connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+                try:
+                    connection.request("GET", "/submit/")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                    self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+                    self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
+                    self.assertIsNone(response.getheader("Set-Cookie"))
+                    self.assertIn("Студенческая форма", response.read().decode("utf-8"))
+                finally:
+                    connection.close()

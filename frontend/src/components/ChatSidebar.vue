@@ -17,10 +17,12 @@ const props = defineProps({
   calendarError: { type: String, default: "" },
   moveError: { type: String, default: "" },
   isAccount: Boolean,
+  isHomework: Boolean,
+  showHomework: Boolean,
   collapsed: Boolean,
   mobile: Boolean,
 });
-const emit = defineEmits(["new-chat", "open-chat", "open-subject", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle"]);
+const emit = defineEmits(["new-chat", "open-chat", "open-subject", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle", "open-homework"]);
 const actionsId = ref(null);
 const dragType = "application/x-teaching-assistant-chat";
 const dragId = ref(null);
@@ -78,7 +80,7 @@ const rowActions = {
   "drag-chat": startDrag,
   "end-drag": resetDrag,
 };
-const selectedChat = computed(() => props.isAccount ? undefined : props.activeId);
+const selectedChat = computed(() => props.isAccount || props.isHomework ? undefined : props.activeId);
 const subjectHeading = ref(null);
 const expanded = ref(new Set());
 const currentSubject = computed(() => props.activeSubjectId ?? props.chats.find(chat => chat.id === props.activeId)?.subjectId);
@@ -134,7 +136,7 @@ const groups = computed(() => {
 </script>
 
 <template>
-  <aside class="chat-sidebar glass-surface" :class="{ 'is-collapsed': collapsed }" aria-label="Чаты" @keydown.esc="resetDrag">
+  <aside class="chat-sidebar glass-surface" :class="{ 'is-collapsed': collapsed }" aria-label="Боковая панель" @keydown.esc="resetDrag">
     <div class="sidebar-tools">
       <header class="sidebar-head">
         <button class="sidebar-icon sidebar-toggle" type="button" data-sidebar-toggle data-close-sidebar
@@ -154,6 +156,12 @@ const groups = computed(() => {
         </button>
       </div>
     </div>
+
+    <button v-if="showHomework" class="sidebar-row homework-link" type="button" aria-label="Домашние задания"
+      :aria-current="isHomework ? 'page' : undefined" :title="collapsed ? 'Домашние задания' : undefined" @click="emit('open-homework')">
+      <span class="sidebar-icon"><Icon name="file" /></span>
+      <span class="rail-label">Домашние задания</span>
+    </button>
 
     <div v-if="moveError && !collapsed" class="move-error" role="alert">
       <span>{{ moveError }}</span>
@@ -266,6 +274,10 @@ const groups = computed(() => {
   color: var(--accent); box-shadow: var(--control-light); font-weight: 580;
 }
 .chat-sidebar .new-chat:hover { background: var(--control-hover); border-color: var(--control-border); }
+.chat-sidebar .homework-link {
+  flex: none; min-height: 2.75rem; margin-block-end: .25rem; border-radius: var(--control-radius);
+}
+.chat-sidebar .homework-link[aria-current] { color: var(--accent); background: var(--user-fill); font-weight: 580; }
 .sidebar-history {
   display: flex; flex-direction: column; gap: clamp(.3rem, 1.7dvh, 1rem);
   flex: 1; min-height: 0; overflow: clip;
