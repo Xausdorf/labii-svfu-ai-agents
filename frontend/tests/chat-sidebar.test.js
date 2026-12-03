@@ -13,6 +13,7 @@ async function sidebarApp(entry = "src/App.vue", screenOverrides = {}) {
     PresentationChat: '<template><h1>Чат презентации</h1></template>',
     AccountView: '<template><h1 id="account-heading">Кабинет</h1></template>',
     AppearanceControls: "<template><span /></template>",
+    MathFormula: "<template><span /></template>",
     ...screenOverrides,
   };
   const stubs = { name: "sidebar-test-screens", enforce: "pre", load(id) {
@@ -20,7 +21,7 @@ async function sidebarApp(entry = "src/App.vue", screenOverrides = {}) {
   } };
   const root = fileURLToPath(new URL("../", import.meta.url));
   const bundle = await build({ root, configFile: false, logLevel: "silent", plugins: [stubs, vue()],
-    build: { write: false, minify: false, lib: { entry, formats: ["es"] }, rolldownOptions: { external: ["vue"] } } });
+    build: { write: false, minify: false, lib: { entry, formats: ["es"] }, rolldownOptions: { external: ["vue"], output: { codeSplitting: false } } } });
   const chunk = bundle[0].output.find(file => file.isEntry);
   const code = chunk.code.replace(/from ["']vue["']/g, "from " + JSON.stringify(import.meta.resolve("vue")));
   return (await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"))).default;
@@ -1060,6 +1061,7 @@ test("преподаватель открывает материалы из ле
   globalThis.document = { activeElement: null, querySelector: selector => by("id", selector.slice(1)) };
   const courseList = [{ id: "db", name: "Базы данных" }, { id: "analytics", name: "Анализ данных" }];
   const uploads = [];
+  const edits = [];
   globalThis.fetch = async (url, options) => {
     if (url === "/api/account") return Response.json({ profile: { id: "teacher", guest: false }, chats: [], subjects: [] });
     if (url === "/api/workspace") return Response.json({ courses: courseList, mode: "demo" });
@@ -1073,7 +1075,13 @@ test("преподаватель открывает материалы из ле
     if (url === "/api/course-materials/upload") {
       uploads.push(data);
       return Response.json({ material: {
-        id: "upload/file", courseId: data.courseId, document: data.filename, section: null, text: "Новый учебный материал",
+        id: "upload/file", courseId: data.courseId, document: data.filename, section: null, version: 1, text: "# Новый учебный материал\n\n**Критерии**",
+      } });
+    }
+    if (url === "/api/course-materials/edit") {
+      edits.push(data);
+      return Response.json({ material: {
+        id: data.id, courseId: "analytics", document: "Лекция.md", section: null, version: 2, text: data.text,
       } });
     }
     throw new Error("Неожиданный запрос " + url);
@@ -1098,5 +1106,20 @@ test("преподаватель открывает материалы из ле
   await input.attrs.onChange({ target: { files: [new File(["new content"], "Лекция.md")], value: "Лекция.md" } });
   await settle();
   assert.deepEqual(uploads, [{ courseId: "analytics", filename: "Лекция.md", content: "bmV3IGNvbnRlbnQ=" }]);
-  assert.ok(renderedText(host).includes("Новый учебный материал"));
+  assert.ok(find(host, node => node.tag === "h2" && renderedText(node) === "Новый учебный материал"));
+  assert.ok(find(host, node => node.tag === "strong" && renderedText(node) === "Критерии"));
+  const edit = by("aria-label", "Редактировать Markdown");
+  assert.ok(edit);
+  edit.attrs.onClick();
+  await settle();
+  const textarea = by("id", "materials-markdown");
+  assert.equal(textarea.attrs.value, "# Новый учебный материал\n\n**Критерии**");
+  textarea.attrs.onInput({ target: { value: "## Новая версия\n\n- Пункт" } });
+  await settle();
+  const form = by("aria-label", "Редактор Markdown");
+  await form.attrs.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(edits, [{ id: "upload/file", version: 1, text: "## Новая версия\n\n- Пункт" }]);
+  assert.ok(find(host, node => node.tag === "li" && renderedText(node) === "Пункт"));
+  assert.equal(by("id", "materials-markdown"), undefined);
 });

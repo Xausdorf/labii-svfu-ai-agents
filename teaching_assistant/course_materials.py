@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import PurePath
 from threading import BoundedSemaphore
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .account_errors import AccountError
 from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
@@ -37,19 +37,51 @@ MATERIAL_COURSES = PERSONAL_CTE + """,
         SELECT 'subject:' || s.id::text, s.name FROM subjects s JOIN viewer v ON v.owner=s.owner
     )
 """
-MATERIAL_SOURCES = MATERIAL_COURSES + f""",
-    material_sources AS (
-        SELECT s.source_id, d.title AS document, s.heading AS section, s.content AS text, c.id AS course_id, false AS uploaded
-        FROM visible c JOIN catalog_documents d ON d.course_id=c.id JOIN catalog_sections s ON s.document_id=d.id
-        UNION ALL
-        SELECT {FULL_UPLOAD_ID} || '#' || part.n, u.filename, {UPLOAD_SECTION}, part.body, u.course_id, true
+MATERIAL_UPLOADS = MATERIAL_COURSES + """,
+    visible_uploads AS (
+        SELECT u.id, u.course_id, u.filename, u.fragments
         FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
         JOIN material_courses c ON c.id=u.course_id
-        CROSS JOIN LATERAL unnest(u.fragments) WITH ORDINALITY AS part(body, n)
+    ),
+    current_uploads AS (
+        SELECT u.id, u.course_id, u.filename, COALESCE(r.version, 1) AS version, COALESCE(r.fragments, u.fragments) AS fragments
+        FROM visible_uploads u
+        LEFT JOIN LATERAL (
+            SELECT version, fragments FROM course_material_revisions WHERE upload_id=u.id ORDER BY version DESC LIMIT 1
+        ) r ON true
     )
 """
-ACCOUNT_COURSES = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES + MATERIAL_COURSES
-ACCOUNT_SOURCES = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES + MATERIAL_SOURCES
+UPLOAD_HISTORY = """,
+    upload_versions AS (
+        SELECT u.id, u.course_id, u.filename, 1 AS version, u.fragments FROM visible_uploads u
+        UNION ALL
+        SELECT u.id, u.course_id, u.filename, r.version, r.fragments
+        FROM visible_uploads u JOIN course_material_revisions r ON r.upload_id=u.id
+    )
+"""
+
+
+def _material_sources(uploads):
+    return f""",
+        material_sources AS (
+            SELECT s.source_id, d.title AS document, s.heading AS section, s.content AS text, c.id AS course_id, false AS uploaded
+            FROM visible c JOIN catalog_documents d ON d.course_id=c.id JOIN catalog_sections s ON s.document_id=d.id
+            UNION ALL
+            SELECT {FULL_UPLOAD_ID} || '#' ||
+                CASE WHEN u.version > 1 THEN 'v' || u.version || '-' ELSE '' END || part.n,
+                u.filename, {UPLOAD_SECTION}, part.body, u.course_id, true
+            FROM {uploads} u
+            CROSS JOIN LATERAL unnest(u.fragments) WITH ORDINALITY AS part(body, n)
+        )
+    """
+
+
+CURRENT_MATERIAL_SOURCES = MATERIAL_UPLOADS + _material_sources("current_uploads")
+MATERIAL_SOURCES = MATERIAL_UPLOADS + UPLOAD_HISTORY + _material_sources("upload_versions")
+_ACCOUNT_VIEWER = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES
+ACCOUNT_COURSES = _ACCOUNT_VIEWER + MATERIAL_COURSES
+ACCOUNT_UPLOADS = _ACCOUNT_VIEWER + MATERIAL_UPLOADS
+ACCOUNT_SOURCES = _ACCOUNT_VIEWER + MATERIAL_SOURCES
 
 
 def _identifier(value, label, limit):
@@ -81,10 +113,12 @@ def _decode_file(filename, content):
             finally:
                 PDF_SLOTS.release()
         else:
-            text = decode_text(data).strip()
+            text = decode_text(data)
+            if extension == ".txt":
+                text = text.strip()
     except ValueError as error:
         raise AccountError(str(error)) from None
-    if not text or "\x00" in text:
+    if not text.strip() or "\x00" in text:
         raise AccountError("В файле не найден текст. Для скана PDF нужна копия с текстовым слоем.")
     if len(text) > MAX_TEXT:
         raise AccountError("Разделите материал на файлы до 80 000 символов.")
@@ -121,16 +155,33 @@ def _summary(row):
     return {key: row[key] for key in ("id", "courseId", "document", "section")}
 
 
+def _current_upload(db, owner, identifier):
+    if not identifier.startswith("upload/") or len(identifier) != 43:
+        return None
+    try:
+        upload_id = UUID(identifier[7:])
+    except ValueError:
+        return None
+    return db.execute(ACCOUNT_UPLOADS + "SELECT * FROM current_uploads WHERE id=%s", (owner, upload_id)).fetchone()
+
+
+def _upload_detail(row):
+    return {"material": {
+        "id": f"upload/{row['id']}", "courseId": row["course_id"], "document": row["filename"],
+        "section": None, "text": "".join(row["fragments"]),
+        "version": row["version"] if PurePath(row["filename"]).suffix.lower() == ".md" else None,
+    }}
+
+
 def _detail(db, owner, data):
     identifier = _identifier(data.get("id"), "Материал", 500)
-    row = db.execute(ACCOUNT_SOURCES + f"""
-        SELECT source_id AS id, course_id AS "courseId", document, section, text
+    upload = _current_upload(db, owner, identifier)
+    if upload is not None:
+        return _upload_detail(upload)
+    row = db.execute(ACCOUNT_SOURCES + """
+        SELECT source_id AS id, course_id AS "courseId", document, section, text, NULL::int AS version
         FROM material_sources WHERE source_id=%s
-        UNION ALL
-        SELECT {FULL_UPLOAD_ID}, u.course_id, u.filename, NULL, array_to_string(u.fragments, '')
-        FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
-        JOIN material_courses c ON c.id=u.course_id WHERE {FULL_UPLOAD_ID}=%s
-    """, (owner, identifier, identifier)).fetchone()
+    """, (owner, identifier)).fetchone()
     if row is None:
         raise AccountError("Материал недоступен.", 404, "material_unavailable")
     return {"material": row}
@@ -187,7 +238,33 @@ def _upload(db, owner, upload):
             SELECT {FULL_UPLOAD_ID} AS id FROM course_material_uploads u
             WHERE owner=%s AND course_id=%s AND filename=%s AND digest=%s
         """, (owner, course, filename, digest)).fetchone()
-    return {"material": {"id": row["id"], "courseId": course, "document": filename, "section": None, "text": text}}
+    return _detail(db, owner, {"id": row["id"]})
 
 
-MATERIAL_ACTIONS = {"materials_list": _list, "materials_detail": _detail, "materials_upload": _upload}
+def _edit(db, owner, data):
+    identifier = _identifier(data.get("id"), "Материал", 500)
+    version = data.get("version")
+    if type(version) is not int or version < 1:
+        raise AccountError("Проверьте версию материала.")
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT or "\x00" in text:
+        raise AccountError("Введите текст Markdown до 80 000 символов.")
+    current = _current_upload(db, owner, identifier)
+    if current is None:
+        raise AccountError("Материал недоступен.", 404, "material_unavailable")
+    if PurePath(current["filename"]).suffix.lower() != ".md":
+        raise AccountError("Редактировать можно файлы Markdown (.md).", 415, "material_format")
+    if text == "".join(current["fragments"]):
+        return _upload_detail(current)
+    if version != current["version"]:
+        raise AccountError("Материал уже изменился. Откройте актуальную версию.", 409, "material_conflict")
+    fragments = _split_text(text)
+    db.execute("""
+        INSERT INTO course_material_revisions (upload_id, version, fragments) VALUES (%s, %s, %s)
+    """, (current["id"], version + 1, fragments))
+    return _upload_detail({**current, "version": version + 1, "fragments": fragments})
+
+
+MATERIAL_ACTIONS = {
+    "materials_list": _list, "materials_detail": _detail, "materials_upload": _upload, "materials_edit": _edit,
+}

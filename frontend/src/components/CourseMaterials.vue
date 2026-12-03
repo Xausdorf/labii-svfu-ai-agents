@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { encodeFile } from "../calendar-proposal.js";
+import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({ call: { type: Function, required: true }, guest: Boolean, subjectId: String, subjects: Array });
@@ -19,9 +20,68 @@ const openError = ref("");
 const uploadError = ref("");
 const announcement = ref("");
 const input = ref(null);
+const editor = ref(null);
+const editButton = ref(null);
+const draft = ref(null);
+const editError = ref("");
+const conflict = ref(false);
+const saving = ref(false);
 let previewRequest = 0;
 
 const rows = computed(() => materials.value.filter(row => row.courseId === courseId.value));
+const editing = computed(() => draft.value !== null);
+const dirty = computed(() => editing.value && draft.value !== current.value?.text);
+
+function canLeave() {
+  return !saving.value && (!dirty.value || window.confirm("Выйти без сохранения правок?"));
+}
+defineExpose({ canLeave });
+
+function beforeUnload(event) {
+  if (!dirty.value) return;
+  event.preventDefault();
+  event.returnValue = "";
+}
+
+async function beginEdit() {
+  announcement.value = "";
+  draft.value = current.value.text;
+  await nextTick();
+  editor.value?.focus();
+}
+
+async function endEdit() {
+  draft.value = null;
+  editError.value = "";
+  conflict.value = false;
+  await nextTick();
+  editButton.value?.focus({ preventScroll: true });
+}
+
+async function save() {
+  if (saving.value || !dirty.value || !draft.value.trim()) return;
+  saving.value = true;
+  editError.value = "";
+  try {
+    const { id, version } = current.value;
+    const { material } = await props.call("edit", { id, version, text: draft.value });
+    current.value = material;
+    announcement.value = "Правки сохранены.";
+    await endEdit();
+  } catch (error) {
+    conflict.value = error.code === "material_conflict";
+    editError.value = error.message;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function openLatest() {
+  if (!canLeave()) return;
+  const id = current.value.id;
+  await endEdit();
+  await open(id);
+}
 
 async function load() {
   if (props.guest || loading.value) return;
@@ -43,6 +103,7 @@ async function load() {
 }
 
 function chooseCourse(id) {
+  if (editing.value) endEdit();
   previewRequest++;
   courseId.value = id;
   selected.value = "";
@@ -103,7 +164,11 @@ async function upload(event) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  window.addEventListener("beforeunload", beforeUnload);
+  load();
+});
+onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 watch(() => props.subjects, load);
 </script>
 
@@ -124,12 +189,12 @@ watch(() => props.subjects, load);
       <div class="materials-toolbar">
         <div class="materials-course-field">
           <label for="materials-course">Курс</label>
-          <select id="materials-course" :value="courseId" :disabled="uploading" @change="chooseCourse($event.target.value)">
+          <select id="materials-course" :value="courseId" :disabled="uploading || editing" @change="chooseCourse($event.target.value)">
             <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
           </select>
         </div>
         <div class="materials-upload">
-          <button type="button" class="materials-action" aria-describedby="materials-formats" :disabled="uploading" @click="input.click()">
+          <button type="button" class="materials-action" aria-describedby="materials-formats" :disabled="uploading || editing" @click="input.click()">
             <Icon name="plus" />{{ uploading ? "Загружаем…" : "Загрузить файл" }}
           </button>
           <input ref="input" type="file" accept=".txt,.md,.pdf" hidden @change="upload">
@@ -142,7 +207,7 @@ watch(() => props.subjects, load);
       <div v-else class="materials-library">
         <ul class="materials-index" aria-label="Документы курса">
           <li v-for="row in rows" :key="row.id">
-            <button type="button" :aria-pressed="selected === row.id" :disabled="uploading" @click="open(row.id)">
+            <button type="button" :aria-pressed="selected === row.id" :disabled="uploading || editing" @click="open(row.id)">
               <Icon name="file" />
               <span><strong>{{ row.document }}</strong><small v-if="row.section">{{ row.section }}</small></span>
             </button>
@@ -155,8 +220,29 @@ watch(() => props.subjects, load);
             <button type="button" class="materials-secondary" @click="open(selected)">Повторить</button>
           </div>
           <template v-else-if="current">
-            <header><h2>{{ current.document }}</h2><p v-if="current.section">{{ current.section }}</p></header>
-            <div class="material-text" tabindex="0" aria-label="Текст материала">{{ current.text }}</div>
+            <header class="material-heading">
+              <div><h2>{{ current.document }}</h2><p v-if="current.section">{{ current.section }}</p></div>
+              <button v-if="current.version && !editing" ref="editButton" type="button" class="materials-secondary"
+                aria-label="Редактировать Markdown" :disabled="uploading" @click="beginEdit">
+                <Icon name="pencil" />Редактировать
+              </button>
+            </header>
+            <form v-if="editing" class="material-editor" aria-label="Редактор Markdown" @submit.prevent="save">
+              <label for="materials-markdown">Текст Markdown</label>
+              <textarea id="materials-markdown" ref="editor" :value="draft" :disabled="saving" rows="10" spellcheck="false"
+                @input="draft = $event.target.value"></textarea>
+              <p v-if="editError" role="alert" class="materials-error">{{ editError }}</p>
+              <div class="material-edit-actions">
+                <button type="submit" class="materials-action" :disabled="saving || !dirty || !draft.trim() || conflict">
+                  {{ saving ? "Сохраняем…" : "Сохранить" }}
+                </button>
+                <button type="button" class="materials-secondary" :disabled="saving" @click="endEdit">Отмена</button>
+                <button v-if="conflict" type="button" class="materials-secondary" @click="openLatest">Открыть актуальную версию</button>
+              </div>
+            </form>
+            <AssistantReply v-else-if="current.version" class="material-text material-markdown" role="region"
+              aria-label="Текст материала" :text="current.text" />
+            <div v-else class="material-text" tabindex="0" aria-label="Текст материала">{{ current.text }}</div>
           </template>
           <p v-else class="materials-reader-hint">Выберите документ, чтобы прочитать его.</p>
         </article>
@@ -181,7 +267,19 @@ watch(() => props.subjects, load);
 .materials-course-field select { width: 100%; }
 .materials-action { display: inline-flex; gap: .45rem; align-items: center; font-weight: 640; color: var(--on-accent); background: var(--accent); }
 .materials-action:hover:not(:disabled) { filter: brightness(1.12); }
-.materials-action .icon { width: 1.15rem; height: 1.15rem; }
+.materials-action .icon, .materials-secondary .icon { width: 1.15rem; height: 1.15rem; }
+.material-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .75rem; }
+.material-heading .materials-secondary { display: inline-flex; gap: .45rem; align-items: center; }
+.material-editor { display: grid; gap: .6rem; margin-top: 1.15rem; }
+.material-editor label { font-weight: 620; }
+.material-editor textarea {
+  display: block; width: 100%; min-height: 12rem; resize: vertical; padding: .8rem;
+  border: 1px solid var(--control-border); border-radius: var(--control-radius);
+  background: var(--control-surface); color: var(--ink); caret-color: var(--ink);
+  font: .9rem/1.6 Consolas, "Liberation Mono", monospace;
+}
+.material-editor p { margin: 0; }
+.material-edit-actions { display: flex; flex-wrap: wrap; gap: .55rem; }
 .materials-secondary:hover { background: var(--control-hover); }
 .materials-hint { margin: .55rem 0 1.5rem; color: var(--secondary); font-size: .9rem; }
 .materials-empty { margin: 0; padding: 1.4rem 0; border-top: 1px solid var(--glass-divider); }
@@ -208,6 +306,7 @@ watch(() => props.subjects, load);
 .materials-reader header p { margin: .3rem 0 0; color: var(--secondary); }
 .materials-reader-hint { margin: 0; color: var(--secondary); }
 .material-text { white-space: pre-wrap; max-inline-size: 70ch; margin-top: 1.15rem; line-height: 1.6; }
+.material-markdown { white-space: normal; }
 @media (max-width: 42rem) {
   .course-materials { padding-top: 1rem; }
   .materials-library { grid-template-columns: minmax(0, 1fr); }

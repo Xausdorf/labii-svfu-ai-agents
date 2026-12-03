@@ -24,6 +24,7 @@ const screen = ref("chat");
 const homeworkId = ref("");
 const homeworkReviewOpen = ref(false);
 const homeworkView = ref(null);
+const materialsView = ref(null);
 const compact = window.matchMedia("(max-width: 50rem)");
 const pointerGlint = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
 function moveGlint(event) {
@@ -271,6 +272,12 @@ async function focusView() {
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
+function canLeaveView(target) {
+  if (screen.value === "homework") return homeworkView.value?.canLeave() ?? true;
+  if (screen.value === "materials" && target !== "materials") return materialsView.value?.canLeave() ?? true;
+  return true;
+}
+
 function onPopState(event) {
   if (returningToDialog) { returningToDialog = false; return; }
   const position = event.state?.assistantPosition;
@@ -285,7 +292,7 @@ function onPopState(event) {
     else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
     return;
   }
-  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) {
+  if (!canLeaveView()) {
     if (Number.isInteger(position) && position !== routePosition) {
       returningToDialog = true;
       window.history.go(routePosition - position);
@@ -299,7 +306,7 @@ function onPopState(event) {
 
 function navigate(target, id, openReview = false) {
   if (changingAccount.value || !profile.value) return;
-  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) return;
+  if (!canLeaveView(target)) return;
   if (target === "subject") {
     const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === id && !chat.messages.length && !chat.title);
     if (draft) history.select(draft.id);
@@ -479,7 +486,7 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
-      <CourseMaterials v-else-if="screen === 'materials' && profile" :key="profile.id" :guest="profile.guest"
+      <CourseMaterials v-else-if="screen === 'materials' && profile" ref="materialsView" :key="profile.id" :guest="profile.guest"
         :subjects="subjects" :subject-id="activeSubject?.id"
         :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"

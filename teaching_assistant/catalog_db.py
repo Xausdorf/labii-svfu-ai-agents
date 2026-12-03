@@ -10,7 +10,7 @@ import psycopg
 from .account_errors import AccountError
 from .accounts import session_key
 from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
-from .course_materials import MATERIAL_SOURCES
+from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES
 from .courses import CourseCatalog, YAKUTSK, _lesson_time, matching_fragments, schedule_filters, search_terms
 from .db import connect, database_url
 from .memory import MAX_SCOPE_NOTES, memory_subject
@@ -114,7 +114,7 @@ class PostgresCatalog(CourseCatalog):
             raise ValueError("Курс недоступен.")
         terms = search_terms(query)
         # Keep a row for a visible course with no materials so it differs from an inaccessible course.
-        rows = self._read(MATERIAL_SOURCES + """
+        rows = self._read(CURRENT_MATERIAL_SOURCES + """
             SELECT f.source_id, f.document, f.section, f.text, f.uploaded FROM material_courses c
             LEFT JOIN material_sources f ON f.course_id=c.id
             WHERE c.id=%s ORDER BY f.uploaded, f.source_id

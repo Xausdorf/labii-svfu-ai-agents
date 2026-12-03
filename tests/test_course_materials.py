@@ -124,6 +124,31 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         self.request(teacher, "upload", {"courseId": "db", "filename": "image.png", "content": "YQ=="}, 415)
         self.assertEqual(len(self.request(teacher, "list", {})["materials"]), 2)
 
+    def test_markdown_edits_in_place_and_preserves_cited_revisions(self):
+        teacher, colleague = self.profile(), self.profile()
+        original = self.upload(teacher, content="# Первый раздел\n\nРазбор квазипорядка")
+        token = teacher["Cookie"].removeprefix(COOKIE + "=")
+        catalog = PostgresCatalog(self.dsn, token)
+        old_source, = catalog.search_course(course_id="db", query="квазипорядка")
+        edit = {"id": original["id"], "version": 1, "text": "# Новый раздел\n\nРазбор изоморфизма"}
+        updated = self.request(teacher, "edit", edit)["material"]
+        self.assertEqual((updated["id"], updated["version"], updated["text"]), (original["id"], 2, edit["text"]))
+        self.assertEqual(self.request(teacher, "detail", {"id": original["id"]})["material"], updated)
+        self.assertEqual(self.request(teacher, "edit", edit)["material"], updated)
+        self.assertEqual(self.upload(teacher, content=original["text"]), updated)
+        self.assertEqual(catalog.search_course(course_id="db", query="квазипорядка"), [])
+        self.assertEqual(catalog.get_source(old_source["source_id"])["text"], original["text"])
+        new_source, = catalog.search_course(course_id="db", query="изоморфизма")
+        self.assertNotEqual(new_source["source_id"], old_source["source_id"])
+        self.assertTrue(catalog.has_visible_sources([old_source["source_id"], new_source["source_id"]]))
+
+        stale = self.request(teacher, "edit", {**edit, "text": "Перезапись"}, 409)
+        self.assertEqual(stale["code"], "material_conflict")
+        self.request(colleague, "edit", {**edit, "version": 2}, 404)
+        self.request(teacher, "edit", {"id": "db/practicum#practice-4", "version": 1, "text": "Подмена"}, 404)
+        plain = self.upload(teacher, filename="Лекция.txt")
+        self.request(teacher, "edit", {"id": plain["id"], "version": 1, "text": "Новая версия"}, 415)
+
     def test_pdf_with_text_is_available_for_viewing(self):
         from pypdf import PdfWriter
         from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
