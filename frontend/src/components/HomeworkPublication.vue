@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, onMounted, ref } from "vue";
 import { dueLabel } from "../homework.js";
 import AssistantReply from "./AssistantReply.vue";
@@ -98,7 +99,7 @@ async function publish() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="hw-dialog" aria-labelledby="hw-preview" @cancel.prevent="cancelPreview">
+  <dialog ref="dialog" class="hw-dialog" aria-labelledby="hw-preview" v-on="dialogBackdrop" @cancel.prevent="cancelPreview">
     <div class="hw-dialog-head">
       <div><p class="hw-muted">Предпросмотр публикации · Версия {{ assignment.version }}</p><h2 id="hw-preview">{{ assignment.title }}</h2></div>
       <button type="button" class="hw-button hw-icon-button" aria-label="Закрыть предпросмотр" :disabled="Boolean(pending)" @click="cancelPreview"><Icon name="close" /></button>

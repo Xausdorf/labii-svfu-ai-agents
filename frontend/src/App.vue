@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "./dialog-backdrop.js";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import ChatPanel from "./components/ChatPanel.vue";
 import ChatSidebar from "./components/ChatSidebar.vue";
@@ -444,6 +445,7 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell" :class="{ 'has-sidebar': !narrow && profile, 'has-rail': !desktopOpen }">
+    <div class="opal-field" aria-hidden="true"><i></i><i></i><i></i></div>
     <a v-if="screen === 'chat' && workspace && active && hasComposer" class="skip-composer" href="#chat-question" @click.prevent="focusComposer">К сообщению</a>
     <div v-if="!narrow && profile" id="chat-sidebar" class="sidebar-column">
       <ChatSidebar :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
@@ -456,7 +458,7 @@ onUnmounted(() => {
         @account="navigate('account')" @open-homework="navigate('homework')" @open-materials="navigate('materials')" @new-chat="navigate('new', $event)" @open-chat="navigate('chat', $event)" @toggle="setDesktopOpen(!desktopOpen)" />
     </div>
     <dialog v-if="narrow && profile" id="chat-sidebar" ref="drawer" class="mobile-drawer" aria-label="История и личный кабинет"
-      @close="drawerOpen = false" @click.self="closeDrawer">
+      v-on="dialogBackdrop" @cancel.prevent="closeDrawer" @close="drawerOpen = false">
       <ChatSidebar mobile :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
@@ -511,7 +513,7 @@ onUnmounted(() => {
     </main>
     <p role="status" class="sr-only">{{ announcement }}</p>
     <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog glass-surface" aria-labelledby="schedule-calendar-heading"
-      @cancel.prevent="closeCalendar" @click.self="closeCalendar">
+      v-on="dialogBackdrop" @cancel.prevent="closeCalendar">
       <ScheduleCalendar v-model:day="calendarDay" v-model:hidden-groups="hiddenGroups"
         :today="calendarToday" :now="workspaceNow" :courses="workspace.courses" :subjects="subjects"
         :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"

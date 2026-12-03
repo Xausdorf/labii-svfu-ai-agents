@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import { attachmentTypes, encodeFile, fileError, lessonTime, validChanges } from "../calendar-proposal.js";
 import Icon from "./Icon.vue";
@@ -118,7 +119,7 @@ function details(lesson) {
 </script>
 
 <template>
-  <dialog ref="dialog" class="calendar-proposal glass-surface" :aria-labelledby="headingId" @cancel.prevent="close">
+  <dialog ref="dialog" class="calendar-proposal glass-surface" :aria-labelledby="headingId" v-on="dialogBackdrop" @cancel.prevent="close">
     <form @submit.prevent="review ? commit() : preview()">
       <header>
         <h2 :id="headingId" ref="heading" tabindex="-1">{{ title }}</h2>

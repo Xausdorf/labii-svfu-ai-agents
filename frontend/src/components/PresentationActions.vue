@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { onBeforeUnmount, ref, useId } from "vue";
 import Icon from "./Icon.vue";
 
@@ -69,7 +70,7 @@ onBeforeUnmount(stopTracking);
   <component :is="nativePopover ? 'div' : 'dialog'" :id="id" ref="panel" class="presentation-actions-menu"
     :aria-labelledby="nativePopover ? undefined : id + '-trigger'"
     :popover="nativePopover ? 'auto' : undefined" @toggle="onToggle" @cancel.prevent="close()"
-    @click.self="close()" @keydown.esc.stop.prevent="close()" @keydown.tab="close()">
+    v-on="dialogBackdrop" @keydown.esc.stop.prevent="close()" @keydown.tab="close()">
     <div role="menu" :aria-labelledby="id + '-trigger'">
       <button ref="item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog"
         @click="deletePresentation"><Icon name="trash" />Удалить презентацию</button>

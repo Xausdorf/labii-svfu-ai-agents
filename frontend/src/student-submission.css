@@ -6,8 +6,8 @@
   --quiet: light-dark(#455571, #bdc9e2);
   --rule: light-dark(#ccd5e5, #4e5e79);
   --line: light-dark(#798aa7, #899ab7);
-  --blue: light-dark(#29449a, #b5c8ff);
-  --on-blue: light-dark(#fff, #162241);
+  --accent: light-dark(#484454, #dedce8);
+  --on-accent: light-dark(#fff, #252029);
   --error: light-dark(#902434, #ffaeaf);
   font: 100%/1.55 var(--font-sans);
   background: var(--page);
@@ -15,7 +15,7 @@
 }
 * { box-sizing: border-box; }
 body, h1, h2, p, dl, dd { margin: 0; }
-:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .student-page {
   width: min(100% - 2rem, 44rem);
   margin-inline: auto;
@@ -32,7 +32,7 @@ body, h1, h2, p, dl, dd { margin: 0; }
 .student-instructions h2:not(:first-child) { margin-block-start: .55rem; }
 .student-body { white-space: pre-wrap; }
 .student-instructions details { border-block-start: 1px solid var(--rule); margin-block-start: .6rem; }
-.student-instructions summary { padding-block: .56rem; cursor: pointer; color: var(--blue); font-weight: 610; }
+.student-instructions summary { padding-block: .56rem; cursor: pointer; color: var(--accent); font-weight: 610; }
 .student-rubric div { display: flex; justify-content: space-between; gap: 1rem; padding-block: .22rem; }
 .student-rubric dd { color: var(--quiet); flex: none; }
 .student-work, .student-received {
@@ -59,7 +59,7 @@ body, h1, h2, p, dl, dd { margin: 0; }
 .student-filename, .student-actions p, .student-loading { color: var(--quiet); font-size: .93rem; }
 .student-actions { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; justify-content: space-between; }
 .student-primary {
-  border: 1px solid transparent; border-radius: .58rem; background: var(--blue); color: var(--on-blue);
+  border: 1px solid transparent; border-radius: .58rem; background: var(--accent); color: var(--on-accent);
   min-height: 2.75rem; padding: .45rem .95rem; font: inherit; font-weight: 620; cursor: pointer;
 }
 .student-page > .student-primary { margin-block-start: .8rem; }

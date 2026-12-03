@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { downloadPresentation, editedPresentation } from "../presentation-drafts.js";
 import Icon from "./Icon.vue";
@@ -78,7 +79,7 @@ function requestClose() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="presentation-editor glass-surface" :aria-labelledby="headingId" @cancel.prevent="requestClose">
+  <dialog ref="dialog" class="presentation-editor glass-surface" :aria-labelledby="headingId" v-on="dialogBackdrop" @cancel.prevent="requestClose">
     <div class="editor-layout">
       <header class="editor-header">
         <h2 :id="headingId" class="deck-dialog-title" tabindex="-1" autofocus>{{ documentTitle }}</h2>
@@ -114,7 +115,7 @@ function requestClose() {
       </footer>
     </div>
   </dialog>
-  <dialog ref="confirmation" class="editor-confirm glass-surface" :aria-labelledby="confirmId">
+  <dialog ref="confirmation" class="editor-confirm glass-surface" :aria-labelledby="confirmId" v-on="dialogBackdrop">
     <h2 :id="confirmId" class="deck-dialog-title">{{ isNew ? "Сохранить презентацию?" : "Сохранить изменения?" }}</h2>
     <p>{{ deck.chatId ? "Изменения будут сохранены в чате презентации." : "Черновик будет доступен в этом браузере." }}</p>
     <div>

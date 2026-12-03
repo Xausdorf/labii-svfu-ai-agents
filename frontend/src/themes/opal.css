@@ -1,0 +1,77 @@
+@property --opal-distance {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.app-shell {
+  position: relative;
+  isolation: isolate;
+}
+.app-shell, .student-page {
+  --opal-core: light-dark(#fff8df, #fff4dc);
+  --opal-mid: light-dark(#a16cac, #d3b1fa);
+  --opal-tail: light-dark(#d18d79, #e1a79a);
+}
+.opal-field {
+  --lilac: light-dark(#9e78c494, #8063b29c);
+  --apricot: light-dark(#f0a27cb5, #c0827cb0);
+  --pearl: light-dark(#fffbe2d6, #d6bdad86);
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: light-dark(#f6f3f5, #1a1921);
+}
+.opal-field > i {
+  position: absolute;
+  inset: -7.5%;
+  opacity: .92;
+  transform-origin: 97% 29%;
+  mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent),
+              linear-gradient(0deg, transparent, black 6%, black 94%, transparent);
+  mask-composite: intersect;
+}
+.opal-field > :first-child {
+  --arrival: translate(4%, -3%) scale(.75);
+  background: radial-gradient(ellipse 52% 64% at 89% 31%, var(--lilac), transparent 79%),
+              radial-gradient(ellipse 53% 34% at 33% 108%, light-dark(#cfa7ad6e, #754f7559), transparent 92%);
+}
+.opal-field > :nth-child(2) {
+  --arrival: translate(8%, -6%) rotate(-7deg) scale(.71);
+  background: radial-gradient(ellipse 45% 91% at 101% -18%, transparent 64%, var(--lilac) 75%, var(--pearl) 84%, transparent 100%);
+}
+.opal-field > :last-child {
+  --arrival: translate(3%, -4%) scale(.85);
+  background: radial-gradient(ellipse 31% 18% at 95% 44%, var(--apricot), transparent 94%),
+              radial-gradient(ellipse 15% 36% at 96% 29%, var(--pearl), transparent 82%);
+}
+@keyframes opal-arrive {
+  from { opacity: .16; transform: var(--arrival); }
+  49% { opacity: 1; }
+  to { opacity: .92; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opal-field > i { animation: opal-arrive 1900ms cubic-bezier(.16,.68,.2,1); }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .opal-field, .opal-trail { display: none; }
+}
+:root[data-low-vision] :is(.opal-field, .opal-trail) { display: none; }
+.opal-trail-anchor { position: relative; }
+.opal-trail {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 4;
+  fill: none;
+  stroke-linecap: round;
+}
+.opal-trail rect { rx: var(--opal-radius); }
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+  :root:not([data-low-vision]) .app-shell[data-opal-input="pointer"] .composer:focus-within::before {
+    border-color: var(--glass-edge);
+    outline: none;
+  }
+}

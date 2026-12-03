@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, onMounted, ref, useId } from "vue";
 import ModelPicker from "./ModelPicker.vue";
 
@@ -54,7 +55,7 @@ async function submit() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="presentation-brief glass-surface" :aria-labelledby="headingId" @cancel.prevent="cancel">
+  <dialog ref="dialog" class="presentation-brief glass-surface" :aria-labelledby="headingId" v-on="dialogBackdrop" @cancel.prevent="cancel">
     <form :aria-busy="busy" @submit.prevent="submit">
       <h2 :id="headingId" class="deck-dialog-title">Новая презентация</h2>
       <label v-if="subjects.length" class="select-field">

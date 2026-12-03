@@ -3,18 +3,18 @@
   --ink: light-dark(#1d1d20, #f3f3f5);
   --secondary: light-dark(#43516c, #c0c8d8);
   --surface: light-dark(#fbfcff, #26282e);
-  --user-fill: light-dark(#eaf0fc, #303949);
+  --user-fill: light-dark(rgb(83 69 102 / .10), rgb(225 213 244 / .10));
   --stroke: light-dark(#73809b, #909bae);
-  --accent: light-dark(#29449a, #b8caff);
-  --on-accent: light-dark(#fff, #182544);
-  --focus: light-dark(#244fb6, #b5caff);
-  --button-hover: light-dark(#253d83, #d0ddff);
-  --primary-fill: linear-gradient(166deg, light-dark(#4a64b9, #d1dcff), light-dark(#304b99, #afc4fa) 53%, light-dark(#3b5194, #a4bbef));
-  --primary-shadow: inset 0 1px 1px #ffffff70, inset 0 -1px 2px #091d553d, 0 4px 9px -5px #1e2d617d;
+  --accent: light-dark(#484454, #dedce8);
+  --on-accent: light-dark(#fff, #252029);
+  --focus: light-dark(#36313e, #f8f6f7);
+  --button-hover: light-dark(#29252e, #fff);
+  --primary-fill: light-dark(#3c3841, #e8e4ed);
+  --primary-shadow: inset 0 1px 1px #ffffff60, 0 3px 7px -5px #291b306b;
   --control-surface: light-dark(rgb(251 253 255 / .78), rgb(65 70 82 / .72));
   --control-border: light-dark(#77829a, #8490a6);
   --control-light: inset 0 1px 2px light-dark(#fffffff2, #ffffff23);
-  --control-hover: light-dark(#eaf0fc, #374052);
+  --control-hover: light-dark(rgb(57 42 71 / .08), rgb(231 222 248 / .10));
   --control-radius: .82rem;
   --panel-radius: 1.75rem;
   --calendar-paper: light-dark(#fcfdff, #24262b);
@@ -22,11 +22,10 @@
   --scrim: light-dark(rgb(31 40 61 / .21), rgb(7 9 14 / .54));
   --glass-panel: var(--surface);
   --glass-blur: none;
-  --glass-edge: light-dark(#d5d7dc, #51555f);
+  --glass-edge: light-dark(rgb(42 37 51 / .17), rgb(246 239 255 / .16));
   --glass-glint: light-dark(#fffffff5, #ffffff72);
   --glass-divider: light-dark(#252b3b20, #e1e7fa24);
-  --glass-shadow: inset 0 1px 1px var(--glass-glint), inset 0 -1.5px 2px light-dark(#171b2624, #07090d80),
-    0 3px 6px -2px light-dark(#1e223324, #00000057), 0 14px 28px -13px light-dark(#20243240, #000000a6);
+  --glass-shadow: inset 0 1px 1px light-dark(#fff9, #fff2), 0 4px 15px -9px light-dark(#29232e47, #0008);
   --rim: 1.5px;
   --rim-top: light-dark(#fffffffc, #ffffffa1);
   --rim-bottom: light-dark(#5a627b35, #080a0f75);
@@ -35,8 +34,8 @@
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --glass-blur: blur(20px);
-    --glass-panel: linear-gradient(155deg, light-dark(#ffffff60, #ffffff11), transparent 60%, light-dark(#34394606, #00000016)),
-      light-dark(rgb(250 251 254 / .61), rgb(48 50 58 / .78));
+    --glass-panel: linear-gradient(151deg, light-dark(#ffffff73, #fff3) -35%, transparent 58%),
+      light-dark(rgb(251 251 252 / .68), rgb(38 37 44 / .64));
   }
 }
 
@@ -48,7 +47,6 @@
 }
 .glass-surface:not(dialog) { position: relative; }
 .composer::before { border-radius: var(--panel-radius); }
-.composer:focus-within::before { border-color: var(--focus); }
 
 /* Refract only the narrow rim. Controls and type sit on the frosted interior. */
 @supports (mask-composite: exclude) {
@@ -62,7 +60,7 @@
     backdrop-filter: url(#glass-dispersion) contrast(1.05) saturate(1.12);
   }
   .glass-surface::after { position: absolute; inset: 0; }
-  .composer::after { grid-area: 1 / 1 / -1 / -1; place-self: stretch; z-index: -1; border-radius: var(--panel-radius); }
+  .composer::after { grid-area: 1 / 1 / -1 / -1; place-self: stretch; z-index: -1; border-radius: var(--panel-radius); backdrop-filter: none; }
 }
 
 .appearance-control { --rim: 2.5px; }
