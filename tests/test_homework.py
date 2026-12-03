@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 from uuid import uuid4
 
+from teaching_assistant.contest_model import AccountModels, DEFAULT_CHAT_MODEL
 from teaching_assistant.db import connect
 from web_fixture import WebWorkflowTestCase
 
@@ -116,3 +118,13 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         draft = self.post("homework/detail", {"id": draft["id"]})["assignment"]
         self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
         self.assertIsNone(draft["publicationId"])
+
+    def test_hosted_reviews_do_not_forward_submission_to_contest_model(self):
+        draft = self.draft()
+        models = AccountModels()
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(models, "select") as select:
+            self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
+                                          "text": "SELECT 1;", "model": DEFAULT_CHAT_MODEL}, 422)
+            self.post("homework/analyze", {"id": draft["id"], "version": draft["version"],
+                                          "text": "SELECT 1;", "model": "demo"})
+            select.assert_not_called()
