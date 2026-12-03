@@ -47,7 +47,7 @@ class LocalModelTests(unittest.TestCase):
         model = LocalModel("gigachat-local")
         with patch.object(model, "complete", side_effect=LocalModelError("LM Studio недоступна")):
             with self.assertRaisesRegex(LocalModelError, "LM Studio недоступна"):
-                ask(CATALOG, {"question": "Что у меня сегодня?"}, model)
+                ask(CATALOG, {"question": "Что сдавать по JOIN для ИС-21?"}, model)
 
     def test_only_accepts_loopback(self):
         with self.assertRaises(ValueError):

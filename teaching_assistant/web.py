@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from html import escape
 from http.cookies import CookieError
@@ -153,7 +154,8 @@ def chat_history(value: object) -> list[dict[str, str]]:
 
 
 def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
-        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None) -> dict:
+        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None,
+        select_model: Callable[[], LocalModel | None] | None = None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
         raise ValueError("Введите вопрос длиной до 2000 символов.")
@@ -170,7 +172,8 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         group = mentioned_group.group().upper()
     history = chat_history(payload.get("history", []))
     try:
-        pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"), now=anchor)
+        pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"),
+                                    now=anchor, select_model=select_model)
         if pending is not None:
             return pending
     except CalendarDateQuestion as exc:
@@ -182,6 +185,8 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor, history=history)
     except CalendarDateQuestion as exc:
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
+    if schedule is None and select_model is not None:
+        model = select_model()
     if model:
         memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
         if not slides or save_presentation is None:
@@ -539,13 +544,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(200, generate_presentation(payload, self.models, memories=memories))
                 return
             received_at = datetime.now(timezone.utc)
-            model = self.models.select(payload["model"]) if "model" in payload else self.models.default
+            model = None
+
+            def select_model():
+                nonlocal model
+                model = self.models.select(payload["model"]) if "model" in payload else self.models.default
+                return model
+
             catalog = self.catalog()
             has_attachment = "attachment" in payload or "attachmentId" in payload
             pasted = None
-            if not has_attachment and model and payload.get("chatId") and self.headers.get("X-Account-Id"):
+            wants_model = payload.get("model", self.models.default) not in (None, "demo")
+            if not has_attachment and wants_model and payload.get("chatId") and self.headers.get("X-Account-Id"):
                 pasted = pasted_table(payload.get("question"))
             if has_attachment or pasted is not None:
+                select_model()
                 result = self.ask_about_attachment(catalog, payload, model, pasted)
                 if result is not None:
                     self.json_reply(200, result)
@@ -555,6 +568,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             origin = self.public_origin or "http://" + self.headers.get("Host", "127.0.0.1")
             result = ask(catalog, payload, model, clock_mode=self.clock_mode, origin=origin,
+                         select_model=None if has_attachment or pasted is not None else select_model,
                          load_memories=load_memories, save_presentation=lambda content, ids: self.presentations.save(
                              catalog.token_hash, content, ids))
             if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):

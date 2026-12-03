@@ -139,58 +139,6 @@ class LocalModel:
         finally:
             connection.close()
 
-    def _schedule_step(self, specs, history, schedule, groups):
-        if history:
-            last = history[-1]
-            if last.error:
-                raise LocalModelError("Не удалось получить расписание.")
-            summary, choices = describe_schedule(schedule, last.value)
-            groups.extend(choices)
-            return summary
-
-        spec = next(spec for spec in specs if spec.name == schedule.name)
-        properties = {
-            key: {"type": spec.parameters["properties"][key]["type"], "enum": [value]}
-            for key, value in schedule.arguments.items()
-        }
-        schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-        calendar_function = {
-            "name": spec.name,
-            "description": "Получить фактическое расписание занятий преподавателя. Данные доступны только через эту функцию.",
-            "parameters": schema,
-        }
-        tools = [{"type": "function", "function": calendar_function}]
-        args = json.dumps(schedule.arguments, ensure_ascii=False)
-        if spec.name == "get_next_lesson":
-            question = f"Когда ближайшее занятие начиная с {schedule.arguments['after']}?"
-        elif schedule.arguments.get("days") == 7:
-            question = f"Какие у меня занятия за семь дней, начиная с {schedule.arguments['day']}?"
-        else:
-            question = f"Какие у меня занятия на {schedule.arguments['day']}?"
-        fields = " и ".join(f"{key}={value}" for key, value in schedule.arguments.items())
-        messages = [
-            {"role": "system", "content": f"Ты помощник преподавателя. Для ответа о занятиях обязательно запроси расписание через инструмент {spec.name}."},
-            *CALENDAR_TOOL_EXAMPLE,
-            {"role": "user", "content": f"{question} Вызови {spec.name} с {fields}."},
-        ]
-        for attempt in range(2):
-            if attempt:
-                messages[-1] = {"role": "user", "content": f"Повтори вызов {spec.name}. Скопируй все аргументы точно: {args}"}
-            message = self.complete(messages, tools)
-            calls = message.get("tool_calls") or []
-            if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
-                continue
-            function = calls[0].get("function")
-            if not calls[0].get("id") or not isinstance(function, dict) or function.get("name") != schedule.name:
-                continue
-            try:
-                proposed = json.loads(function.get("arguments"))
-            except (TypeError, ValueError):
-                continue
-            if proposed == schedule.arguments:
-                return Call(function["name"], proposed)
-        raise LocalModelError("Модель не запросила расписание с указанными параметрами.")
-
     def ask(
         self, catalog: CourseCatalog, question: str, day: str, group: str | None,
         dialogue: list[dict[str, str]] | None = None, *, schedule: Call | None = None, now: datetime | None = None,
@@ -269,7 +217,13 @@ class LocalModel:
         def next_step(_prompt: str, specs: tuple[ToolSpec, ...], history: tuple[Observation, ...]):
             nonlocal last_id, deck_course
             if schedule:
-                return self._schedule_step(specs, history, schedule, groups)
+                if not history:
+                    return schedule
+                if history[-1].error:
+                    raise LocalModelError("Не удалось получить расписание.")
+                answer, choices = describe_schedule(schedule, history[-1].value)
+                groups.extend(choices)
+                return answer
             require_search = False
             suggest_export = False
             if history:

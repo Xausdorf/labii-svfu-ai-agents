@@ -59,19 +59,23 @@ class MemoryPromptTests(unittest.TestCase):
         self.assertNotIn(memory["text"], str(replanned.args[0]))
         self.assertNotIn("2027-01-01", str(replanned.args[0]))
 
-    def test_scheduled_read_and_grounded_deadline_never_receive_notes(self):
+    def test_scheduled_read_works_without_requesting_a_model_completion(self):
+        model = LocalModel("test")
+        query = Call("get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})
+        with patch.object(model, "complete") as complete:
+            result = model.ask(CATALOG, "Какие пары?", DEMO_DAY, None, schedule=query, memories=[NOTE])
+        complete.assert_not_called()
+        self.assertIn("ИС-21", result["answer"])
+        self.assertNotIn("Python", result["answer"])
+
+    def test_grounded_deadline_never_receives_notes(self):
         model = LocalModel("test")
         call = tool_call("get_schedule", day=DEMO_DAY, group="ИС-21")
-        query = Call("get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})
-        for question, schedule, responses in [
-            ("Какие пары?", query, [call]),
-            ("Какой дедлайн?", None, [call, tool_call("search_course", course_id="db", query="JOIN"),
-                                       {"content": "См. практикум."}]),
-        ]:
-            with self.subTest(question=question), patch.object(model, "complete", side_effect=responses) as complete:
-                model.ask(CATALOG, question, DEMO_DAY, None, schedule=schedule, memories=[NOTE])
-                self.assertGreater(complete.call_count, 0)
-                self.assertTrue(all("Python" not in str(call.args[0]) for call in complete.call_args_list))
+        responses = [call, tool_call("search_course", course_id="db", query="JOIN"), {"content": "См. практикум."}]
+        with patch.object(model, "complete", side_effect=responses) as complete:
+            model.ask(CATALOG, "Какой дедлайн?", DEMO_DAY, None, memories=[NOTE])
+        self.assertGreater(complete.call_count, 0)
+        self.assertTrue(all("Python" not in str(call.args[0]) for call in complete.call_args_list))
 
     def test_chat_presentation_uses_notes_only_after_schedule_and_material_lookup(self):
         model = LocalModel("test")

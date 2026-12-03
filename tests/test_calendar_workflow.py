@@ -4,11 +4,33 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from teaching_assistant.local_model import ModelDirectory
+from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
 from web_fixture import WebWorkflowTestCase
 
 
 class CalendarWorkflowTests(WebWorkflowTestCase):
+    def test_schedule_chat_works_when_selected_model_is_unavailable(self):
+        _, account, headers = self.call("/api/account")
+        session = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Account-Id": account["profile"]["id"]}
+        models = ModelDirectory(default_id="unavailable")
+        with patch.object(self.server.RequestHandlerClass, "models", models), patch.object(
+            models, "_loaded", return_value={}
+        ) as loaded, patch.object(LocalModel, "complete", side_effect=LocalModelError("Модель недоступна.")) as complete:
+            status, result, _ = self.call("/api/ask", {
+                "question": "Что у меня сегодня?", "model": "unavailable",
+            }, session)
+            self.assertEqual(status, 200, result)
+            loaded.assert_not_called()
+            status, unavailable, _ = self.call("/api/ask", {
+                "question": "Что сдавать по JOIN для ИС-21?", "model": "unavailable",
+            }, session)
+            self.assertEqual(status, 400, unavailable)
+            self.assertIn("модель недоступна", unavailable["error"])
+            loaded.assert_called_once()
+        self.assertLess(result["answer"].index("09:00"), result["answer"].index("11:00"))
+        self.assertEqual([(event["tool"], event["status"]) for event in result["trace"]], [("get_schedule", "ok")])
+        complete.assert_not_called()
+
     def test_upload_preview_confirm_retry_and_read_in_chat(self):
         status, account, headers = self.call("/api/account")
         self.assertEqual(status, 200)
