@@ -196,7 +196,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
             result = model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
                                memories=memories)
             if not slides and schedule is None:
-                result["answer"] = render_source_links(result["answer"], result["sources"], origin=origin)
+                result["answer"] = render_source_links(result["answer"], result.get("sources", ()), origin=origin)
             return result
         found, exports = {}, []
 
