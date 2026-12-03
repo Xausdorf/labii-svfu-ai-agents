@@ -32,7 +32,7 @@ from .demo import DEMO_DAY
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
-from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requested_due, wants_draft_publication, wants_publication
+from .homework_agent import PUBLISH, PUBLISH_AFTER_DRAFT, analyze, draft_reply, homework_intent, requested_due
 from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
@@ -345,47 +345,50 @@ class Handler(BaseHTTPRequestHandler):
     def homework_turn(self, catalog, payload, select_model):
         catalog.calendar_display_name(self.headers.get("X-Account-Id"))
         question = payload["question"]
-        now = server_time(self.request_clock(payload["model"]))
+        clock = self.request_clock(payload["model"])
         if PUBLISH.match(question):
-            if wants_publication(question):
-                return self.publish_homework(payload.get("homeworkId"), question, now, now.date())
-            return {"answer": "Чтобы сразу опубликовать текущее задание, напишите «Опубликуй это задание». "
-                              "Отдельное задание можно открыть и опубликовать из списка домашних заданий.",
-                    "sources": []}
-        day = selected_day(payload.get("day", now.date().isoformat()))
-
-        def publish(identifier, version):
-            return self.publish_homework(identifier, question, now, day, version=version)
-
-        publish_draft = publish if wants_draft_publication(question) else None
+            return self.prepare_homework_publication(payload, server_time(clock).date())
+        day = selected_day(payload.get("day", server_time(clock).date().isoformat()))
         if not HOMEWORK_SLOTS.acquire(blocking=False):
             raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
         try:
-            return draft_reply(catalog, payload, select_model(), day.isoformat(),
-                               lambda data: self.homework_action("generated", data)["assignment"], publish=publish_draft)
+            result = draft_reply(catalog, payload, select_model(), day.isoformat(),
+                                 lambda data: self.homework_action("generated", data)["assignment"])
         finally:
             HOMEWORK_SLOTS.release()
+        if result.get("homeworkId") and PUBLISH_AFTER_DRAFT.search(question):
+            publication = self.prepare_homework_publication({**payload, "homeworkId": result["homeworkId"]}, day)
+            result["answer"] += "\n\n" + publication["answer"]
+            if "homeworkPreviewVersion" in publication:
+                result["homeworkPreviewVersion"] = publication["homeworkPreviewVersion"]
+        return result
 
-    def publish_homework(self, identifier, question, now, date_anchor, *, version=None):
+    def prepare_homework_publication(self, payload, today):
+        identifier = payload.get("homeworkId")
         reply = {"sources": []}
         if not identifier:
             return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
+        draft = self.homework_action("detail", {"id": identifier})["assignment"]
+        reply["homeworkId"] = draft["id"]
+        groups = named_groups(payload["question"])
+        if groups and groups != (draft["group"].upper(),):
+            return {**reply, "answer": f"Это задание предназначено для {draft['group']}. "
+                                       "Если нужна другая группа, выберите её при подготовке задания."}
+        if draft["publicationId"]:
+            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
         try:
-            state = self.homework_action("publish_chat", {
-                "id": identifier, "groups": named_groups(question), "version": version,
-                "dueAt": requested_due(question, date_anchor), "now": now,
-            })
+            deadline = requested_due(payload["question"], today)
+            if deadline and draft["dueAt"] != deadline:
+                draft = self.homework_action("save", {**draft, "dueAt": deadline})["assignment"]
+            preview = self.homework_action("preview", {"id": draft["id"], "version": draft["version"]})
         except AccountError as error:
-            if error.code not in {"homework_incomplete", "homework_due_required", "homework_no_next_lesson",
-                                  "homework_group_mismatch"}:
+            if error.code not in {"homework_incomplete", "homework_due_required"}:
                 raise
-            return {**reply, "answer": str(error), "homeworkId": identifier}
-        published = state["assignment"]
-        due = datetime.fromisoformat(published["dueAt"])
-        status = "уже опубликовано" if state["alreadyPublished"] else "опубликовано"
-        return {**reply, "answer": f"Задание «{published['title']}» {status} для {published['group']}. "
-                                  f"Срок сдачи — {due:%d.%m.%Y в %H:%M} по Якутску.",
-                "homeworkId": published["id"], "publicationId": published["publicationId"]}
+            return {**reply, "answer": str(error)}
+        if not preview.get("token"):
+            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
+        return {**reply, "answer": "Проверьте задание в предпросмотре и подтвердите публикацию.",
+                "homeworkPreviewVersion": preview["assignment"]["version"]}
 
     def analyze_homework(self, payload):
         if isinstance(self.models, AccountModels):

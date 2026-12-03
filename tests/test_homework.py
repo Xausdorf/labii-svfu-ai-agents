@@ -71,121 +71,38 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(outcomes[0]["assignment"]["body"], "Актуальное условие")
         self.post("homework/save", edited, 409)
 
-    def test_chat_publishes_existing_homework_with_explicit_deadline(self):
+    def test_chat_previews_and_confirms_existing_homework(self):
+        self.server.RequestHandlerClass.clock_mode = "demo"
         draft = self.draft()
         chat = {"model": "demo", "day": "2026-12-02", "homeworkId": draft["id"]}
+        incomplete = self.post("ask", {**chat, "question": "Опубликуй это задание для ИС-21"})
+        self.assertIn("Срок сдачи", incomplete["answer"])
+        self.assertNotIn("homeworkPreviewVersion", incomplete)
+        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
         mismatch = self.post("ask", {**chat, "question": "Опубликуй для ПИ-22, срок сдачи 6 декабря 2026 в 18:00"})
         self.assertIn("ИС-21", mismatch["answer"])
-        self.assertNotIn("publicationId", mismatch)
+        self.assertNotIn("homeworkPreviewVersion", mismatch)
         self.assertIsNone(self.post("homework/detail", {"id": draft["id"]})["assignment"]["dueAt"])
 
-        request = {**chat, "question": "Опубликуй это задание для ИС-21, дата сдачи 6 декабря 2026, 18:00"}
-        self.post("ask", request, 404, self.other)
-        with ThreadPoolExecutor(2) as pool:
-            responses = list(pool.map(lambda _: self.post("ask", request), range(2)))
-        for response in responses:
-            self.assertEqual(response["publicationId"], draft["id"])
-            self.assertNotIn("homeworkPreviewVersion", response)
-            self.assertIn("06.12.2026 в 18:00", response["answer"])
-        assignment = self.post("homework/detail", {"id": draft["id"]})["assignment"]
+        response = self.post("ask", {**chat, "question": "Опубликуй это задание для ИС-21, дата сдачи 6 декабря 2026, 18:00"})
+        preview = self.post("homework/preview", {"id": draft["id"], "version": response["homeworkPreviewVersion"]})
+        assignment = preview["assignment"]
         self.assertEqual(assignment["dueAt"], "2026-12-06T18:00:00+09:00")
-        self.assertEqual(assignment["publicationId"], draft["id"])
-        self.assertEqual(assignment["version"], draft["version"] + 1)
+        self.assertIsNone(assignment["publicationId"])
+        self.assertIsNone(self.post("homework/detail", {"id": draft["id"]})["assignment"]["publicationId"])
+        ref = {"id": assignment["id"], "version": assignment["version"], "token": preview["token"]}
+        self.post("homework/confirm", ref, 404, session=self.other)
+        self.assertEqual(self.post("homework/confirm", ref)["assignment"]["publicationId"], draft["id"])
+        self.assertNotIn("homeworkPreviewVersion", self.post("ask", {**chat, "question": "Теперь опубликуй это задание"}))
 
-    def test_chat_uses_next_lesson_of_the_same_course_and_group(self):
-        self.server.RequestHandlerClass.clock_mode = "demo"
-        result = self.post("ask", {"question": "Подготовь практику по JOIN для ИС-21",
-                                   "model": "demo", "day": "2026-12-02"})
-        self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
-            "course": "Другая дисциплина", "group": "ИС-21", "start": "2026-12-03T11:00:00+09:00",
-            "end": "2026-12-03T12:30:00+09:00"})
-        self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
-            "course": "Базы данных", "group": "ПИ-22", "start": "2026-12-03T13:00:00+09:00",
-            "end": "2026-12-03T14:30:00+09:00"})
-        self.post("calendar/save", {"id": "personal:" + str(uuid4()), "revision": 0,
-            "course": "Базы данных", "group": "ис-21", "start": "2026-12-03T15:00:00+09:00",
-            "end": "2026-12-03T16:30:00+09:00"})
-        chat = {"model": "demo", "homeworkId": result["homeworkId"],
-                "question": "Опубликуй это задание для ИС-21"}
-        published = self.post("ask", chat)
-        self.assertEqual(published["publicationId"], result["homeworkId"])
-        self.assertIn("03.12.2026 в 15:00", published["answer"])
-        saved = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
-        self.assertEqual(saved["dueAt"], "2026-12-03T15:00:00+09:00")
-
-    def test_chat_preserves_saved_due_and_asks_if_there_is_no_next_lesson(self):
-        self.server.RequestHandlerClass.clock_mode = "demo"
-        chat = {"model": "demo", "question": "Опубликуй это задание для ПИ-22"}
-        with connect(self.dsn) as db:
-            lesson = db.execute("SELECT id FROM catalog_lessons WHERE course_id='analytics'").fetchone()["id"]
-        draft = self.draft(courseId="analytics", group="ПИ-22", lessonId=f"catalog:{lesson}")
-        pending = self.post("ask", {**chat, "homeworkId": draft["id"]})
-        self.assertIn("нет следующего занятия", pending["answer"])
-        self.assertNotIn("publicationId", pending)
-        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
-        due = "2026-12-08T15:00:00+09:00"
-        self.post("homework/save", {**draft, "dueAt": due})
-        result = self.post("ask", {**chat, "homeworkId": draft["id"]})
-        self.assertEqual(result["publicationId"], draft["id"])
-        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"]["dueAt"], due)
-
-    def test_chat_leaves_incomplete_draft_unchanged(self):
-        draft = self.draft(criteria=[])
-        result = self.post("ask", {"question": "Опубликуй это задание до 6 декабря 2026 в 18:00",
-                                   "model": "demo", "homeworkId": draft["id"]})
-        self.assertIn("Критерии", result["answer"])
-        self.assertNotIn("publicationId", result)
-        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
-
-    def test_chat_can_prepare_and_publish_in_one_request(self):
+    def test_chat_can_prepare_and_preview_in_one_request(self):
         result = self.post("ask", {
             "question": "Подготовь практику по JOIN для ИС-21 до 6 декабря 2026 в 18:00 и опубликуй задание",
             "model": "demo", "day": "2026-12-02", "homeworkRequestId": str(uuid4()),
         })
         draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
-        self.assertEqual(result["publicationId"], draft["id"])
+        self.assertEqual(result["homeworkPreviewVersion"], draft["version"])
         self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
-        self.assertEqual(draft["publicationId"], draft["id"])
-
-    def test_chat_requires_an_immediate_command_for_the_referenced_draft(self):
-        draft = self.draft(title="Агрегация", dueAt="2026-12-08T15:00:00+09:00")
-        for question in (
-            "«Опубликуй это задание до 6 декабря 2026 в 18:00» — так правильно написать?",
-            "Опубликуй это задание только после моего подтверждения",
-            "Опубликуй задание по JOIN",
-        ):
-            with self.subTest(question=question):
-                result = self.post("ask", {"question": question, "model": "demo", "homeworkId": draft["id"]})
-                self.assertNotIn("publicationId", result)
-        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
-
-    def test_chat_keeps_publication_words_in_assignment_text_as_data(self):
-        for instructions in (" с текстом «Сравни результаты и опубликуй задание»",
-                             ". Студенту скажи: сравни результаты и опубликуй отчёт"):
-            result = self.post("ask", {
-                "question": "Подготовь практику по JOIN для ИС-21" + instructions,
-                "model": "demo", "day": "2026-12-02",
-            })
-            draft = self.post("homework/detail", {"id": result["homeworkId"]})["assignment"]
-            self.assertIsNone(draft["publicationId"])
-
-    def test_chat_does_not_publish_an_edit_made_during_generation(self):
-        identifier = str(uuid4())
-        original_action = self.server.RequestHandlerClass.homework_action
-
-        def action(handler, name, data):
-            if name == "publish_chat":
-                draft = self.post("homework/detail", {"id": identifier})["assignment"]
-                self.post("homework/save", {**draft, "body": "Изменённое условие"})
-            return original_action(handler, name, data)
-
-        with patch.object(self.server.RequestHandlerClass, "homework_action", action):
-            self.post("ask", {
-                "question": "Подготовь задание по JOIN для ИС-21 до 6 декабря 2026 в 18:00 и опубликуй",
-                "model": "demo", "day": "2026-12-02", "homeworkRequestId": identifier,
-            }, 409)
-        draft = self.post("homework/detail", {"id": identifier})["assignment"]
-        self.assertEqual(draft["body"], "Изменённое условие")
         self.assertIsNone(draft["publicationId"])
 
     def test_delete_is_versioned_and_invalidates_submission_links(self):
@@ -382,10 +299,10 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             "model": "demo", "homeworkId": draft["id"],
         })
         self.assertEqual(change["homeworkId"], draft["id"])
-        self.assertEqual(change["publicationId"], draft["id"])
+        self.assertIn("homeworkPreviewVersion", change)
         draft = self.post("homework/detail", {"id": draft["id"]})["assignment"]
         self.assertEqual(draft["dueAt"], "2026-12-06T18:00:00+09:00")
-        self.assertEqual(draft["publicationId"], draft["id"])
+        self.assertIsNone(draft["publicationId"])
 
     def test_hosted_reviews_do_not_forward_submission_to_contest_model(self):
         draft = self.draft()
