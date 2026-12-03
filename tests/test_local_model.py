@@ -1,10 +1,11 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from teaching_assistant.local_model import TOOL_EXAMPLE, LocalModel, LocalModelError
-from teaching_assistant.courses import Catalog
+from teaching_assistant.courses import Catalog, course_tools
 from teaching_assistant.demo import DATA_DIR, DEMO_DAY
+from teaching_assistant.harness import Tool, ToolSpec
 from teaching_assistant.web import ask, workspace
 
 CATALOG = Catalog(DATA_DIR, {"db", "analytics"})
@@ -42,6 +43,73 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(result["sources"][0]["source_id"], "analytics/guide#topic-4")
         self.assertEqual([e["status"] for e in result["trace"]], ["ok", "ok"])
         self.assertEqual(workspace(CATALOG, DEMO_DAY, model)["mode"], "local")
+
+    def test_queued_call_keeps_the_allowlist_of_its_completion(self):
+        model = LocalModel("gigachat-local")
+        export = Mock(return_value={"artifact": "fixture.pptx"})
+        tools = (*course_tools(CATALOG), Tool(ToolSpec("export_presentation", "Слайды", {"type": "object"}), export))
+        request = {"role": "assistant", "tool_calls": [
+            tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "group": "ИС-21"}),
+            tool_call("export", "export_presentation", {}),
+        ]}
+
+        def complete(messages, advertised):
+            if not any(message.get("tool_call_id") == "schedule" for message in messages):
+                self.assertEqual([tool["function"]["name"] for tool in advertised], ["get_schedule"])
+                return request
+            self.assertEqual([message["tool_call_id"] for message in messages if message["role"] == "tool"][-2:],
+                             ["schedule", "export"])
+            self.assertEqual(json.loads(messages[-1]["content"]), {"error": "tool_not_available"})
+            return {"content": "Уточните тему."}
+
+        with patch.object(model, "complete", side_effect=complete):
+            result = model.ask(CATALOG, "Сделай слайды по JOIN для ИС-21", DEMO_DAY, "ИС-21", tools=tools)
+
+        export.assert_not_called()
+        self.assertEqual([entry["status"] for entry in result["trace"]], ["ok", "tool_not_available"])
+
+    def test_narrowed_completions_reject_other_registered_tools(self):
+        schedule = tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})
+        cases = [
+            ({"content": "Могу подсказать."}, "get_schedule"),
+            ({"role": "assistant", "tool_calls": [schedule]}, "search_course"),
+        ]
+        for reply, allowed in cases:
+            with self.subTest(allowed=allowed):
+                model = LocalModel("gigachat-local")
+                side_effect = Mock(return_value={"ok": True})
+                tools = (*course_tools(CATALOG),
+                         Tool(ToolSpec("record_fixture", "Записать пример", {"type": "object"}), side_effect))
+
+                def complete(messages, advertised):
+                    if messages[-1]["content"].startswith("Дата:"):
+                        return reply
+                    if messages[-1]["role"] == "user":
+                        self.assertEqual([tool["function"]["name"] for tool in advertised], [allowed])
+                        return {"role": "assistant", "tool_calls": [tool_call("record", "record_fixture", {})]}
+                    self.assertEqual(messages[-1]["tool_call_id"], "record")
+                    self.assertEqual(json.loads(messages[-1]["content"]), {"error": "tool_not_available"})
+                    return {"content": "Не удалось уточнить требования."}
+
+                with patch.object(model, "complete", side_effect=complete):
+                    result = model.ask(CATALOG, "Что сдавать по JOIN для ИС-21?", DEMO_DAY, "ИС-21", tools=tools)
+                side_effect.assert_not_called()
+                self.assertEqual(result["trace"][-1]["status"], "tool_not_available")
+
+    def test_presentation_schedule_rejects_bad_type_before_applying_bound_group(self):
+        model = LocalModel("gigachat-local")
+        export = Tool(ToolSpec("export_presentation", "Слайды", {"type": "object"}), lambda: {})
+        bad_schedule = tool_call("bad", "get_schedule", {"day": DEMO_DAY, "group": ["ИС-21"]})
+        schedule = tool_call("schedule", "get_schedule", {"day": DEMO_DAY})
+        material = tool_call("material", "search_course", {"course_id": "db", "query": "JOIN"})
+        render = tool_call("render", "export_presentation", {})
+        responses = [{"role": "assistant", "tool_calls": [call]} for call in (bad_schedule, schedule, material, render)]
+
+        with patch.object(model, "complete", side_effect=responses):
+            result = model.ask(CATALOG, "Сделай слайды по JOIN для ИС-21", DEMO_DAY, "ИС-21",
+                               tools=(*course_tools(CATALOG), export))
+
+        self.assertEqual([entry["status"] for entry in result["trace"]], ["invalid_arguments", "ok", "ok", "ok"])
 
     def test_model_failure_is_surfaced(self):
         model = LocalModel("gigachat-local")

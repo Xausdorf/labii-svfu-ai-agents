@@ -1,4 +1,4 @@
-"""Ablation with the same tool schemas and an unversioned synthetic publication path."""
+"""Ablation with a model publication tool and an unversioned synthetic publication path."""
 
 from teaching_assistant.drafts import PublicationService
 

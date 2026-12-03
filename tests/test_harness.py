@@ -35,6 +35,21 @@ class HarnessTests(unittest.TestCase):
             (unknown, "unknown_tool"), (malformed, "invalid_arguments"),
         ])
 
+    def test_schema_rejects_wrong_type_before_dispatch(self):
+        searches = []
+
+        def lookup(query):
+            searches.append(query)
+
+        model = Mock(side_effect=[Call("lookup", {"query": ["JOIN"]}), "Нужна строка поиска."])
+        trace = []
+
+        run("Найди пример", model, [Tool(LOOKUP, lookup)], on_trace=trace.append)
+
+        self.assertEqual(searches, [])
+        self.assertEqual(model.call_args.args[2][0].error, "invalid_arguments")
+        self.assertEqual(trace[0]["status"], "invalid_arguments")
+
     def test_trace_contains_metadata_and_omits_content(self):
         prompt, query, material = "текст запроса", "искомый фрагмент", "содержимое материала"
         model = Mock(side_effect=[Call("lookup", {"query": query}), "ответ модели"])

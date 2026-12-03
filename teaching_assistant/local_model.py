@@ -4,7 +4,7 @@ import json
 import re
 from collections import deque
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime
 from http.client import HTTPConnection, HTTPException
 from ipaddress import ip_address
@@ -226,17 +226,20 @@ class LocalModel:
                 return answer
             require_search = False
             suggest_export = False
-            if history:
-                last = history[-1]
-                if last.call.name == "export_presentation" and not last.error and not pending:
+            last = history[-1] if history else None
+            was_export = last and last.call.name == "export_presentation" and last.error not in {
+                "tool_not_available", "unknown_tool",
+            }
+            if last:
+                if was_export and not last.error and not pending:
                     return "Презентация готова. В ней есть цели, объяснение, учебный пример, задание и источники."
-                if (last.call.name == "export_presentation" and last.error and not pending
+                if (was_export and last.error and not pending
                         and (len(history) >= 5 or sum(step.call.name == "export_presentation" for step in history) >= 2)):
                     return PRESENTATION_NOT_CREATED
                 value = {"error": last.error, **(last.value or {})} if last.error else last.value
                 messages.append({"role": "tool", "tool_call_id": last_id,
                                  "content": json.dumps(value, ensure_ascii=False)})
-                if last.call.name == "export_presentation" and last.error and not pending:
+                if was_export and last.error and not pending:
                     needs_source_lookup = not sources and (last.value or {}).get("hint", "").startswith("source_ids:")
                     suggest_export = not needs_source_lookup
                     messages.append({"role": "user", "content": (
@@ -282,35 +285,35 @@ class LocalModel:
                                          "уточняющий вопрос о выборе группы, перечисли группы из расписания."})
 
             if not pending:
-                tools = [{"type": "function", "function": asdict(spec)} for spec in specs
-                         if (not guarded or not deck_request or history or spec.name == "get_schedule")
-                         and (not require_search or spec.name == "search_course")
-                         and (not suggest_export or spec.name == "export_presentation")
-                         and (not guarded or not needs_material or spec.name != "get_next_lesson")]
+                advertised = [{"type": "function", "function": asdict(spec)} for spec in specs
+                              if (not guarded or not deck_request or history or spec.name == "get_schedule")
+                              and (not require_search or spec.name == "search_course")
+                              and (not suggest_export or spec.name == "export_presentation")
+                              and (not guarded or not needs_material or spec.name != "get_next_lesson")]
                 personalized_answer = (general_reply and not history) or (compose_material and bool(sources))
                 grounded_export = deck_request and suggest_export and bool(sources)
-                message = complete_step(tools, personalize=personalized_answer or grounded_export, export=grounded_export)
+                message = complete_step(advertised, personalize=personalized_answer or grounded_export, export=grounded_export)
                 calls = message.get("tool_calls")
-                if suggest_export and not calls and len(sources) == 1 and not history[-1].error:
+                if suggest_export and not calls and len(sources) == 1 and not last.error:
                     reply = message.get("content") or ""
                     if not re.search(r"\?|уточн|противореч|выбери", reply, re.I):
                         messages.append({"role": "user", "content": (
                             "Файл ещё не создан. Вызови export_presentation с заполненными полями."
                         )})
-                        message = complete_step(tools, personalize=True, export=True)
+                        message = complete_step(advertised, personalize=True, export=True)
                         calls = message.get("tool_calls")
                 if guarded and not history and needs_schedule and not calls:
-                    schedule_tool = [tool for tool in tools if tool["function"]["name"] == "get_schedule"]
+                    advertised = [tool for tool in advertised if tool["function"]["name"] == "get_schedule"]
                     messages.append({"role": "user", "content": f"Сначала вызови get_schedule на дату {day}. "
                                      "Укажи группу из моего вопроса или оставь группу пустой."})
-                    message = self.complete(messages, schedule_tool)
+                    message = self.complete(messages, advertised)
                     calls = message.get("tool_calls")
                     if not calls:
                         raise LocalModelError("Модель не запросила расписание, необходимое для ответа.")
                 if not calls:
                     if require_search:
                         raise LocalModelError("Модель завершила поиск до проверки материалов курса.")
-                    if history and history[-1].call.name == "export_presentation" and history[-1].error:
+                    if was_export and last.error:
                         return PRESENTATION_NOT_CREATED
                     answer = message.get("content")
                     if isinstance(answer, str) and answer.strip():
@@ -320,6 +323,7 @@ class LocalModel:
                             return PRESENTATION_NOT_CREATED
                         return answer.strip()
                     raise LocalModelError("Модель завершила шаг без текста или вызова инструмента.")
+                allowed_tools = frozenset(tool["function"]["name"] for tool in advertised)
                 try:
                     for call in calls:
                         function = call["function"]
@@ -327,16 +331,16 @@ class LocalModel:
                         args = json.loads(function["arguments"])
                         if not isinstance(identifier, str) or not identifier or not isinstance(name, str):
                             raise ValueError("tool_call")
-                        pending.append((identifier, Call(name, args)))
+                        pending.append((identifier, Call(name, args, allowed_tools=allowed_tools)))
                 except (ValueError, TypeError, KeyError) as error:
                     raise LocalModelError("Модель вернула некорректный tool_call.") from error
                 messages.append(message)
             last_id, action = pending.popleft()
-            if deck_request and isinstance(action.arguments, dict):
+            if deck_request:
                 if action.name == "get_schedule" and deck_group:
-                    action = Call(action.name, {**action.arguments, "group": deck_group})
+                    action = replace(action, argument_overrides={"group": deck_group})
                 if action.name == "search_course" and deck_course:
-                    action = Call(action.name, {**action.arguments, "course_id": deck_course})
+                    action = replace(action, argument_overrides={"course_id": deck_course})
             return action
 
         def record(event):
