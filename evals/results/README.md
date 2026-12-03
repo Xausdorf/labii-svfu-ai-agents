@@ -18,7 +18,7 @@
 ### Файлы конкурсного прогона
 
 - [Вызовы модели](2026-12-03-live-contest-37b/inference.json) и [трасса подготовки задания](2026-12-03-live-contest-37b/trace.json).
-- [Исправленная презентация](2026-12-03-live-contest-37b/sql-example/presentation.pptx) и [черновик отзыва](2026-12-03-live-contest-37b/review.md). Историю замечаний и сверки можно посмотреть в [отчёте ручной проверки](2026-12-03-live-contest-37b/content-review.md).
+- [Архивный повтор с проверенными таблицами SQL](2026-12-03-live-contest-37b/sql-example/presentation.pptx) и [черновик отзыва](2026-12-03-live-contest-37b/review.md). Формулировки в ранних файлах отмечены в [отчёте ручной проверки](2026-12-03-live-contest-37b/content-review.md). Для показа используйте [вычитанную копию более позднего PPTX](2026-12-03-jury-dialogues/contest-presentation/presentation-reviewed.pptx).
 
 ### Другие проверки
 
