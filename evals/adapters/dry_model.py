@@ -97,7 +97,10 @@ class DryModel(LocalModel):
         if slides and "export_presentation" not in observations:
             return _call("export_presentation", title="SQL JOIN", goals="Сравнить INNER JOIN и LEFT JOIN.",
                          explanation="INNER JOIN оставляет совпадения, LEFT JOIN сохраняет строки слева.",
-                         example="SELECT * FROM lessons LEFT JOIN courses ON lessons.course_id = courses.id;",
+                         example="Сопоставьте занятия с их курсами.",
+                         example_code="SELECT l.id, c.title FROM lessons l LEFT JOIN courses c ON l.course_id = c.id;",
+                         example_tables=[{"name": "lessons", "columns": ["id", "course_id"], "rows": [[1, 1], [2, 2]]},
+                                         {"name": "courses", "columns": ["id", "title"], "rows": [[1, "Базы данных"]]}],
                          exercise="Выполните два запроса и сравните результаты.",
                          source_ids=ids or ["db/practicum#practice-4"])
         if slides:

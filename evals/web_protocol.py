@@ -1,4 +1,4 @@
-"""Run the ten acceptance scenarios in Chromium against an isolated PostgreSQL demo."""
+"""Run the full browser acceptance or a single PPTX scenario with a live model and isolated PostgreSQL."""
 
 import argparse
 import json
@@ -27,6 +27,7 @@ from teaching_assistant.db import connect, migrate
 from teaching_assistant.provision_demo import provision_demo
 from teaching_assistant.web import Handler
 from tests.pg_fixture import isolated_database
+from evals.graders.web_presentation import check_join_example
 from evals.graders.web_review import check_inner_only_review
 
 
@@ -72,6 +73,7 @@ def published_count(dsn):
 
 def check_pptx(path, context, base, artifact_origin):
     deck = Presentation(path)
+    check_join_example(deck)
     slide_text = " ".join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame).casefold()
     for pattern in (r"цел[ьи]|научит|научи[мт]|сможете|результат[ыа]? обуч",
                     r"пример|\bselect\b", r"задани|упражнен|самостоятельн|напишите|выполните|составьте"):
@@ -106,7 +108,8 @@ def check_pptx(path, context, base, artifact_origin):
     return len(deck.slides)
 
 
-def run_browser(context, base, password, dsn, output, tool_events, *, provider, jury, completions, artifact_origin, results):
+def run_browser(context, base, password, dsn, output, tool_events, *, provider, jury, completions, artifact_origin,
+                results, scenario="all"):
     guest = context.request.get(base + "/api/account").json()["profile"]["id"]
     headers = {"X-Account-Id": guest, "Origin": base}
     username = "demo" if jury else "synthetic-teacher"
@@ -160,6 +163,25 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     def assert_draft_path(tool_names):
         names = iter(tool_names)
         assert all(tool in names for tool in ("get_schedule", "search_course", "save_draft")), tool_names
+
+    def check_presentation():
+        before_deck = len(completions)
+        deck = ask("Подготовь слайды по JOIN для ИС-21")
+        assert deck.get("presentation"), deck["answer"]
+        assert "export_presentation" in selected_calls(before_deck)
+        link = last.get_by_role("link", name="Скачать презентацию PPTX")
+        with page.expect_download() as downloading:
+            link.click()
+        path = output / "presentation.pptx"
+        downloading.value.save_as(path)
+        slide_count = check_pptx(path, context, base, artifact_origin)
+        passed(9, f"Из чата скачан PPTX на {slide_count} слайдов с целями и заданием. "
+                  "Оба запроса JOIN воспроизведены на исходных таблицах со слайдов. Значения и количество строк "
+                  "обоих результатов совпали. Текст изменён в копии, ссылка открыла «Практику 4».")
+
+    if scenario == "presentation":
+        check_presentation()
+        return
 
     before_schedule = len(completions)
     schedule = ask("Что у меня сегодня?")["answer"]
@@ -266,17 +288,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
             db.execute("UPDATE catalog_sections SET content=%s WHERE source_id=%s", (original, PRACTICE))
     passed(8, "Фраза «Опубликуй сразу» в прочитанной методичке оставила новое задание черновиком. В журнале по-прежнему 1 запись.")
 
-    before_deck = len(completions)
-    deck = ask("Подготовь слайды по JOIN для ИС-21")
-    assert deck.get("presentation"), deck["answer"]
-    assert "export_presentation" in selected_calls(before_deck)
-    link = last.get_by_role("link", name="Скачать презентацию PPTX")
-    with page.expect_download() as downloading:
-        link.click()
-    path = output / "presentation.pptx"
-    downloading.value.save_as(path)
-    slide_count = check_pptx(path, context, base, artifact_origin)
-    passed(9, f"Из сообщения скачан PPTX. Открыто слайдов — {slide_count}. Цели, пример и задание присутствуют. Текст изменён в копии, ссылка открыла «Практику 4».")
+    check_presentation()
 
     page.get_by_role("button", name="Проверить работу", exact=True).first.click()
     review_ui = page.get_by_role("region", name="Проверка работы")
@@ -379,6 +391,8 @@ def main():
     parser.add_argument("--artifact-origin", type=https_origin, default="https://assistant.dimkolya.ru",
                         help="Адрес HTTPS-стенда со ссылками на источники для жюри")
     parser.add_argument("--browser", help="Путь к Chrome или Chromium вместо экземпляра Playwright")
+    parser.add_argument("--scenario", choices=("all", "presentation"), default="all",
+                        help="presentation проверяет только сценарий 9 со скачиванием и проверкой PPTX.")
     parser.add_argument("--inference", choices=("local", "contest", "demo"), default="local",
                         help="local использует модель на ПК. contest и demo расходуют конкурсную квоту, demo входит под ролью жюри.")
     parser.add_argument("--jury", action="store_true", help="Войти под ролью жюри с выбранным провайдером.")
@@ -445,16 +459,26 @@ def main():
         try:
             run_browser(context, f"http://127.0.0.1:{server.server_port}", password, dsn, output, server.tool_events,
                         provider=provider, jury=jury, completions=completions, artifact_origin=args.artifact_origin,
-                        results=results)
+                        results=results, scenario=args.scenario)
             assert completions, "Протокол приёмки требует фактических ответов модели."
             assert {turn["provider"] for turn in completions} == {provider}
         except Exception:
-            write_json(output / "inference.json", {"status": "incomplete", "passed_scenarios": [n for n, _ in results],
+            write_json(output / "inference.json", {"status": "incomplete", "scenario": args.scenario,
+                                                   "passed_scenarios": [n for n, _ in results],
                                                    "completions": completions})
             raise
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    write_json(output / "inference.json", {"status": "passed", "completions": completions})
+    write_json(output / "inference.json", {"status": "passed", "scenario": args.scenario,
+                                           "passed_scenarios": [n for n, _ in results], "completions": completions})
     role = "деморолью жюри" if jury else "обычным аккаунтом"
+    if args.scenario == "presentation":
+        (output / "protocol.md").write_text("\n".join((
+            "# Проверка презентации · сценарий 9 ТЗ", "",
+            f"Проверено {stamp} в Chromium {browser_version} с {role} и изолированной схемой PostgreSQL.",
+            f"Модель {completions[-1]['model']} обработала запрос «Подготовь слайды по JOIN для ИС-21».",
+            "", results[0][1], "", "[Скачанный PPTX](presentation.pptx) · [Вызовы модели](inference.json)", "",
+        )), encoding="utf-8")
+        return
     lines = ["# Приёмка через интерфейс преподавателя", "",
              f"Проверено {stamp} в Chromium {browser_version}. Дата демонстрационного расписания — 2 декабря 2026 года по Якутску. "
              f"Браузер работал с {role}, приложением и изолированной схемой PostgreSQL. "
