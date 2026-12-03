@@ -37,7 +37,7 @@ test("гостю доступен вход, жюри — примеры, пре�
   t.after(() => vite.close());
   const { default: ChatPanel } = await vite.ssrLoadModule("/src/components/ChatPanel.vue");
   const chat = { id: "sample", messages: [], draft: "", modelId: "demo" };
-  const page = profile => renderToString(h(ChatPanel, { chat, profile, directory: models, request() {}, persist() {} }));
+  const page = (profile, directory = models) => renderToString(h(ChatPanel, { chat, profile, directory, request() {}, persist() {} }));
   const guest = await page({ guest: true });
   assert.match(guest, /Войдите, чтобы начать чат/);
   assert.doesNotMatch(guest, /id="chat-form"|Примеры вопросов/);
@@ -49,6 +49,16 @@ test("гостю доступен вход, жюри — примеры, пре�
   assert.doesNotMatch(teacher, /Примеры вопросов/);
   assert.ok(teacher.includes(large) && teacher.includes(small));
   for (const html of [guest, jury]) assert.doesNotMatch(html, /Модель ответа|GigaChat 4/);
+  const pc = { id: "local:workstation", label: "GigaChat 4 · 37B · на ПК" };
+  const local = await page({}, { defaultId: pc.id, models: [pc] });
+  assert.ok(local.includes(pc.label));
+  assert.doesNotMatch(local, /<select|конкурсный API/);
+  const mixed = await page({}, { defaultId: pc.id, models: [pc, ...models.models] });
+  assert.match(mixed, /<select[^>]*value="local:workstation"/);
+  chat.modelId = pc.id;
+  const removed = await page({});
+  assert.match(removed, /<select[^>]*value="local:workstation"/);
+  assert.match(removed, /Локальная модель недоступна/);
 });
 
 test("восстановление оставляет источники, уточнения и параметры прерванной отправки", () => {

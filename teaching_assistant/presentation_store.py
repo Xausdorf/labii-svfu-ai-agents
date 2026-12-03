@@ -7,9 +7,12 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .chat_records import chat_record, cover_title, owned_chat, presentation_record
-from .contest_model import CHAT_MODELS
+from .contest_model import CHAT_MODELS, WORKSTATION_MODEL
 from .memory import memory_subject
 from .presentations import INVALID_TEXT, MAX_BRIEF, valid_text
+
+
+WEB_MODEL_ROUTES = {WORKSTATION_MODEL, *CHAT_MODELS}
 
 
 def presentation_uuid(value):
@@ -132,8 +135,8 @@ def _turn_state(db, owner, data):
     for message in row["messages"]:
         if message.get("requestId") == key:
             saved_model = message.get("model")
-            model_changed = (data.get("explicitModel", True) and saved_model in CHAT_MODELS
-                             and model in CHAT_MODELS and model != saved_model)
+            model_changed = (data.get("explicitModel", True) and saved_model in WEB_MODEL_ROUTES
+                             and model in WEB_MODEL_ROUTES and model != saved_model)
             if message["text"] != question.strip() or model_changed:
                 raise AccountError("Такой запрос уже выполнен с другими параметрами.", 409)
             return row, True

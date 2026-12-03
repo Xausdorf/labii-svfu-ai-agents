@@ -34,7 +34,7 @@ from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
 from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requested_due, wants_draft
 from .homework_submissions import public_submit, public_view
-from .local_model import DEFAULT_URL, LocalModel, LocalModelError, is_presentation_request
+from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
 from .source_links import render_source_links
@@ -360,7 +360,8 @@ class Handler(BaseHTTPRequestHandler):
     def analyze_homework(self, payload):
         if isinstance(self.models, AccountModels):
             mode = self.account_mode(self.catalog())
-            if mode != "local" and payload.get("model", "demo") != "demo":
+            requested = payload.get("model", "demo")
+            if requested != "demo" and (mode not in ("local", "mixed") or requested != self.models.default_id):
                 raise AccountError("Для разбора файла выберите локальную модель или деморежим.", 422, "homework_model")
         draft = self.homework_action("detail", {"id": payload.get("id")})["assignment"]
         if type(payload.get("version")) is not int or draft["version"] != payload["version"]:
@@ -548,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
                     day = query.get("day", [None])[0]
                     if isinstance(self.models, AccountModels):
                         mode = self.account_mode(catalog)
-                        identifier = self.models.default_id if mode in ("contest", "local") else None
+                        identifier = None if mode in ("guest", "demo") else self.models.default_id
                         if url.path == "/api/models":
                             result = self.models.options(mode)
                         else:
@@ -715,6 +716,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(502, {"error": "Конкурсный API не смог обработать запрос."})
         except TimeoutError:
             self.json_reply(504, {"error": "Ответ ассистента занял слишком много времени. Повторите запрос."})
+        except LocalConnectionError as error:
+            message = "Локальная модель на ПК недоступна. Проверьте подключение и повторите запрос." if self.public_origin else str(error)
+            self.json_reply(503, {"error": message, "code": "provider_unavailable"})
         except LocalModelError as error:
             self.json_reply(502, {"error": "Не удалось получить ответ модели. Повторите запрос." if self.public_origin else str(error)})
         except (OSError, psycopg.Error):
@@ -737,10 +741,8 @@ def main() -> None:
     args = parser.parse_args()
     try:
         Handler.public_origin = https_origin(args.public_origin) if args.public_origin is not None else None
-        if not Handler.public_origin and args.local_model:
-            Handler.models = AccountModels(args.local_model.strip(), local_base_url=args.local_base_url or DEFAULT_URL)
-        else:
-            Handler.models = AccountModels()
+        Handler.models = AccountModels.configured(None if Handler.public_origin else args.local_model,
+                                                  args.local_base_url or DEFAULT_URL)
         Handler.clock_mode = args.clock or "live"
     except ValueError as error:
         parser.error(str(error))

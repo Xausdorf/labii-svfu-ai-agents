@@ -12,7 +12,10 @@ from pptx import Presentation
 
 from teaching_assistant.account_http import https_origin
 from teaching_assistant.accounts import AccountError
-from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestHTTPError, ContestModel
+from teaching_assistant.contest_model import (
+    DEFAULT_CHAT_MODEL, TOKEN_ENV, WORKSTATION_MODEL, AccountModels, ContestHTTPError, ContestModel,
+)
+from teaching_assistant.local_model import LocalModel
 from teaching_assistant.web import Handler
 
 
@@ -136,6 +139,68 @@ class HostedWebTests(unittest.TestCase):
         with patch("teaching_assistant.web.import_schedule", return_value={}) as importer:
             self.assertEqual(self.request("/api/calendar/import", headers, {"model": LARGE_MODEL})[0], 200)
             self.assertEqual(importer.call_args.kwargs["model"].identifier, LARGE_MODEL)
+
+    def test_local_routes_keep_account_boundaries_and_use_the_pc_for_chat_and_memory(self):
+        self.profile()
+        headers = {**self.good, "X-Account-Id": "teacher"}
+        for mode, requested in (("local", LARGE_MODEL), ("mixed", WORKSTATION_MODEL), ("mixed", None)):
+            with (self.subTest(mode=mode, requested=requested), patch.dict(os.environ, {
+                    "TA_INFERENCE_MODE": mode, "TA_LOCAL_MODEL": "workstation-37b"}, clear=True)):
+                models = AccountModels.configured()
+                with (patch.object(self.handler, "models", models),
+                      patch.object(LocalModel, "ask", autospec=True, return_value={"answer": "Да"}) as ask,
+                      patch("teaching_assistant.web.extract_memories", return_value=[]) as remember):
+                    self.assertEqual(self.request("/api/workspace", headers)[2]["model"], WORKSTATION_MODEL)
+                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], WORKSTATION_MODEL)
+                    status, _, _ = self.request("/api/ask", headers, {"question": "Объясни формулу.", "model": requested})
+                    self.assertEqual(status, 200)
+                    self.assertIs(ask.call_args.args[0], models.local)
+                    self.assertIs(remember.call_args.kwargs["model"], models.local)
+                    self.profile(demo=True)
+                    self.assertEqual(self.request("/api/models", headers)[2]["defaultId"], "demo")
+                    self.profile(guest=True)
+                    self.assertEqual(self.request("/api/models", headers)[2]["models"], [])
+                    self.profile()
+        self.gateway.assert_not_called()
+
+    def test_closed_pc_tunnel_returns_an_error_without_using_the_contest_key(self):
+        self.profile()
+        with (patch.dict(os.environ, {"TA_INFERENCE_MODE": "mixed", "TA_LOCAL_MODEL": "workstation-37b"}),
+              patch.object(self.handler, "models", AccountModels.configured()),
+              patch("teaching_assistant.local_model.HTTPConnection") as tunnel):
+            tunnel.return_value.request.side_effect = ConnectionRefusedError()
+            status, _, reply = self.request("/api/ask", self.good, {"question": "Объясни формулу."})
+            self.assertEqual((status, reply["code"]), (503, "provider_unavailable"))
+            self.assertNotIn("127.0.0.1", reply["error"])
+            self.assertIn("ПК", reply["error"])
+        self.gateway.assert_not_called()
+
+    def test_attachments_schedule_slides_and_homework_share_the_selected_local_route(self):
+        self.profile()
+        headers = {**self.good, "X-Account-Id": "teacher"}
+        with (patch.dict(os.environ, {"TA_INFERENCE_MODE": "mixed", "TA_LOCAL_MODEL": "workstation-37b"}),
+              patch.object(self.handler, "models", AccountModels.configured()) as models):
+            with patch.object(self.handler, "ask_about_attachment", return_value={"answer": "Да"}) as attachment:
+                status, _, _ = self.request("/api/ask", headers, {"attachmentId": "a", "model": WORKSTATION_MODEL})
+                self.assertEqual(status, 200)
+                self.assertIs(attachment.call_args.args[2], models.local)
+            with patch("teaching_assistant.web.import_schedule", return_value={}) as importer:
+                self.assertEqual(self.request("/api/calendar/import", headers, {})[0], 200)
+                self.assertIs(importer.call_args.kwargs["model"], models.local)
+            with patch.object(LocalModel, "complete", autospec=True, return_value={"content": json.dumps({"slides": [
+                    {"title": "Введение", "body": "Вопрос"}, {"title": "Задача", "body": "Решение"}]})}) as complete:
+                status, _, deck = self.request("/api/presentations/generate", headers, {"brief": "Алгебра"})
+                self.assertEqual((status, len(deck["slides"])), (200, 2))
+                self.assertIs(complete.call_args.args[0], models.local)
+            with (patch.object(self.handler, "homework_action", return_value={"assignment": {"version": 1}}),
+                  patch("teaching_assistant.web.analyze", return_value={}) as analyze):
+                payload = {"id": "test", "version": 1, "model": WORKSTATION_MODEL}
+                self.assertEqual(self.request("/api/homework/analyze", headers, payload)[0], 200)
+                self.assertIs(analyze.call_args.args[2], models.local)
+                status, _, error = self.request("/api/homework/analyze", headers, {**payload, "model": LARGE_MODEL})
+                self.assertEqual((status, error["code"]), (422, "homework_model"))
+                analyze.assert_called_once()
+        self.gateway.assert_not_called()
 
     def test_registered_presentation_chat_reuses_selected_model_and_legacy_deck_falls_back(self):
         self.profile()
