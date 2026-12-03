@@ -5,6 +5,7 @@ import ChatSidebar from "./components/ChatSidebar.vue";
 import AppearanceControls from "./components/AppearanceControls.vue";
 import AccountView from "./components/AccountView.vue";
 import HistoryActionDialog from "./components/HistoryActionDialog.vue";
+import HomeworkWorkspace from "./components/HomeworkWorkspace.vue";
 import ScheduleCalendar from "./components/ScheduleCalendar.vue";
 import PresentationLibrary from "./components/PresentationLibrary.vue";
 import PresentationChat from "./components/PresentationChat.vue";
@@ -19,6 +20,8 @@ const workspace = ref(null);
 const directory = ref(null);
 const loadError = ref("");
 const screen = ref("chat");
+const homeworkId = ref("");
+const homeworkView = ref(null);
 const compact = window.matchMedia("(max-width: 50rem)");
 const pointerGlint = window.matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
 function moveGlint(event) {
@@ -80,7 +83,7 @@ const calendarToday = computed(() => profile.value ? workspaceDay.value : "");
 const calendar = useCalendar(request, calendarToday);
 const { opened: calendarOpen, day: calendarDay, hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
-const subjectHeader = computed(() => screen.value === "chat" && activeSubject.value);
+const subjectHeader = computed(() => screen.value !== "account" && activeSubject.value);
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
@@ -233,8 +236,10 @@ function writeRoute(method) {
   url.searchParams.set("chat", active.value.id);
   if (activeSubject.value) url.searchParams.set("subject", activeSubject.value.id);
   else url.searchParams.delete("subject");
-  if (screen.value === "account") url.searchParams.set("view", "account");
+  if (screen.value !== "chat") url.searchParams.set("view", screen.value);
   else url.searchParams.delete("view");
+  if (screen.value === "homework" && homeworkId.value) url.searchParams.set("assignment", homeworkId.value);
+  else url.searchParams.delete("assignment");
   if (url.href === window.location.href && window.history.state?.assistantPosition === routePosition) return;
   if (method === "pushState") routePosition++;
   window.history[method]({ ...window.history.state, assistantPosition: routePosition }, "", url);
@@ -246,14 +251,16 @@ function restoreRoute() {
   const id = params.get("chat");
   if (id && history.chats.value.some(chat => chat.id === id)) history.select(id);
   else if (params.has("subject")) history.newChat(subjects.value.find(item => item.id === params.get("subject"))?.id ?? null);
-  screen.value = params.get("view") === "account" ? "account" : "chat";
+  const view = params.get("view");
+  homeworkId.value = view === "homework" ? params.get("assignment") || "" : "";
+  screen.value = view === "homework" && profile.value.guest ? "account" : ["account", "homework"].includes(view) ? view : "chat";
   writeRoute("replaceState");
 }
 
 async function focusView() {
   if (drawer.value?.open) closeDrawer();
   await nextTick();
-  const heading = document.querySelector(screen.value === "account" ? "#account-heading" : ".chat-panel h1");
+  const heading = document.querySelector({ account: "#account-heading", homework: "#homework-heading", chat: ".chat-panel h1" }[screen.value]);
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
@@ -271,6 +278,13 @@ function onPopState(event) {
     else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
     return;
   }
+  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) {
+    if (Number.isInteger(position) && position !== routePosition) {
+      returningToDialog = true;
+      window.history.go(routePosition - position);
+    } else writeRoute("pushState");
+    return;
+  }
   if (Number.isInteger(position)) routePosition = position;
   restoreRoute();
   focusView();
@@ -278,13 +292,15 @@ function onPopState(event) {
 
 function navigate(target, id) {
   if (changingAccount.value || !profile.value) return;
+  if (screen.value === "homework" && homeworkView.value && !homeworkView.value.canLeave()) return;
   if (target === "subject") {
     const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === id && !chat.messages.length && !chat.title);
     if (draft) history.select(draft.id);
     else history.newChat(id);
   } else if (target === "new") history.newChat(id || null);
   else if (target === "chat" && id) history.select(id);
-  screen.value = target === "account" ? "account" : "chat";
+  homeworkId.value = target === "homework" ? id || "" : "";
+  screen.value = ["account", "homework"].includes(target) ? target : "chat";
   writeRoute("pushState");
   return focusView();
 }
@@ -292,7 +308,8 @@ function navigate(target, id) {
 // Deletion or a server-side revision conflict can select another chat without a navigation click.
 watch(() => active.value?.id, () => writeRoute("replaceState"));
 watch([screen, chatTitle, activeSubject], () => {
-  const name = screen.value === "account" ? "Личный кабинет" : chatTitle.value || activeSubject.value?.name || "Новый чат";
+  const name = screen.value === "account" ? "Личный кабинет" : screen.value === "homework" ? "Задания"
+    : chatTitle.value || activeSubject.value?.name || "Новый чат";
   document.title = name + " · Ассистент преподавателя";
 }, { immediate: true });
 
@@ -446,6 +463,10 @@ onUnmounted(() => {
           <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
         <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
+        <button v-if="profile && !profile.guest && workspace && screen !== 'account'" type="button" class="homework-tab"
+          @click="navigate(screen === 'homework' ? 'chat' : 'homework')">
+          <Icon :name="screen === 'homework' ? 'compose' : 'file'" />{{ screen === "homework" ? "Чат" : "Задания" }}
+        </button>
         <div class="appearance-control" :class="{ 'glass-surface': !subjectHeader }" role="group" aria-label="Оформление чата"
           @pointermove="moveGlint" @pointerleave="$event.currentTarget.style.removeProperty('--glint-x')"><AppearanceControls /></div>
       </header>
@@ -453,13 +474,18 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
+      <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
+        :selected="homeworkId" :subject="activeSubject" :courses="workspace.courses"
+        :models="workspace.mode === 'local' ? directory?.models || [] : []"
+        :model="modelId" :call="(action, data) => post('/api/homework/' + action, data, profile.id)"
+        @open="navigate('homework', $event)" />
       <PresentationChat v-else-if="active?.type === 'presentation' && profile && workspace" :key="profile.id + '/' + active.id" :chat="active"
         :profile="profile" :models="directory?.models" :model-id="modelId" @select-model="chooseModel" :deck="activeDeck" :turn="presentationTurns.get(active.id)" :send="presentations.turn"
         :save="presentations.update" @login="navigate('account')" />
       <ChatPanel v-else-if="active && workspace && profile" :key="profile.id + '/' + active.id" :chat="active" :persist="history.changed"
         :profile="profile" :directory="directory" @select-model="chooseModel" :apply-calendar="applyCalendarChanges"
         :day="workspaceDay"
-        :courses="workspace.courses" :request="request" @login="navigate('account')">
+        :courses="workspace.courses" :request="request" @login="navigate('account')" @open-homework="navigate('homework', $event)">
         <template #presentations="{ compact: compactLibrary }">
           <PresentationLibrary :guest="profile.guest" :key="profile.id" :owner="profile.id" :demo="profile.demo" :compact="compactLibrary"
             :models="directory?.models" :model-id="modelId" :subjects="subjects" :subject-id="active.subjectId"
@@ -505,6 +531,12 @@ onUnmounted(() => {
 .current-subject > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .current-chat { color: var(--ink); font-weight: 600; }
 .current-subject .icon { width: 1rem; height: 1rem; }
+.homework-tab {
+  display: inline-flex; align-items: center; gap: .4rem; flex: none; min-height: 2.75rem;
+  padding: .25rem .72rem; color: var(--accent); background: var(--control-surface);
+  border: 1px solid var(--glass-divider); border-radius: var(--control-radius); font-size: .92rem;
+}
+.homework-tab:hover { background: var(--control-hover); }
 .workspace-bar.subject-bar {
   --rim: 3px; z-index: 1; align-self: center; gap: .45rem;
   width: min(var(--column), calc(100% - 2 * var(--frame-gap)));
@@ -577,9 +609,9 @@ onUnmounted(() => {
 }
 @media (max-width: 32rem) {
   .app-shell { --frame-gap: .5rem; }
-  .workspace-bar:not(.subject-bar) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .375rem; }
+  .workspace-bar:not(.subject-bar) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: .375rem; }
   .open-sidebar { grid-area: 1 / 1; }
-  .workspace-bar .appearance-control { grid-area: 1 / 2; justify-self: end; }
+  .workspace-bar .appearance-control { grid-area: 1 / 3; justify-self: end; }
   .current-subject { grid-area: 2 / 1 / 3 / -1; padding-inline: .25rem; }
 }
 @media (max-width: 38rem) {
@@ -588,5 +620,7 @@ onUnmounted(() => {
   .subject-bar :deep(.low-vision-toggle) { width: 2.75rem; padding: 0; }
   .subject-bar :deep(.vision-label), .subject-bar :deep(.vision-short), .subject-bar :deep(.vision-check) { display: none; }
   .subject-bar :deep(.vision-symbol) { display: inline; }
+  .homework-tab { padding-inline: .5rem; }
+  .homework-tab .icon { display: none; }
 }
 </style>
