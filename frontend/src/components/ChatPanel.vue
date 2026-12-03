@@ -162,7 +162,7 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
   }
   const matchingCourse = props.courses.find(c => [c.group, c.name].some(value => value && normalized(value) === reply));
   const attachmentId = !file && (last?.attachmentId || last?.request?.attachmentId);
-  const group = !file && !attachmentId && !last?.calendarClarification && !last?.materialOptions?.length && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
+  const group = !file && !attachmentId && !last?.calendarClarification && !last?.materialOptions?.length && !last?.materialContext && (selectedGroup || last?.choices?.find(choice => normalized(choice) === reply)
     || (last?.question && matchingCourse?.group));
   const question = materialOption?.question || ((group || homeworkOption || materialOption) && last?.question) || text;
   const day = ((group || homeworkOption || materialOption || last?.calendarClarification) && last?.day) || props.day;
@@ -177,8 +177,10 @@ async function ask(text, selectedGroup, homeworkOption, materialOption, announce
     || Array.isArray(message.announcementOptions));
   const payload = routeModel({ question, group: group || undefined, day, history, subjectId: chat.subjectId ?? null, sentAt: Date.now(),
     homeworkRequestId: crypto.randomUUID(), homeworkId: lastHomework?.homeworkId,
+    ...(last?.scheduleLesson ? { scheduleLesson: last.scheduleLesson } : {}),
     ...(homeworkOption ? { homeworkLesson: homeworkOption.lesson, homeworkSource: homeworkOption.source } : {}),
     ...(materialOption ? { materialCourse: materialOption.id, materialSource: materialOption.source } : {}),
+    ...(!file && !choice && last?.materialContext ? { materialContext: last.materialContext } : {}),
     ...(announcementOption ? { announcementCourse: announcementOption.courseId } : {}),
     chatId: chat.id, ...(file ? { attachmentName: file.name } : attachmentId ? { attachmentId } : {}) }, props.directory, chat.modelId);
   chat.messages.push({ role: "user", text: text || file.name, ...(file ? { attachmentName: file.name } : {}), pending: payload });

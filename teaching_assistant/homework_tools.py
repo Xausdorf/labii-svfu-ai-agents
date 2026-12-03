@@ -28,8 +28,16 @@ def _function(name, description, fields):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": _object(fields)}}
 
 
+SCHEDULE_TOOL = _function("get_schedule", "Найти занятие по теме, группе и дате из запроса преподавателя.", {})
+PREVIOUS_LESSON_TOOL = _function("get_schedule", "Выбрать занятие из расписания.", {
+    "use_previous_lesson": {
+        "type": "boolean",
+        "description": "true, если преподаватель продолжает работу с только что показанным занятием; "
+                       "false, если нужно другое занятие.",
+    },
+})
 DRAFT_TOOLS = [
-    _function("get_schedule", "Найти занятие по теме, группе и дате из запроса преподавателя.", {}),
+    SCHEDULE_TOOL,
     _function("search_course", "Прочитать разделы материалов по теме найденного занятия.",
               {"course_id": _text(180)}),
     _function("save_draft", "Сохранить для найденного занятия план, результаты обучения и черновик упражнения.", {
@@ -47,6 +55,7 @@ _validator = validators.extend(Draft202012Validator, type_checker=Draft202012Val
     "string": lambda _, value: isinstance(value, str) and not _invalid_text.search(value),
 }))
 VALIDATORS = {tool["function"]["name"]: _validator(tool["function"]["parameters"]) for tool in DRAFT_TOOLS}
+PREVIOUS_LESSON_VALIDATOR = _validator(PREVIOUS_LESSON_TOOL["function"]["parameters"])
 SYSTEM = (
     "Подготовь преподавателю занятие и задание через инструменты. Запрашивай по одному инструменту за ход. "
     "Проверь расписание и материалы. Идентификаторы бери из ответов инструментов. "
@@ -60,13 +69,21 @@ SYSTEM = (
 )
 
 
-def run_draft_tools(model, question, day, find_lesson, find_sources, store, trace):
-    messages = [{"role": "system", "content": SYSTEM + f" Дата запроса занятия: {day}."},
-                {"role": "user", "content": question}]
+def run_draft_tools(model, question, day, find_lesson, find_sources, store, trace, *, previous_lesson=False, dialogue=()):
+    instructions = SYSTEM + f" Дата запроса занятия: {day}."
+    tools = DRAFT_TOOLS
+    if previous_lesson:
+        instructions += (" В предыдущем ответе расписания преподавателю показано одно конкретное занятие. "
+                         "Определи по запросу, продолжает ли он работу с ним, и укажи это в get_schedule.")
+        tools = [PREVIOUS_LESSON_TOOL, *DRAFT_TOOLS[1:]]
+    messages = [{"role": "system", "content": instructions}]
+    if previous_lesson:
+        messages.extend(dialogue[-2:])
+    messages.append({"role": "user", "content": question})
     lesson = requirements = None
     duration_minutes = None
     for _ in range(6):
-        response = model.complete(messages, DRAFT_TOOLS, require_tool=True, max_tokens=2600)
+        response = model.complete(messages, tools, require_tool=True, max_tokens=2600)
         calls = response.get("tool_calls")
         if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
             raise LocalModelError("Модель не выбрала один инструмент для подготовки занятия.")
@@ -80,11 +97,13 @@ def run_draft_tools(model, question, day, find_lesson, find_sources, store, trac
         except (ValueError, TypeError, RecursionError):
             args = None
         validator = VALIDATORS.get(name) if isinstance(name, str) else None
+        if previous_lesson and name == "get_schedule":
+            validator = PREVIOUS_LESSON_VALIDATOR
         messages.append({"role": "assistant", "content": None, "tool_calls": calls})
         if validator is None or not validator.is_valid(args):
             result = {"error": "Проверь название инструмента, обязательные поля и их типы."}
         elif name == "get_schedule":
-            lesson = find_lesson()
+            lesson = find_lesson(args.get("use_previous_lesson", False))
             if "answer" in lesson:
                 return {**lesson, "trace": trace}
             duration = datetime.fromisoformat(lesson["end"]) - datetime.fromisoformat(lesson["start"])

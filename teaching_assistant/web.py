@@ -58,6 +58,11 @@ SUBMISSION_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; f
                      "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+LESSON_REFERENCE = re.compile(
+    r"\b(?:(?:к|по|для|из|на основе)\s+(?:ней|не[её]|нему|него)\b|"
+    r"(?:эт\w*|тому|той|сохран[её]нн\w*|составленн\w*)\s+(?:пар|практик|план|заняти|задани|урок)\w*)",
+    re.I,
+)
 
 
 class PresentationDownloads:
@@ -225,15 +230,18 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     def capture_sources(sources):
         found.update((item["source_id"], item) for item in sources)
 
-    tool = presentation_tool(lambda: found.values(), origin,
-                             lambda content, ids: exports.append(save_presentation(content, ids)))
-    tools = (*course_tools(catalog, on_search=capture_sources), tool)
     context = {}
-    if load_assignment and payload.get("homeworkId") and re.search(r"\b(?:этой|этому|этого)\s+(?:практик|план|заняти|задани)", words):
+    if load_assignment and payload.get("homeworkId") and LESSON_REFERENCE.search(words):
         draft = load_assignment(payload["homeworkId"])
-        if draft and (not group or group.casefold() == draft["group"].casefold()):
+        recent_lesson = payload.get("scheduleLesson")
+        if (draft and (not group or group.casefold() == draft["group"].casefold())
+                and (not isinstance(recent_lesson, dict) or recent_lesson.get("id") == draft.get("lessonId"))):
             context["lesson_draft"] = {key: draft[key] for key in ("courseId", "group", "title", "body", "format", "criteria",
                                                                    "plan", "learningOutcomes", "sourceIds") if key in draft}
+    tool = presentation_tool(lambda: found.values(), origin,
+                             lambda content, ids: exports.append(save_presentation(content, ids)),
+                             assignment_body=context.get("lesson_draft", {}).get("body"), question=question)
+    tools = (*course_tools(catalog, on_search=capture_sources), tool)
     result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
                        tools=tools, instructions=PRESENTATION_INSTRUCTIONS, memories=memories, **context)
     if exports:
@@ -332,8 +340,10 @@ class Handler(BaseHTTPRequestHandler):
         if not HOMEWORK_SLOTS.acquire(blocking=False):
             raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
         try:
+            dialogue = chat_history(payload.get("history", [])) if payload.get("scheduleLesson") else ()
             return draft_reply(catalog, payload, select_model(), day.isoformat(),
-                               lambda data: self.homework_action("generated", data)["assignment"], now=now, preview=requested_preview)
+                               lambda data: self.homework_action("generated", data)["assignment"],
+                               now=now, preview=requested_preview, dialogue=dialogue)
         finally:
             HOMEWORK_SLOTS.release()
 
@@ -342,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
         if not identifier:
             return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
         try:
-            due, date_only = requested_due(question, now.date())
+            due, date_only = requested_due(question, now)
             words = question.casefold()
             expected_kind = "announcement" if "объявлени" in words else "assignment" if re.search(r"задани|домашн|\bдз\b", words) else None
             state = self.homework_action("preview_chat", {

@@ -1,0 +1,22 @@
+{
+  "tools": [
+    {
+      "request_id": "56ab8415646d47c7a6ee312f79c53397",
+      "trace_id": "00ca4967655e48c9bf6eb8d00531837b",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "56ab8415646d47c7a6ee312f79c53397",
+      "trace_id": "00ca4967655e48c9bf6eb8d00531837b",
+      "tool": "search_course",
+      "status": "ok"
+    },
+    {
+      "request_id": "56ab8415646d47c7a6ee312f79c53397",
+      "trace_id": "00ca4967655e48c9bf6eb8d00531837b",
+      "tool": "save_draft",
+      "status": "ok"
+    }
+  ]
+}

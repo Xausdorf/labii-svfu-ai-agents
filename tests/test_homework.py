@@ -80,6 +80,21 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             **fields,
         })["assignment"]
 
+    def test_unrecognized_deadline_timezone_cannot_modify_or_publish_the_draft(self):
+        draft = self.draft(dueAt="2026-12-10T18:00:00+09:00")
+        for question in ("Опубликуй это задание со сроком 6 декабря в 18:00 по Берлину.",
+                         "Срок 6 декабря в 18:00 по Берлину. Опубликуй."):
+            with self.subTest(question=question), patch.object(LocalModel, "complete") as model:
+                reply = self.post("ask", {"model": ClassroomFixtureModel.identifier,
+                                          "homeworkId": draft["id"], "question": question}, 422)
+                self.assertIn("часовой пояс", reply["error"])
+                model.assert_not_called()
+        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
+        with connect(self.dsn) as db:
+            row = db.execute("SELECT confirmation, published_at FROM homework_assignments WHERE id=%s", (draft["id"],)).fetchone()
+            self.assertIsNone(row["confirmation"])
+            self.assertIsNone(row["published_at"])
+
     def test_scoped_preview_cancel_revise_and_replay(self):
         journal = self.enterContext(patch.object(self.server.RequestHandlerClass, "log_message"))
         draft = self.draft()
@@ -579,7 +594,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             self.post("homework/analyze", {**payload, "version": 999, "synthetic": True}, 409)
             select.assert_not_called()
         result = {"items": [{"criterion": 1, "strengths": [{"finding": "Запрос прочитан.", "quote": "SELECT 1;"}],
-                             "improvement": "", "score": 5}]}
+                             "improvement": "", "score": 6}]}
         with (patch.object(self.server.RequestHandlerClass, "models", models),
               patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
               patch.object(ContestModel, "complete", autospec=True, return_value={"content": dumps(result)}) as provider):
@@ -590,7 +605,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                 self.assertEqual(loads(messages[-1]["content"])["submission"]["numbered_text"], "1\tSELECT 1;")
                 self.assertNotIn(payload["filename"], messages[-1]["content"])
                 self.assertEqual(saved["items"], [{"comment": "Выполнено\nЗапрос прочитан.\n«SELECT 1;»",
-                                                   "score": 5, "lines": [1]}])
+                                                   "score": 6, "lines": [1]}])
             self.assertEqual(provider.call_count, len(CHAT_MODELS))
 
     def test_jury_reviews_are_limited_to_the_jury_model(self):

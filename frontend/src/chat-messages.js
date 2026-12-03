@@ -16,6 +16,8 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     question, day,
     sources: Array.isArray(sources) ? sources.filter(s => s && ["document", "section", "text"].every(k => typeof s[k] === "string")) : [],
     choices: Array.isArray(choices) ? choices.filter(c => typeof c === "string" && c.trim()) : [],
+    ...(typeof calendar.materialContext?.question === "string" && typeof calendar.materialContext?.topic === "string"
+      ? { materialContext: calendar.materialContext } : {}),
     ...(Array.isArray(calendar.materialOptions) ? { materialOptions: calendar.materialOptions.filter(option =>
       option && typeof option.id === "string" && typeof option.label === "string"
       && (option.source === undefined || (typeof option.source === "string" && typeof option.question === "string"
@@ -23,6 +25,9 @@ export function assistantMessage(text, sources, choices, question, day, presenta
     ...(typeof presentation === "string" && /^\/api\/presentations\/[a-f0-9]{32}$/u.test(presentation)
       ? { presentation } : {}),
     ...(typeof calendar.presentationId === "string" ? { presentationId: calendar.presentationId } : {}),
+    ...(typeof calendar.scheduleLesson?.id === "string" && calendar.scheduleLesson.id.length > 0
+      && calendar.scheduleLesson.id.length <= 180 && /^\d{4}-\d{2}-\d{2}$/u.test(calendar.scheduleLesson.day)
+      ? { scheduleLesson: { id: calendar.scheduleLesson.id, day: calendar.scheduleLesson.day } } : {}),
     ...(typeof calendar.homeworkId === "string" && homeworkKey.test(calendar.homeworkId)
       ? { homeworkId: calendar.homeworkId } : {}),
     ...(calendar.homeworkKind === "announcement" ? { homeworkKind: "announcement" } : {}),

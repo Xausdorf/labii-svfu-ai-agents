@@ -1,0 +1,311 @@
+{
+  "status": "passed",
+  "scenario": "all",
+  "passed_scenarios": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    "Сбой источника",
+    "Конфликт источников",
+    "Объявление"
+  ],
+  "completions": [
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 671,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 752,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 174,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 215,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 309,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 174,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 247,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 221,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 319,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 693,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 801,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1691,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1016,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1113,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1528,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 693,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 801,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1914,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1434,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1592,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 2558,
+      "tools": [
+        "export_presentation"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 569,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1521,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1455,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 734,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 832,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 777,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 875,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1257,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 693,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 801,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 693,
+      "tools": [
+        "get_schedule"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 801,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 1691,
+      "tools": [
+        "save_draft"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 174,
+      "tools": [
+        "find_material_courses"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 215,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 215,
+      "tools": [
+        "search_course"
+      ]
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 306,
+      "tools": []
+    },
+    {
+      "provider": "local",
+      "model": "ai-sage/GigaChat4-37B-A4B",
+      "tokens": 218,
+      "tools": []
+    }
+  ]
+}
