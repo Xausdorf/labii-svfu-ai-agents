@@ -28,6 +28,10 @@ MAX_TABLES, MAX_COLUMNS, MAX_ROWS, MAX_CELL = 6, 5, 10, 72
 TABLE_NAME_LIMIT = 70
 INVALID_CELL_TEXT = re.compile(r"[\x00-\x1f\ud800-\udfff\ufffe\uffff]")
 DRAFT_SOURCE_LIMIT, DRAFT_EXCERPT_LIMIT, DRAFT_TEXT_BUDGET = 6, 3200, 9000
+PRESENTATION_PLAN_REFERENCE = re.compile(
+    r"\b(?:к|по|для|из|на основе)\s+(?:(?:эт\w*|тому|обсужд[её]нн\w*)\s+(?:же\s+)?)?план[ауе]\b",
+    re.I,
+)
 SOURCE_CHOICE = re.compile(
     r"\b(?:используй(?:те)?|возьми(?:те)?|выбери(?:те)?|выбираю)\s+(?:только\s+)?"
     r"(?:(?P<kind>источник|документ|раздел)\s+)?(?P<label>[^?;!\n]+)", re.I,

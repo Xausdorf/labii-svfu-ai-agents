@@ -405,6 +405,24 @@ class PresentationTests(unittest.TestCase):
                 context = model.ask.call_args.kwargs
                 self.assertEqual(context.get("lesson_draft", {}).get("body"), expected)
 
+    def test_slides_for_discussed_plan_keep_course_sources(self):
+        history = [
+            {"role": "user", "content": "Подготовь план по JOIN для ИС-21."},
+            {"role": "assistant", "content": "Сравним результаты INNER JOIN и LEFT JOIN."},
+        ]
+        for reference in ("по обсуждённому плану", "по этому же плану", "по плану"):
+            with self.subTest(reference=reference):
+                model = LocalModel("test")
+                model.complete = Mock(side_effect=[
+                    tool_call("get_schedule", day="2026-12-02"),
+                    tool_call("search_course", course_id="db", query="JOIN"),
+                    tool_call("export_presentation", **TOOL_FIELDS),
+                ])
+                result = ask(CATALOG, {"question": f"Сделай слайды {reference}", "history": history},
+                             model, save_presentation=Mock(return_value="/api/presentations/" + "f" * 32))
+                self.assertIn("presentation", result)
+                self.assertEqual([source["source_id"] for source in result["sources"]], FIELDS["source_ids"])
+
     def test_slide_followup_preserves_source_selected_for_the_assignment(self):
         source, = CATALOG.search_course(course_id="db", query="JOIN")
         competing = {**source, "source_id": "db/other#join", "text": "Сдайте работу в формате PDF."}
@@ -496,6 +514,31 @@ class UploadedPresentationRecoveryTests(WebWorkflowTestCase):
             return response.status, response.read()
         finally:
             connection.close()
+
+    def test_topic_presentation_downloads_from_ordinary_chat(self):
+        teacher, colleague = self.profile(), self.profile()
+        models = AccountModels("fixture", hosted_mode="local")
+        self.enterContext(patch.object(self.server.RequestHandlerClass, "models", models))
+        question = "Сделай презентацию. Объясни, как работает RSA-2048. Нужны конкретные формулы."
+        slides = [
+            {"title": "Как работает RSA", "body": "Открытый и закрытый ключи"},
+            {"title": "Шифрование", "body": "c = mᵉ mod n"},
+        ]
+        with patch.object(models.local, "complete", return_value=tool_call("submit_presentation", slides=slides)):
+            status, result, _ = self.call("/api/ask", {
+                "question": question, "day": "2026-12-02", "model": WORKSTATION_MODEL,
+            }, teacher)
+
+        self.assertEqual(status, 200, result)
+        self.assertIn("presentation", result)
+        self.assertEqual(result["sources"], [])
+        status, content = self.download(result["presentation"], teacher)
+        self.assertEqual(status, 200)
+        deck = Presentation(BytesIO(content))
+        self.assertEqual([slide.shapes.title.text for slide in deck.slides],
+                         ["Как работает RSA", "Шифрование"])
+        self.assertIn("c = mᵉ mod n", [shape.text for shape in deck.slides[1].shapes if shape.has_text_frame])
+        self.assertEqual(self.download(result["presentation"], colleague)[0], 404)
 
     def test_selected_model_recovers_with_the_teachers_uploaded_material(self):
         teacher, colleague = self.profile(), self.profile()

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from teaching_assistant.contest_model import CHAT_MODELS, DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestHTTPError
-from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
+from teaching_assistant.local_model import LocalModel, LocalModelError, LocalModelTruncated, ModelDirectory
 from teaching_assistant.presentations import (
     MAX_BODY, MAX_BRIEF, MAX_SLIDES, MAX_TITLE, PresentationFormatError, generate_presentation,
 )
@@ -119,6 +119,12 @@ class PresentationTests(unittest.TestCase):
             ]) as complete, self.assertRaises(PresentationFormatError)):
                 generate_presentation(self.request, self.models)
             self.assertEqual(complete.call_count, 2)
+
+    def test_truncated_draft_uses_the_plain_slide_retry(self):
+        response = {"content": "СЛАЙД: Закон Ома\nТЕКСТ: I = U/R\nСЛАЙД: Пример\nТЕКСТ: 12 В / 6 Ом = 2 А"}
+        with patch.object(LocalModel, "complete", side_effect=[LocalModelTruncated("лимит"), response]):
+            deck = generate_presentation(self.request, self.models)
+        self.assertEqual([slide["body"] for slide in deck["slides"]], ["I = U/R", "12 В / 6 Ом = 2 А"])
 
     def test_validates_request_before_generation(self):
         invalid = [None, [], {}, {"brief": "Тема"}, {**self.request, "extra": "n/a"},

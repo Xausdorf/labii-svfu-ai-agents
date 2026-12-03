@@ -87,6 +87,14 @@ def named_groups(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(code.upper() for code in GROUP_CODE.findall(match[0]))) if match else ()
 
 
+def visible_group_codes(text: str, catalog: CourseCatalog) -> tuple[str, ...]:
+    candidates = GROUP_CODE.findall(text.replace("‑", "-").replace("–", "-"))
+    if not candidates:
+        return ()
+    groups = {course["group"].upper() for course in catalog.list_courses() if course.get("group")}
+    return tuple(dict.fromkeys(code.upper() for code in candidates if code.upper() in groups))
+
+
 _ADJECTIVE_END = re.compile(r"(?<=[а-яё]{3})(?:ая|яя|ую|юю|ый|ий|ой|ей|ое|ее|ого|его|ому|ему|ые|ие|ыми|ими|ых|их)\b")
 
 
