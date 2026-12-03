@@ -36,6 +36,7 @@ from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requ
 from .local_model import DEFAULT_URL, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
 from .presentation import PRESENTATION_INSTRUCTIONS, material_url, presentation_tool
+from .source_links import render_source_links
 from .presentation_agent import presentation_turn
 from .presentation_store import presentation_uuid
 from .presentations import PresentationFormatError, generate_presentation
@@ -194,8 +195,11 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     if model:
         memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
         if not slides or save_presentation is None:
-            return model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
-                             memories=memories)
+            result = model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
+                               memories=memories)
+            if not slides and schedule is None:
+                result["answer"] = render_source_links(result["answer"], result.get("sources", ()), origin=origin)
+            return result
         found, exports = {}, []
 
         def capture_sources(sources):

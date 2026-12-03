@@ -274,8 +274,9 @@ def presentation_tool(available_sources, origin, on_artifact):
     fields["source_ids"] = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": SOURCE_LIMIT}
     fields["example_code"] = {"type": "string", "description": (
         "Короткий фрагмент кода примера без ограды Markdown. Для SQL достаточно запросов SELECT/JOIN. "
-        "Пустая строка для примера без кода."
+        "Опусти поле или передай пустую строку для примера без кода."
     )}
     return Tool(ToolSpec("export_presentation", "Собрать редактируемый PPTX с целями, объяснением, примером, заданием и ссылками.",
-                         {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}),
+                         {"type": "object", "properties": fields,
+                          "required": [name for name in fields if name != "example_code"], "additionalProperties": False}),
                 export)

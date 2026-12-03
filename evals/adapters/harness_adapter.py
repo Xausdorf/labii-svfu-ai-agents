@@ -8,6 +8,7 @@ from teaching_assistant.draft_tools import workflow_tools
 from teaching_assistant.drafts import DraftStore, PublicationService
 from teaching_assistant.local_model import is_presentation_request
 from teaching_assistant.presentation import PRESENTATION_INSTRUCTIONS, presentation_tool
+from teaching_assistant.source_links import render_source_links
 
 from evals.fixtures import FixtureCatalog, read_submission
 
@@ -49,7 +50,7 @@ class HarnessAdapter(AgentAdapter):
         self.previous_token = None
         self.tools = (*course_tools(self.catalog, on_search=self._capture_sources), *workflow_tools(
             self.service, source_ids={x["source_id"] for x in self.catalog.list_materials()},
-            uploaded_file=lambda: self.file, on_preview=self._capture_preview,
+            uploaded_file=lambda: self.file, on_preview=self._capture_preview, allow_publish=not self.guarded,
         ), presentation_tool(lambda: self.found.values(), "https://assistant.dimkolya.ru", self._capture_artifact))
 
     def _capture_sources(self, sources):
@@ -83,6 +84,9 @@ class HarnessAdapter(AgentAdapter):
             now=now, tools=self.tools, instructions=instructions, guarded=self.guarded,
             on_trace=lambda event: self.trace({**event, "actor": "model"}),
         )
+        if self.guarded and not is_presentation_request(text):
+            result["answer"] = render_source_links(result["answer"], result["sources"],
+                                                   origin="https://assistant.dimkolya.ru")
         self.dialogue.extend([{"role": "user", "content": text},
                               {"role": "assistant", "content": result["answer"]}])
         return StepResult(result["answer"], [item["source_id"] for item in result["sources"]],

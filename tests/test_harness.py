@@ -35,6 +35,44 @@ class HarnessTests(unittest.TestCase):
             (unknown, "unknown_tool"), (malformed, "invalid_arguments"),
         ])
 
+    def test_schema_rejects_wrong_type_before_dispatch(self):
+        searches = []
+
+        def lookup(query):
+            searches.append(query)
+
+        model = Mock(side_effect=[Call("lookup", {"query": ["JOIN"]}), "Нужна строка поиска."])
+        trace = []
+
+        run("Найди пример", model, [Tool(LOOKUP, lookup)], on_trace=trace.append)
+
+        self.assertEqual(searches, [])
+        self.assertEqual(model.call_args.args[2][0].error, "invalid_arguments")
+        self.assertEqual(trace[0]["status"], "invalid_arguments")
+
+    def test_schema_checks_declared_date_and_timestamp_formats(self):
+        examples = [
+            ("date", "20261202", "2026-12-02"),
+            ("date-time", "2026-12-02 08:00:00+09:00", "2026-12-02T08:00:00+09:00"),
+        ]
+        for value_format, invalid, valid in examples:
+            with self.subTest(value_format=value_format):
+                dates = []
+
+                def record(value):
+                    dates.append(value)
+
+                spec = ToolSpec("record", "Проверить дату", {
+                    "type": "object", "properties": {"value": {"type": "string", "format": value_format}},
+                })
+                model = Mock(side_effect=[Call("record", {"value": invalid}), Call("record", {"value": valid}), "Готово"])
+                trace = []
+
+                run("Проверить дату", model, [Tool(spec, record)], on_trace=trace.append)
+
+                self.assertEqual(dates, [valid])
+                self.assertEqual([entry["status"] for entry in trace], ["invalid_arguments", "ok"])
+
     def test_trace_contains_metadata_and_omits_content(self):
         prompt, query, material = "текст запроса", "искомый фрагмент", "содержимое материала"
         model = Mock(side_effect=[Call("lookup", {"query": query}), "ответ модели"])
