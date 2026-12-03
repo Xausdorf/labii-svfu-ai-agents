@@ -86,7 +86,7 @@ def _payload(handler, action):
     return data
 
 
-def handle_account_request(handler, *, public_origin: str | None = None):
+def handle_account_request(handler, *, public_origin: str | None = None, presentation_model=None):
     action = ACTIONS.get(urlsplit(handler.path).path)
     if action is None:
         return False
@@ -98,6 +98,8 @@ def handle_account_request(handler, *, public_origin: str | None = None):
         token = session_token(handler.headers)
         data = {} if action == "account" else _payload(handler, action)
         expected_owner = handler.headers.get("X-Account-Id") if handler.command == "POST" else None
+        if action == "create_presentation_chat" and presentation_model is not None:
+            presentation_model(data)
         result, cookie = AccountStore(database_url()).request(action, token, data, expected_owner)
         status = 200
     except AccountError as error:

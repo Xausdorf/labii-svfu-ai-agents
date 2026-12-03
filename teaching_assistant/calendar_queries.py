@@ -3,10 +3,12 @@
 # The calling query supplies viewer(owner) from the authenticated session.
 VISIBLE_COURSES = """visible AS (
     SELECT c.id, c.name FROM catalog_courses c
-    WHERE c.public_demo OR EXISTS (
+    WHERE CASE WHEN EXISTS (
+        SELECT 1 FROM demo_accounts d JOIN viewer v ON v.owner = d.profile_id
+    ) THEN c.public_demo ELSE EXISTS (
         SELECT 1 FROM catalog_course_access a JOIN viewer v ON v.owner = a.profile_id
         WHERE a.course_id = c.id
-    )
+    ) END
 )"""
 PERSONAL_CTE = """, personal AS (
     SELECT e.id, e.revision, COALESCE(c.id, 'personal:' || e.course_name) AS course_id,
@@ -14,7 +16,8 @@ PERSONAL_CTE = """, personal AS (
     FROM calendar_edits e JOIN viewer v ON v.owner = e.owner
     LEFT JOIN visible c ON c.id = e.linked_course_id
     LEFT JOIN catalog_lessons source ON source.id = e.source_lesson_id
-    WHERE NOT e.deleted AND (source.id IS NULL OR source.course_id IN (SELECT id FROM visible))
+    WHERE NOT e.deleted AND (source.id IS NULL OR source.course_id IN (SELECT id FROM visible)
+        OR EXISTS (SELECT 1 FROM catalog_courses prior WHERE prior.id=source.course_id AND prior.public_demo))
 )"""
 SCHEDULE_ROWS = PERSONAL_CTE + """, lessons AS (
     SELECT 'catalog:' || l.id AS id, 0::bigint AS revision, c.id AS course_id, c.name AS course,

@@ -1,16 +1,22 @@
 import json
+import os
 import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from threading import Thread
 from unittest.mock import patch
+from uuid import uuid4
 
 from pptx import Presentation
 
 from teaching_assistant.account_http import https_origin
-from teaching_assistant.local_model import LocalModel, LocalModelError, ModelDirectory
+from teaching_assistant.accounts import AccountError
+from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, TOKEN_ENV, AccountModels, ContestModel
 from teaching_assistant.web import Handler
+
+
+LARGE_MODEL = "GigaChat/GigaChat-4-708B-A41"
 
 
 class HostedWebTests(unittest.TestCase):
@@ -18,7 +24,8 @@ class HostedWebTests(unittest.TestCase):
     def setUpClass(cls):
         class PublicHandler(Handler):
             public_origin = https_origin("https://TEACHER.example:443/")
-            models = ModelDirectory(default_id="gigachat-teacher", discover=False)
+            models = AccountModels()
+            clock_mode = "live"
 
             def log_message(self, *args):
                 pass
@@ -47,36 +54,103 @@ class HostedWebTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_health_and_private_model_directory(self):
-        self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})
-        good = {"Host": "teacher.example", "Origin": "https://teacher.example"}
-        with patch.object(self.handler.models, "_loaded") as discover:
-            status, _, options = self.request("/api/models", good)
-            self.assertEqual(status, 200)
-            self.assertEqual([m["id"] for m in options["models"]], ["demo", "gigachat-teacher"])
-            self.assertEqual(options["defaultId"], "gigachat-teacher")
-            status, _, _ = self.request("/api/ask", good, {"question": "Вопрос", "model": "unlisted"})
-            self.assertEqual(status, 400)
-            discover.assert_not_called()
+    def setUp(self):
+        self.gateway = self.enterContext(patch("teaching_assistant.contest_model.HTTPSConnection",
+                                               side_effect=AssertionError("unexpected network call")))
+        self.enterContext(patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}))
+        self.catalog = self.enterContext(patch.object(self.handler, "catalog")).return_value
+        self.catalog.get_schedule.return_value = []
+        self.catalog.list_courses.return_value = []
+        self.catalog.list_materials.return_value = []
+        self.catalog.memory_context.return_value = []
+        self.good = {"Host": "teacher.example", "Origin": "https://teacher.example"}
 
-    def test_generate_presentation_for_guest(self):
-        headers = {"Host": "teacher.example", "Origin": "https://teacher.example"}
-        path = "/api/presentations/generate"
-        status, _, deck = self.request(path, headers, {"brief": "SQL JOIN", "model": "demo"})
-        self.assertEqual(status, 200)
-        self.assertEqual(set(deck), {"title", "slides"})
-        self.assertEqual(len(deck["slides"]), 5)
-        status, _, error = self.request(path, headers, {"brief": "Алгебра", "model": "demo"})
-        self.assertEqual(status, 400)
-        self.assertIn("выберите языковую модель", error["error"])
-        with patch.object(LocalModel, "complete", side_effect=LocalModelError("transport details")):
-            status, _, error = self.request(path, headers, {"brief": "SQL JOIN", "model": "gigachat-teacher"})
-            self.assertEqual(status, 502)
-            self.assertNotIn("transport details", error["error"])
-        with patch.object(LocalModel, "complete", return_value={"content": "{}"}):
-            status, _, error = self.request(path, headers, {"brief": "SQL JOIN", "model": "gigachat-teacher"})
-            self.assertEqual(status, 502)
-            self.assertIn("некорректные слайды", error["error"])
+    def profile(self, *, demo=False, guest=False):
+        self.catalog.request_profile.return_value = {"demo": demo, "guest": guest}
+
+    def test_health_workspace_and_private_model_directory(self):
+        self.assertEqual(self.request("/healthz", {})[2], {"status": "ok"})
+        for mode, expected, clock in [("guest", [], "live"), ("demo", ["demo"], "demo"),
+                                      ("contest", [DEFAULT_CHAT_MODEL, LARGE_MODEL], "live")]:
+            self.profile(demo=mode == "demo", guest=mode == "guest")
+            status, _, options = self.request("/api/models", self.good)
+            self.assertEqual(status, 200)
+            self.assertEqual([m["id"] for m in options["models"]], expected)
+            self.assertEqual(options["defaultId"], expected[0] if expected else None)
+            status, _, state = self.request("/api/workspace", self.good)
+            self.assertEqual((status, state["mode"], state["clockMode"]), (200, mode, clock))
+
+    def test_guest_and_stale_owner_cannot_reach_generation_or_create(self):
+        self.profile(guest=True)
+        for path in ("/api/ask", "/api/calendar/import", "/api/presentations/generate",
+                     "/api/presentation-chats/create", "/api/presentation-chats/turn"):
+            status, _, error = self.request(path, self.good, {"question": "Привет", "model": LARGE_MODEL, "demo": True})
+            self.assertEqual((status, error["code"]), (401, "login_required"), path)
+        self.catalog.request_profile.side_effect = AccountError("Профиль изменился", 409, "account_changed")
+        status, _, error = self.request("/api/ask", {**self.good, "X-Account-Id": "other"}, {"question": "Привет"})
+        self.assertEqual((status, error["code"]), (409, "account_changed"))
+        self.catalog.request_profile.assert_called_with("other")
+        self.gateway.assert_not_called()
+
+    def test_special_account_uses_offline_deck_even_with_contest_id_or_missing_key(self):
+        self.profile(demo=True)
+        with patch.dict(os.environ, {TOKEN_ENV: ""}):
+            status, _, deck = self.request("/api/presentations/generate", self.good, {"brief": "SQL JOIN", "model": LARGE_MODEL})
+            self.assertEqual((status, len(deck["slides"])), (200, 5))
+            status, _, answer = self.request("/api/ask", self.good, {"question": "Привет", "model": LARGE_MODEL})
+            self.assertEqual(status, 200)
+            self.assertIn("расписание", answer["answer"])
+            self.profile()
+            status, _, error = self.request("/api/ask", self.good, {"question": "Привет", "model": "demo"})
+            self.assertEqual((status, error["code"]), (503, "model_unavailable"))
+        self.gateway.assert_not_called()
+
+    def test_registered_chat_attachment_import_and_memory_use_assigned_transport(self):
+        self.profile()
+        headers = {**self.good, "X-Account-Id": "teacher"}
+        with (patch.object(ContestModel, "ask", autospec=True, return_value={"answer": "Да"}) as ask,
+              patch("teaching_assistant.web.extract_memories", return_value=[]) as remember):
+            for requested, expected in [(LARGE_MODEL, LARGE_MODEL), ("demo", DEFAULT_CHAT_MODEL),
+                                        ("arbitrary", DEFAULT_CHAT_MODEL)]:
+                status, _, _ = self.request("/api/ask", headers, {"question": "Объясни формулу.", "model": requested})
+                self.assertEqual(status, 200)
+                model = ask.call_args.args[0]
+                self.assertEqual(model.identifier, expected)
+                self.assertIs(remember.call_args.kwargs["model"], model)
+        with patch.object(self.handler, "ask_about_attachment", return_value={"answer": "Да"}) as attachment:
+            self.assertEqual(self.request("/api/ask", headers, {"attachmentId": "a", "model": LARGE_MODEL})[0], 200)
+            self.assertEqual(attachment.call_args.args[2].identifier, LARGE_MODEL)
+        with patch("teaching_assistant.web.import_schedule", return_value={}) as importer:
+            self.assertEqual(self.request("/api/calendar/import", headers, {"model": LARGE_MODEL})[0], 200)
+            self.assertEqual(importer.call_args.kwargs["model"].identifier, LARGE_MODEL)
+
+    def test_registered_presentation_chat_reuses_selected_model_and_legacy_deck_falls_back(self):
+        self.profile()
+        headers = {**self.good, "X-Account-Id": "teacher"}
+        key = str(uuid4())
+        with (patch("teaching_assistant.account_http.AccountStore") as store,
+              patch("teaching_assistant.account_http.database_url", return_value="test")):
+            store.return_value.request.return_value = ({}, None)
+            status, _, _ = self.request("/api/presentation-chats/create", headers, {
+                "chatId": key, "brief": "SQL JOIN", "model": LARGE_MODEL})
+            self.assertEqual(status, 200)
+            self.assertEqual(store.return_value.request.call_args.args[2]["model"], LARGE_MODEL)
+        with (patch("teaching_assistant.web.AccountStore") as store,
+              patch("teaching_assistant.web.database_url", return_value="test"),
+              patch.object(ContestModel, "complete", autospec=True) as complete):
+            complete.return_value = {"content": json.dumps({"slides": [
+                {"title": "Первый", "body": "Введение"}, {"title": "Второй", "body": "Пример"}]})}
+            status, _, deck = self.request("/api/presentations/generate", headers, {"brief": "Алгебра", "model": "demo"})
+            self.assertEqual((status, len(deck["slides"])), (200, 2))
+            self.assertEqual(complete.call_args.args[0].identifier, DEFAULT_CHAT_MODEL)
+            state = {"chat": {"id": key, "subjectId": None, "modelId": LARGE_MODEL},
+                     "presentation": None, "done": False, "subjectName": None}
+            store.return_value.request.side_effect = [(state, None), ({}, None)]
+            status, _, _ = self.request("/api/presentation-chats/turn", headers, {"chatId": key, "question": "Алгебра"})
+            self.assertEqual(status, 200)
+            for call in complete.call_args_list:
+                self.assertTrue(call.kwargs["require_tool"])
+            self.assertEqual(complete.call_args.args[0].identifier, LARGE_MODEL)
 
     def test_editor_downloads_its_current_revision_with_an_active_session(self):
         path = "/api/presentations/export"

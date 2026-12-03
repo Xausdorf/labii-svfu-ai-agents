@@ -13,7 +13,7 @@ const props = defineProps({
   courses: { type: Array, default: () => [] },
   hiddenGroups: { type: Array, default: () => [] }, loading: Boolean, error: String,
   saveLesson: Function, deleteLesson: Function,
-  profile: Object, model: String, request: Function, applyCalendar: Function,
+  profile: Object, modelId: String, request: Function, applyCalendar: Function,
 });
 const emit = defineEmits(["update:day", "update:hiddenGroups", "retry", "close"]);
 const viewport = ref(null), nowLine = ref(null), selected = shallowRef(null), editor = shallowRef(null);
@@ -160,7 +160,7 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
       <button v-if="saveLesson" ref="createButton" type="button" class="create-lesson" data-create-lesson :disabled="!available" @click="createLesson(day)">
         <Icon name="plus" /> Создать занятие
       </button>
-      <button v-if="profile && request && applyCalendar" type="button" class="import-lesson" aria-haspopup="dialog" aria-label="Импорт расписания" title="Импорт расписания"
+      <button v-if="profile && !profile.guest && request && applyCalendar" type="button" class="import-lesson" aria-haspopup="dialog" aria-label="Импорт расписания" title="Импорт расписания"
         @click="groupsOpen = false; importResult = ''; importing = true"><Icon name="file" /><span>Импорт расписания</span></button>
       <button v-if="groups.length" ref="filterButton" type="button" class="group-toggle" aria-controls="schedule-groups" :aria-expanded="groupsOpen" @click="groupsOpen = !groupsOpen">
         Группы<span v-if="filtered" class="group-count">{{ visibleGroupCount }}/{{ groups.length }}</span><span class="chevron" aria-hidden="true" />
@@ -222,7 +222,7 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
       </div>
     </div>
     </div>
-    <CalendarProposalDialog v-if="importing" :profile="profile" :model="model" :request="request" :apply="applyCalendar"
+    <CalendarProposalDialog v-if="importing" :profile="profile" :model-id="modelId" :request="request" :apply="applyCalendar"
       @close="importing = false" @applied="imported" />
     <CalendarEventEditor v-if="editor" :lesson="editor.lesson" :day="editor.day" :start-minute="editor.startMinute"
       :courses="courses" :groups="groups" :save="save" :remove="editor.lesson && deleteLesson ? remove : undefined"

@@ -55,7 +55,7 @@ class PresentationTests(unittest.TestCase):
             example = generate_presentation({"brief": "  Sql   JOIN ", "model": "demo"}, self.models)
             self.assertIn("демонстрационный пример", example["slides"][0]["body"])
             self.assertTrue(all(slide["body"] for slide in example["slides"]))
-            with self.assertRaisesRegex(ValueError, "Для своей темы выберите"):
+            with self.assertRaisesRegex(ValueError, "готовый пример «SQL JOIN»"):
                 generate_presentation({**self.request, "model": "demo"}, self.models)
             complete.assert_not_called()
 

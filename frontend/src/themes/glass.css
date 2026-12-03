@@ -63,7 +63,6 @@
   }
   .glass-surface::after { position: absolute; inset: 0; }
   .composer::after { grid-area: 1 / 1 / -1 / -1; place-self: stretch; z-index: -1; border-radius: var(--panel-radius); }
-  .chat-panel:not(.is-empty) .composer::after { grid-row: 1; }
 }
 
 .appearance-control { --rim: 2.5px; }

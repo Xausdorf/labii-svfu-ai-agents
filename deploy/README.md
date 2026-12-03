@@ -1,12 +1,18 @@
 # Эксплуатация assistant.dimkolya.ru
 
-На VPS работают Nginx, Python API и отдельный PostgreSQL 16. GigaChat выполняет запросы на Windows-ПК в LM Studio. Для ассистента выделены каталог `/srv/teaching-assistant`, системный пользователь `teaching-assistant` и одноимённый Compose-проект. Nginx направляет на приложение запросы к имени `assistant.dimkolya.ru`.
+На VPS работают Nginx, Python API и отдельный PostgreSQL 16. Веб-процесс обращается к GigaChat через конкурсный шлюз. Для ассистента выделены каталог `/srv/teaching-assistant`, системный пользователь `teaching-assistant` и одноимённый Compose-проект. Nginx направляет на приложение запросы к имени `assistant.dimkolya.ru`.
 
 | Компонент | Адрес на VPS | Хранение |
 | --- | --- | --- |
 | Web и API | `127.0.0.1:18766` | `/srv/teaching-assistant/current` указывает на активный выпуск в `releases/` |
 | PostgreSQL | `127.0.0.1:15434` | Том `teaching-assistant_pgdata`, база `teaching_assistant` |
-| Модель | `127.0.0.1:18434/v1` | SSH перенаправляет запросы на `127.0.0.1:1234/v1` на ПК |
+| GigaChat | `https://contest.ctai.dev/v1` | Bearer-ключ читает веб-процесс из `app.env` |
+
+### Конкурсный доступ и аккаунт жюри
+
+В закрытом файле `/etc/teaching-assistant/app.env` задайте `CTAI_API_KEY`. Обычному аккаунту доступны `GigaChat/GigaChat-4-37B-A3` и `GigaChat/GigaChat-4-708B-A41`. Новые чаты начинают с 37B. Доступ команды к обеим моделям можно проверить запросом `GET /v1/models`, остатки запросов и токенов — через `GET /v1/usage`. Изменения окружения вступают в силу при перезапуске службы.
+
+Для первого выпуска с демоаккаунтом задайте `TEACHING_ASSISTANT_DEMO_PASSWORD` в `/etc/teaching-assistant/owner.env`. Файлы окружения принадлежат root с правами `0600`. Штатная миграция создаст профиль с логином `demo`. Жюри входит через обычную форму. Готовые сценарии работают без обращения к шлюзу. Если логин уже занят обычным профилем, миграция сообщит о конфликте. После создания аккаунта установочный пароль можно удалить из `owner.env`. Для смены пароля используйте процедуру восстановления ниже.
 
 ## Доступ к данным
 
@@ -45,7 +51,7 @@ curl -fsS https://assistant.dimkolya.ru/healthz
 curl -fsS https://assistant.dimkolya.ru/api/workspace
 ```
 
-`/healthz` проверяет HTTP-процесс, `/api/workspace` также читает каталог из базы. Полную цепочку до модели проверяет вопрос в чате с выбранным «Локальный GigaChat». На ПК должны работать LM Studio с моделью `gigachat-teacher` и задача Windows `Teaching Assistant Model Tunnel`. Задача стартует при входе пользователя и восстанавливает SSH-соединение после обрыва.
+`/healthz` проверяет HTTP-процесс, `/api/workspace` также читает каталог из базы. Для проверки доступа к шлюзу без генерации используйте `GET /v1/models`. Для сквозного теста с расходом квоты отправьте вопрос из обычной учётной записи.
 
 ## Выкладка через pull request
 

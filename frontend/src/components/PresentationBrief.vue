@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, ref, useId, watch } from "vue";
+import ModelPicker from "./ModelPicker.vue";
+import { computed, onMounted, ref, useId } from "vue";
 
 const props = defineProps({
-  models: { type: Array, required: true },
-  modelId: { type: String, default: "" },
+  demo: Boolean, models: Array, modelId: String,
   subjects: { type: Array, required: true },
   subjectId: { type: String, default: null },
   createChat: { type: Function, required: true },
@@ -12,24 +12,17 @@ const emit = defineEmits(["close"]);
 const headingId = useId();
 const dialog = ref(null);
 const topicField = ref(null);
-const model = ref("");
 const selectedSubject = ref(props.subjectId);
 const brief = ref("");
+const model = ref(props.modelId);
 const busy = ref(false);
 const error = ref("");
-const isDemo = computed(() => model.value === "demo");
-const canSubmit = computed(() => model.value && (isDemo.value || brief.value.trim()) && !busy.value);
+const canSubmit = computed(() => (props.demo || brief.value.trim()) && !busy.value);
 const submitLabel = computed(() => {
   if (busy.value) return "Открываем чат…";
-  return isDemo.value ? "Открыть пример" : "Подготовить слайды";
+  return props.demo ? "Открыть пример" : "Подготовить слайды";
 });
 let request;
-
-watch(() => props.models.filter(item => !item.disabled).map(item => item.id), ids => {
-  if (!ids.includes(model.value)) {
-    model.value = [props.modelId, "demo", ...ids].find(id => ids.includes(id)) || "";
-  }
-}, { immediate: true });
 
 onMounted(() => {
   dialog.value.showModal();
@@ -47,7 +40,8 @@ async function submit() {
   busy.value = true;
   error.value = "";
   try {
-    const fields = { brief: isDemo.value ? "SQL JOIN" : brief.value.trim(), model: model.value, subjectId: selectedSubject.value };
+    const fields = { brief: props.demo ? "SQL JOIN" : brief.value.trim(), subjectId: selectedSubject.value,
+      ...(!props.demo && model.value ? { model: model.value } : {}) };
     const key = JSON.stringify(fields);
     if (request?.key !== key) request = { key, chatId: crypto.randomUUID() };
     await props.createChat({ ...fields, chatId: request.chatId });
@@ -70,14 +64,11 @@ async function submit() {
           <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
         </select>
       </label>
-      <label>
+      <label v-if="!demo && models?.length > 1">
         Модель
-        <select v-model="model" data-presentation-model :disabled="busy || !model" @change="error = ''">
-          <option v-if="!model" value="">Нет доступных моделей</option>
-          <option v-for="item in models" :key="item.id" :value="item.id" :disabled="item.disabled">{{ item.label }}</option>
-        </select>
+        <ModelPicker class="brief-model" :model-id="model" :models="models" :disabled="busy" @select="model = $event" />
       </label>
-      <p v-if="isDemo" class="example-note">В деморежиме можно открыть и отредактировать готовую презентацию «SQL JOIN».</p>
+      <p v-if="demo" class="example-note">В деморежиме можно открыть и отредактировать готовую презентацию «SQL JOIN».</p>
       <label v-else>
         Тема или задание
         <textarea ref="topicField" v-model="brief" rows="4" maxlength="2000" data-presentation-brief :disabled="busy"
@@ -107,12 +98,13 @@ async function submit() {
 form { display: grid; gap: 1.15rem; }
 p { margin: 0; }
 label { display: grid; gap: .4rem; font-size: .925rem; font-weight: 500; }
-select, textarea {
+select, textarea, .brief-model {
   width: 100%; min-width: 0; min-height: 2.94rem; padding: .6rem .8rem;
   border: 1px solid var(--control-border); border-radius: .82rem;
   background: var(--control-surface); color: var(--ink); caret-color: var(--accent);
   box-shadow: var(--control-light); font: inherit; font-size: 1rem; font-weight: 400;
 }
+.brief-model { grid-area: auto; margin: 0; }
 option { background: var(--surface); color: var(--ink); }
 textarea { resize: vertical; line-height: 1.45; }
 textarea::placeholder, .example-note { color: var(--secondary); }

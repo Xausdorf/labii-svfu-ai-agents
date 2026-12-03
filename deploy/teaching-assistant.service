@@ -10,7 +10,7 @@ WorkingDirectory=/srv/teaching-assistant/current
 EnvironmentFile=/etc/teaching-assistant/app.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PATH=/srv/teaching-assistant/current/.venv/bin:/srv/teaching-assistant/venv/bin:/usr/bin:/bin
-ExecStart=/usr/bin/env python -m teaching_assistant.web --port 18766 --clock live --public-origin https://assistant.dimkolya.ru --local-base-url http://127.0.0.1:18434/v1 --local-model gigachat-teacher
+ExecStart=/usr/bin/env python -m teaching_assistant.web --port 18766 --clock live --public-origin https://assistant.dimkolya.ru
 Restart=on-failure
 RestartSec=4s
 NoNewPrivileges=true

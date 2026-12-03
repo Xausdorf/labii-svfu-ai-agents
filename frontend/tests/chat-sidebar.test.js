@@ -132,7 +132,6 @@ test("смена профиля сбрасывает каталог и не по
   t.mock.method(globalThis, "fetch", async url => {
     if (url === "/api/account/login") owner = "Бета";
     if (url === "/api/account" || url === "/api/account/login") return Response.json(account());
-    if (url === "/api/models") return Response.json({ models: [], defaultId: "demo" });
     if (url === "/api/workspace") {
       snapshots.push(owner);
       const data = { day: "2026-12-02", now: "2026-12-02T08:00:00+09:00", courses: [{ id: owner, name: owner }] };
@@ -197,8 +196,7 @@ test("после полуночи календарь и новый вопрос 
   let saved, reply;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url === "/api/workspace") return Response.json({ ...clock, courses: [] });
-    if (url === "/api/account") return Response.json({ profile: { id: "test-teacher", guest: true }, chats: [] });
-    if (url === "/api/models") return Response.json({ defaultId: "demo", models: [{ id: "demo", label: "Демо" }] });
+    if (url === "/api/account") return Response.json({ profile: { id: "test-teacher", guest: false }, chats: [] });
     if (url.startsWith("/api/calendar?")) { weeks.push(url); return Response.json({ lessons: [] }); }
     const payload = JSON.parse(options.body);
     if (url === "/api/ask") {
@@ -260,7 +258,7 @@ test("предметы и удаление работают из боковой 
     const oldChat = { id: "lecture", title: "План лекции", subjectId: null, revision: 1,
       updatedAt: "2026-11-27T09:00:00Z", messages: [{ role: "user", text: "План лекции" }] };
     const api = { "/api/account": { profile: { id: "guest", guest: true }, chats: [oldChat], subjects: [] },
-      "/api/models": { defaultId: "demo", models: [] }, "/api/workspace": { courses: [] } };
+      "/api/workspace": { courses: [] } };
     const writes = [];
     globalThis.fetch = async (url, options) => {
       if (url in api) return Response.json(api[url]);
@@ -395,7 +393,6 @@ test("перетаскивание в закрытые предметы и об�
   globalThis.fetch = async (url, options) => {
     if (url === "/api/account") return Response.json({ profile: { id: "teacher", guest: false, displayName: "Анна" }, chats: rows, subjects });
     if (url === "/api/workspace") return Response.json({ courses: [] });
-    if (url === "/api/models") return Response.json({ defaultId: "demo", models: [{ id: "demo", label: "Деморежим" }] });
     assert.equal(url, "/api/chats/save");
     assert.equal(options.method, "POST");
     assert.equal(options.headers["X-Account-Id"], "teacher");
@@ -834,7 +831,6 @@ test("панель помнит свёрнутое состояние и выб�
   const chats = ["first", "second"].map(id => ({ id, title: id, revision: 1, updatedAt: "2026-12-02T08:00:00Z",
     modelId: "demo", messages: [{ role: "user", text: id }] }));
   const routes = { "/api/account": { profile: { id: "teacher", displayName: "Анна", guest: false }, chats },
-    "/api/models": { defaultId: "demo", models: [{ id: "demo", label: "Деморежим" }] },
     "/api/workspace": { day: "2026-12-02", now: "2026-12-02T01:30:00Z", courses: [
       { id: "db", name: "Базы данных", group: "ИС-21" }, { id: "analytics", name: "Анализ данных", group: "ПИ-22" },
     ] },
@@ -1002,7 +998,6 @@ test("создание, перенос на другую неделю и уда�
   let lesson;
   t.mock.method(globalThis, "fetch", async (url, options = {}) => {
     if (url === "/api/account") return Response.json({ profile: { id: owner, displayName: "Тест", guest: false }, chats: [] });
-    if (url === "/api/models") return Response.json({ models: [], defaultId: "demo" });
     if (url === "/api/workspace") return Response.json({ day: today, now: today + "T09:00:00+09:00",
       courses: [{ id: "math", name: "Математика", group: "Т-01" }] });
     if (url.startsWith("/api/calendar?")) {

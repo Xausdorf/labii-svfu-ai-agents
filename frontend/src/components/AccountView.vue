@@ -62,7 +62,7 @@ async function submit(command) {
       <div class="account-content glass-surface">
         <h1 id="account-heading" tabindex="-1">Личный кабинет</h1>
         <template v-if="profile.guest">
-          <p class="account-description">Сейчас вы в гостевом режиме. При регистрации текущая история перейдёт в ваш аккаунт.</p>
+          <p class="account-description">{{ form === 'login' ? 'Для демодоступа введите логин и пароль жюри.' : 'При регистрации текущая история перейдёт в ваш аккаунт.' }}</p>
           <div class="account-tabs" role="group" aria-label="Действие с аккаунтом">
             <button type="button" :aria-pressed="form === 'login'" :disabled="submitting" @click="chooseForm('login')">Вход</button>
             <button type="button" :aria-pressed="form === 'register'" :disabled="submitting" @click="chooseForm('register')">Регистрация</button>

@@ -11,6 +11,8 @@ function storage(t) {
   } });
   t.after(() => previous ? Object.defineProperty(globalThis, "sessionStorage", previous) : delete globalThis.sessionStorage);
 }
+const small = "GigaChat/GigaChat-4-37B-A3", large = "GigaChat/GigaChat-4-708B-A41";
+const directory = () => ({ defaultId: small, models: [{ id: small }, { id: large }] });
 const chat = { id: "c", title: "Нормализация", type: "presentation", subjectId: "db", brief: "Разобрать нормализацию",
   revision: 1, modelId: "local", messages: [] };
 const account = { profile: { id: "owner" }, subjects: [{ id: "db", name: "Базы данных" }], chats: [chat], presentations: [] };
@@ -31,18 +33,36 @@ test("после обрыва и перезагрузки повтор испо�
   };
   const history = useChatHistory(post, () => "demo");
   await history.open(account);
-  const first = usePresentationChats(history, post); first.load(account);
+  const first = usePresentationChats(history, post, directory); first.load(account);
+  history.active.value.modelId = large;
   await first.turn(history.active.value, chat.brief);
   assert.equal(first.turns.value.get(chat.id).error, "Нет связи");
   await history.open(account);
-  const resumed = usePresentationChats(history, post); resumed.load(account);
+  const resumed = usePresentationChats(history, post, directory); resumed.load(account);
   const pending = resumed.turns.value.get(chat.id).body;
   await resumed.turn(history.active.value, pending.question, true);
+  assert.equal(bodies[0].model, large);
   assert.deepEqual(bodies[1], bodies[0]);
   assert.equal(history.active.value.messages.at(-1).presentationId, deck.id);
   assert.equal(history.active.value.revision, 2);
   assert.deepEqual(resumed.decks.value, [deck]);
   assert.equal(resumed.turns.value.size, 0);
+});
+
+test("устаревшая модель в незавершённой презентации заменяется на модель по умолчанию", async t => {
+  storage(t);
+  const old = { chatId: chat.id, question: chat.brief, requestId: "preserved", expectedRevision: 1, model: "local", modelId: "demo" };
+  sessionStorage.setItem("teaching-assistant.presentation-turn:owner:c", JSON.stringify(old));
+  let sent;
+  const post = async (_url, body) => { sent = body; return reply; };
+  const history = useChatHistory(post);
+  await history.open(account);
+  const presentations = usePresentationChats(history, post, directory);
+  presentations.load(account);
+  await presentations.turn(history.active.value, old.question, true);
+  assert.equal(sent.model, small);
+  assert.ok(!("modelId" in sent));
+  assert.equal(sent.requestId, old.requestId);
 });
 
 test("поздний ответ при смене аккаунта не попадает в чужую историю или полку", async t => {

@@ -6,7 +6,7 @@ from pg_fixture import isolated_database
 from teaching_assistant.account_errors import AccountError
 from teaching_assistant.accounts import AccountStore
 from teaching_assistant.catalog_db import PostgresCatalog, seed_demo
-from teaching_assistant.db import migrate
+from teaching_assistant.db import connect, migrate
 
 
 class CalendarBatchTests(TestCase):
@@ -54,6 +54,8 @@ class CalendarBatchTests(TestCase):
             self.catalog.calendar_display_name(other)
 
     def test_import_detects_manually_created_and_catalog_entries(self):
+        with connect(self.store.dsn) as db:
+            db.execute("INSERT INTO catalog_course_access VALUES (%s, 'db')", (self.owner,))
         original, = self.catalog.get_schedule(day="2026-12-02", group="ИС-21")
         self.assertEqual(self.apply({"action": "create", "lesson": original})["skipped"], 1)
         self.store.request("save_lesson", self.token, {**self.lesson, "id": f"personal:{uuid4()}", "revision": 0}, self.owner)
