@@ -5,7 +5,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from teaching_assistant import web
-from teaching_assistant.contest_model import DEFAULT_CHAT_MODEL, MODEL_ID, TOKEN_ENV, AccountModels, ContestHTTPError, ContestModel
+from teaching_assistant.contest_model import (
+    DEFAULT_CHAT_MODEL, MODEL_ID, TOKEN_ENV, WORKSTATION_MODEL, AccountModels, ContestHTTPError, ContestModel, ContestUnavailable,
+)
 from teaching_assistant.local_model import LocalModel
 
 
@@ -76,6 +78,35 @@ class ContestModelTests(unittest.TestCase):
             self.assertEqual(web.Handler.models.default_id, DEFAULT_CHAT_MODEL)
             self.assertEqual(web.Handler.clock_mode, "live")
         self.connection.assert_not_called()
+
+    def test_explicit_mixed_startup_preserves_https_and_routes_identical_runtime_ids(self):
+        config = {"TA_INFERENCE_MODE": "mixed", "TA_LOCAL_MODEL": DEFAULT_CHAT_MODEL,
+                  "TA_LOCAL_MODEL_LABEL": "GigaChat 4 · 37B · на ПК", "TA_LOCAL_BASE_URL": "http://127.0.0.1:2345/v1",
+                  TOKEN_ENV: "test-placeholder"}
+        with (patch.dict(os.environ, config, clear=True), patch.object(sys, "argv", ["web", "--public-origin", "https://teacher.example"]),
+              patch.object(web, "ThreadingHTTPServer"), patch.object(web.Handler, "public_origin"),
+              patch.object(web.Handler, "models"), patch.object(web.Handler, "clock_mode"), patch("builtins.print")):
+            web.main()
+            self.assertTrue(web.Handler.public_origin)
+            models = web.Handler.models
+            self.assertEqual(models.mode, "mixed")
+            directory = models.options("mixed")
+            self.assertEqual(directory["defaultId"], WORKSTATION_MODEL)
+            self.assertEqual(directory["models"][0], {"id": WORKSTATION_MODEL, "label": config["TA_LOCAL_MODEL_LABEL"]})
+            self.assertTrue(all("конкурсный API" in entry["label"] for entry in directory["models"][1:]))
+            local = models.select(models.user_choice(None))
+            self.assertIs(type(local), LocalModel)
+            self.assertEqual((local.identifier, local.port), (DEFAULT_CHAT_MODEL, 2345))
+            self.assertIsInstance(models.select(DEFAULT_CHAT_MODEL), ContestModel)
+
+    def test_incomplete_or_external_local_configuration_cannot_start(self):
+        for config in ({"TA_INFERENCE_MODE": "typo"}, {"TA_INFERENCE_MODE": "mixed"},
+                       {"TA_LOCAL_MODEL": "pc"}, {"TA_INFERENCE_MODE": "local", "TA_LOCAL_MODEL": "pc",
+                                                  "TA_LOCAL_BASE_URL": "http://example.test/v1"}):
+            with self.subTest(config=config), patch.dict(os.environ, config, clear=True), self.assertRaises(ValueError):
+                AccountModels.configured()
+        with self.assertRaises(ContestUnavailable):
+            AccountModels().user_choice(WORKSTATION_MODEL)
 
     def test_localhost_without_key_uses_account_policy_and_local_override_is_explicit(self):
         for args, mode in [([], "contest"), (["--local-model", "gigachat-teacher"], "local")]:

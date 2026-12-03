@@ -68,6 +68,7 @@ async function submit() {
         Модель
         <ModelPicker field :model-id="model" :models="models" :disabled="busy" @select="model = $event; error = ''" />
       </label>
+      <p v-else-if="!demo && models?.length === 1" class="fixed-model">{{ models[0].label }}</p>
       <p v-if="demo" class="example-note">В деморежиме можно открыть и отредактировать готовую презентацию «SQL JOIN».</p>
       <label v-else>
         Тема или задание
@@ -129,7 +130,7 @@ textarea {
   min-height: 6.5rem; max-height: max(6.5rem, min(15rem, 40dvh));
   resize: none; field-sizing: content; overflow-y: auto;
 }
-textarea::placeholder, .example-note { color: var(--secondary); }
+textarea::placeholder, .example-note, .fixed-model { color: var(--secondary); }
 .brief-error { color: var(--error); overflow-wrap: anywhere; }
 footer { display: flex; gap: .55rem; flex-wrap: wrap; justify-content: flex-end; margin-top: .2rem; }
 .deck-action--quiet { color: var(--secondary); }
