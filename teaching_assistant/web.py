@@ -41,7 +41,7 @@ from .source_links import render_source_links
 from .presentation_agent import presentation_turn
 from .presentation_store import presentation_uuid
 from .presentations import PresentationFormatError, generate_presentation
-from .schedule_chat import CalendarDateQuestion, describe_schedule, schedule_call
+from .schedule_chat import CalendarDateQuestion, describe_schedule, named_groups, schedule_call
 from .schedule_import import import_schedule, read_attachment
 
 
@@ -177,9 +177,9 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     now = server_time(clock_mode)
     day = selected_day(payload.get("day", now.date().isoformat()))
     anchor = reference_time(day, now)
-    mentioned_group = re.search(r"\b[а-яёa-z]+-\d+\b", words)
-    if mentioned_group:
-        group = mentioned_group.group().upper()
+    mentioned_groups = named_groups(words)
+    if mentioned_groups:
+        group = mentioned_groups[0] if len(mentioned_groups) == 1 else None
     history = chat_history(payload.get("history", []))
     try:
         pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"),

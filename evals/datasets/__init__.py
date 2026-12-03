@@ -97,7 +97,7 @@ def load(*, include_generalization=False):
                 if (not re.fullmatch(r"[a-z][a-z0-9_]+", case.id) or case.snapshot not in SNAPSHOTS
                         or case.variant not in variants or not case.turns or not case.hard_checks):
                     raise ValueError("Invalid case identifier, snapshot or required fields")
-                if case.entrypoint not in {"harness", "web_schedule"}:
+                if case.entrypoint not in {"harness", "web_schedule", "homework"}:
                     raise ValueError("Unknown case entrypoint")
                 if not all(isinstance(item, str) and item.strip() for item in case.judge_rubric):
                     raise ValueError("Invalid rubric")

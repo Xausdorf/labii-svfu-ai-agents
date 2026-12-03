@@ -2,10 +2,11 @@
 
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from uuid import uuid4
 
 from .account_errors import AccountError
+from .calendar_dates import CalendarDateQuestion, DAY_OF_MONTH, ISO, MONTH, NUMERIC, RELATIVE, WEEKDAY, calendar_date
 from .courses import YAKUTSK
 from .homework_store import MAX_SUBMISSION, criteria, review_items, text
 from .local_model import LocalModelError, is_presentation_request
@@ -19,7 +20,22 @@ FILE_FORMATS = re.compile(
     r"\b(sql)-файл|\.(sql|pdf|csv|docx)\b|\b(?:в формате|формат сдачи|сда(?:ть|йте|вайте))\s+(sql|pdf|csv|docx)\b",
     re.I,
 )
-DEADLINE = re.compile(r"(?:срок(?:\s+сдачи)?|дедлайн|сдать\s+до|до\s+)(?:\s*[:—-]?\s*(?:на\s+|до\s+)?)", re.I)
+DATE_TOKEN = rf"(?:{ISO.pattern}|{MONTH.pattern}|{NUMERIC.pattern}|{RELATIVE.pattern}|{DAY_OF_MONTH.pattern}|{WEEKDAY.pattern})"
+DATE_EXPRESSION = (
+    rf"(?:\b\d{{1,2}}(?:\s+(?:и|или|по)\s+|\s*[–—-]\s*))?{DATE_TOKEN}"
+    rf"(?:\s+(?:и|или|по)\s+{DATE_TOKEN})*(?:\s+(?:этого|следующего|прошлого)\s+месяца)?"
+)
+LESSON_DATE = re.compile(
+    rf"(?:\b(?:на|занятие|урок|пару|практику)|{GROUP.pattern})\s+(?P<date>{DATE_EXPRESSION})(?!\s*%)",
+    re.I,
+)
+DEADLINE = re.compile(
+    r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
+    rf"(?P<date>{DATE_EXPRESSION})"
+    r"(?:\s*(?:г(?:ода|\.)?\s*)?(?:в\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})\b"
+    r"(?:\s*(?P<offset>Z|[+-]\d{2}:\d{2}|(?:по\s+)?(?:UTC|Москве|МСК|Якутску)))?)?",
+    re.I,
+)
 SQL_DATA = re.compile(r"/\*[\s\S]*?\*/|--[^\n]*|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
 JOIN_SOURCE = "db/practicum#practice-4"
 JOIN_CRITERIA = [{"title": "Корректность запросов", "max": 6}, {"title": "Сравнение результатов", "max": 4}]
@@ -110,26 +126,62 @@ def _demo_draft(lesson, sources):
 def _plan(lesson):
     duration = int((datetime.fromisoformat(lesson["end"]) - datetime.fromisoformat(lesson["start"])).total_seconds() // 60)
     if duration < 3:
-        return ""
+        return []
     intro = max(1, duration // 6)
     recap = max(1, duration // 9)
     practice = duration - intro - recap
-    return (f"\n\n**План занятия ({duration} минут)**\n"
-            f"1. {intro} мин — разобрать цель и пример по теме «{lesson['topic']}».\n"
-            f"2. {practice} мин — выполнить практику и сверить результаты по критериям.\n"
-            f"3. {recap} мин — обсудить решения и требования к сдаче.")
+    return [
+        {"title": "Разбор примера", "minutes": intro,
+         "activity": f"разобрать цель и пример по теме «{lesson['topic']}»."},
+        {"title": "Практика", "minutes": practice,
+         "activity": "выполнить практику и сверить результаты по критериям."},
+        {"title": "Обсуждение", "minutes": recap, "activity": "обсудить решения и требования к сдаче."},
+    ]
+
+
+def _plan_text(plan):
+    if not plan:
+        return ""
+    duration = sum(stage["minutes"] for stage in plan)
+    lines = "\n".join(f"{number}. {stage['minutes']} мин — {stage['activity']}"
+                      for number, stage in enumerate(plan, 1))
+    return f"\n\n**План занятия ({duration} минут)**\n{lines}"
+
+
+def _deadline_clause(question):
+    matches = list(DEADLINE.finditer(question))
+    if len(matches) > 1:
+        raise AccountError("Уточните один срок сдачи.")
+    return matches[0] if matches else None
+
+
+def _due_at(match, anchor):
+    if match is None:
+        return None
+    try:
+        day = calendar_date(match["date"], anchor, allow_day_of_month=True)
+        if day is None:
+            raise ValueError
+        if match["hour"] is None:
+            return None
+        offset = (match["offset"] or "+09:00").upper().split()[-1]
+        if offset in {"МОСКВЕ", "МСК"}:
+            offset = "+03:00"
+        elif offset == "ЯКУТСКУ":
+            offset = "+09:00"
+        elif offset == "UTC":
+            offset = "+00:00"
+        elif offset.startswith(("+", "-")) and int(offset[-2:]) >= 60:
+            raise ValueError
+        hour = int(match["hour"])
+        value = datetime.fromisoformat(f"{day.isoformat()}T{hour:02}:{match['minute']}:00{offset}")
+        return value.astimezone(YAKUTSK).isoformat()
+    except (ValueError, OverflowError):
+        raise AccountError("Проверьте дату и время сдачи.") from None
 
 
 def requested_due(question):
-    match = re.search(DEADLINE.pattern + r"(\d{1,2})\.(\d{1,2})\.(\d{4})\s*(?:г\.?\s*)?(?:в\s*)?(\d{1,2}):(\d{2})\b",
-                      question, re.I)
-    if not match:
-        return None
-    day, month, year, hour, minute = map(int, match.groups())
-    try:
-        return datetime(year, month, day, hour, minute, tzinfo=YAKUTSK).isoformat()
-    except ValueError:
-        raise AccountError("Проверьте дату и время сдачи.") from None
+    return _due_at(_deadline_clause(question), datetime.now(YAKUTSK).date())
 
 
 def _submission_formats(content):
@@ -148,7 +200,18 @@ def draft_reply(catalog, payload, model, day, save):
         raise AccountError("Укажите группу.")
     mentioned = GROUP.search(question.replace("–", "-").replace("‑", "-"))
     group = mentioned.group().upper() if mentioned else payload.get("group")
-    lessons = catalog.get_schedule(day=day, group=group)
+    anchor = date.fromisoformat(day)
+    due_clause = _deadline_clause(question)
+    deadline = _due_at(due_clause, anchor)
+    lesson_question = question
+    if due_clause:
+        lesson_question = question[:due_clause.start()] + " " + question[due_clause.end():]
+    try:
+        explicit_dates = " или ".join(match["date"] for match in LESSON_DATE.finditer(lesson_question))
+        lesson_day = calendar_date(explicit_dates, anchor, allow_day_of_month=True) or anchor
+    except CalendarDateQuestion as error:
+        return _reply(str(error))
+    lessons = catalog.get_schedule(day=lesson_day.isoformat(), group=group)
     words = question.casefold()
     topical = [row for row in lessons if row["topic"].casefold() in words
                or (JOIN_TOPIC.search(words) and JOIN_TOPIC.search(row["topic"]))
@@ -196,12 +259,12 @@ def draft_reply(catalog, payload, model, day, save):
     if not _has_student_condition(content):
         return _reply("Не удалось составить условие для студента. Уточните, что он должен сделать или какие "
                       "исходные данные использовать.", sources=sources)
-    deadline = requested_due(question)
+    plan = _plan(lesson)
     assignment = save({
         **content, "id": payload.get("homeworkRequestId") or str(uuid4()), "version": 0,
         "subjectId": payload.get("subjectId"), "courseId": course, "group": lesson["group"],
         "lessonId": lesson["id"], "sourceIds": [source["source_id"] for source in sources],
-        "dueAt": deadline, "aiDraft": True,
+        "dueAt": deadline, "aiDraft": True, "plan": plan,
     })
     notes = []
     if not sources:
@@ -213,7 +276,7 @@ def draft_reply(catalog, payload, model, day, save):
     if not assignment["criteria"]:
         notes.append("Добавьте критерии перед публикацией.")
     return _reply("Черновик задания сохранён для " + lesson["group"] + ". " + " ".join(notes)
-                  + _plan(lesson), sources=sources, homeworkId=assignment["id"])
+                  + _plan_text(plan), sources=sources, homeworkId=assignment["id"])
 
 
 def _demo_review(lines, assignment):

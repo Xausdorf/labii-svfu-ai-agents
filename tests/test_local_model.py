@@ -19,6 +19,18 @@ def tool_call(identifier, name, arguments):
 
 
 class LocalModelTests(unittest.TestCase):
+    def test_complete_requests_json_for_structured_workflows(self):
+        response = {"choices": [{"message": {"role": "assistant", "content": "{}"}}]}
+        with patch("teaching_assistant.local_model.HTTPConnection") as connect:
+            connection = connect.return_value
+            connection.getresponse.return_value.status = 200
+            connection.getresponse.return_value.read.return_value = json.dumps(response).encode()
+            result = LocalModel("gigachat-local").complete([], [], json_mode=True)
+
+        payload = json.loads(connection.request.call_args.args[2])
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(result["content"], "{}")
+
     def test_parallel_calls_keep_message_and_return_each_tool_id(self):
         model = LocalModel("gigachat-local")
         request = {"role": "assistant", "content": None, "tool_calls": [
@@ -43,6 +55,28 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(result["sources"][0]["source_id"], "analytics/guide#topic-4")
         self.assertEqual([e["status"] for e in result["trace"]], ["ok", "ok"])
         self.assertEqual(workspace(CATALOG, DEMO_DAY, model)["mode"], "local")
+
+    def test_explicit_group_comparison_requires_materials_for_each_course(self):
+        question = "Сопоставь требования по JOIN для ИС-21 и ПИ-22. Что сдавать каждой группе?"
+        model = LocalModel("gigachat-local")
+        replies = iter([
+            {"tool_calls": [tool_call("schedule", "get_schedule", {"day": DEMO_DAY, "group": "ИС-21"})]},
+            {"tool_calls": [tool_call("db", "search_course", {"course_id": "db", "query": "JOIN"})]},
+            {"tool_calls": [tool_call("analytics", "search_course", {"course_id": "analytics", "query": "JOIN"})]},
+            {"content": "ИС-21 сдаёт SQL-файл, ПИ-22 сдаёт CSV."},
+        ])
+
+        def complete(messages, tools):
+            fetched = [message["tool_call_id"] for message in messages if message["role"] == "tool"]
+            if fetched and fetched[-1] in {"schedule", "db"}:
+                self.assertEqual([tool["function"]["name"] for tool in tools], ["search_course"])
+                self.assertIn("analytics", messages[-1]["content"])
+            return {"role": "assistant", **next(replies)}
+
+        with patch.object(model, "complete", side_effect=complete):
+            result = ask(CATALOG, {"question": question}, model)
+        self.assertEqual([step["tool"] for step in result["trace"]], ["get_schedule", "search_course", "search_course"])
+        self.assertEqual({source["course_id"] for source in result["sources"]}, {"db", "analytics"})
 
     def test_queued_call_keeps_the_allowlist_of_its_completion(self):
         model = LocalModel("gigachat-local")

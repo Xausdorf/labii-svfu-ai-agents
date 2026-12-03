@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,3 +37,25 @@ class GeneralizationSuiteTests(unittest.TestCase):
             self.assertIn("16:20", result.answer)
             self.assertEqual([(event["actor"], event["tool"], event["status"]) for event in trace],
                              [("model", "get_schedule", "ok")])
+
+    def test_dated_plan_saves_the_real_homework_plan_with_model_content(self):
+        case = next(case for case in load(include_generalization=True)
+                    if case.id == "generalization_plan_specific_lesson")
+        trace = []
+        model = LocalModel("fixture")
+        generated = {"title": "Сопоставление таблиц", "body": "Выполните два запроса и сравните результаты.",
+                     "format": ".sql", "criteria": []}
+        with TemporaryDirectory() as output:
+            adapter = HarnessAdapter(Path(output), case, model, trace.append)
+            with patch.object(model, "complete", return_value={"content": json.dumps(generated)}) as complete:
+                reply = adapter.message(case.turns[0]["text"])
+            draft = adapter.observe().state["draft"]
+
+        complete.assert_called_once()
+        self.assertEqual(complete.call_args.args[1], [])
+        self.assertEqual([(event["tool"], event["status"]) for event in trace],
+                         [("get_schedule", "ok"), ("search_course", "ok"), ("save_draft", "ok")])
+        self.assertEqual(draft["text"], generated["body"])
+        self.assertIsNone(draft["due_at"])
+        self.assertEqual(sum(stage["minutes"] for stage in draft["plan"]), 65)
+        self.assertIn("План занятия (65 минут)", reply.answer)
