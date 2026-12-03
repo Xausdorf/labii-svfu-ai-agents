@@ -1,0 +1,59 @@
+{
+  "scenario": 3,
+  "request_ref": "af9b14b725f245289282e35635b3a420",
+  "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+  "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+  "completion_sequences": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "lesson": {
+    "lesson_id": "catalog:1",
+    "start": "2026-12-02T09:00:00+09:00",
+    "end": "2026-12-02T10:30:00+09:00",
+    "group": "ИС-21"
+  },
+  "course_id": "db",
+  "source_ids": [
+    "db/practicum#practice-4"
+  ],
+  "draft": {
+    "id": "d5d5c061-cc98-4735-8c76-76abfab2f97d",
+    "duration_minutes": 90,
+    "criteria_max_points": [
+      6,
+      4
+    ],
+    "due_at": null,
+    "publication_id": null
+  },
+  "publication_count": 0,
+  "tools": [
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "search_course",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "save_draft",
+      "status": "ok"
+    }
+  ]
+}

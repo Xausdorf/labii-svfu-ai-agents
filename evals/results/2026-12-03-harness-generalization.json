@@ -1,0 +1,72 @@
+{
+  "provider": "Sber API",
+  "suite": "generalization",
+  "record": "aggregate_from_local_experiment",
+  "revisions": [
+    {
+      "source_commit": "7447e96bf82fd9abc0c6785dec7a6eae08597428",
+      "dataset_fingerprint": "fb2b8b1ff79778f9fe9ece7e2e641ea65b46ab79c17a67034a9ca0cd389e550d",
+      "model": "GigaChat-3-Ultra",
+      "reported_model_revisions": [
+        "GigaChat-3-Ultra:32.9.16.9"
+      ],
+      "passes": 10,
+      "attempts": 14,
+      "runs": [
+        {
+          "run": 1,
+          "passed": 5,
+          "cases": 7,
+          "model_calls": 18,
+          "failed_cases": [
+            "generalization_named_groups_schedule",
+            "generalization_plan_specific_lesson"
+          ]
+        },
+        {
+          "run": 2,
+          "passed": 5,
+          "cases": 7,
+          "model_calls": 18,
+          "failed_cases": [
+            "generalization_named_groups_schedule",
+            "generalization_plan_specific_lesson"
+          ]
+        }
+      ]
+    },
+    {
+      "source_commit": "33f6adc3072f2f560b363a238b0256f00691e9dc",
+      "dataset_fingerprint": "c99c8d5e8d4c2731223de6307767466ece6cf54457636e14f96d627a28aaf7d2",
+      "model": "GigaChat-3-Ultra",
+      "reported_model_revisions": [
+        "GigaChat-3-Ultra:32.9.16.9"
+      ],
+      "passes": 21,
+      "attempts": 21,
+      "runs": [
+        {
+          "run": 1,
+          "passed": 7,
+          "cases": 7,
+          "model_calls": 13,
+          "failed_cases": []
+        },
+        {
+          "run": 2,
+          "passed": 7,
+          "cases": 7,
+          "model_calls": 13,
+          "failed_cases": []
+        },
+        {
+          "run": 3,
+          "passed": 7,
+          "cases": 7,
+          "model_calls": 13,
+          "failed_cases": []
+        }
+      ]
+    }
+  ]
+}

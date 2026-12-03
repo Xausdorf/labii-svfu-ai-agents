@@ -1,0 +1,117 @@
+{
+  "status": "passed",
+  "scenario": "draft",
+  "checkout": {
+    "sha": "fc10543932383c34ce17475d72e6db531bd29bc1",
+    "dirty": false
+  },
+  "started_at": "2026-12-03T20:52:53+00:00",
+  "browser_version": "159.0.8154.6",
+  "finished_at": "2026-12-03T20:53:03+00:00",
+  "passed_scenarios": [
+    3
+  ],
+  "requests": [
+    {
+      "request_ref": "af9b14b725f245289282e35635b3a420",
+      "path": "/api/ask",
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "scenario": 3,
+      "browser_http_status": 200
+    }
+  ],
+  "rejected_exports": [],
+  "tool_events": [
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "get_schedule",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "search_course",
+      "status": "ok"
+    },
+    {
+      "request_id": "7b2e959deb3f40eea64e9e2c1f2e3e38",
+      "trace_id": "aafd4a742dad43a4bc6bea9095b0ed78",
+      "tool": "save_draft",
+      "status": "ok"
+    }
+  ],
+  "completions": [
+    {
+      "provider": "contest",
+      "host": "contest.ctai.dev",
+      "http_status": 200,
+      "tools": [
+        "get_schedule"
+      ],
+      "requested_model": "GigaChat/GigaChat-4-37B-A3",
+      "returned_model": "GigaChat/GigaChat-4-37b-a3",
+      "response_id": "chatcmpl-9bf1728e-57bc-4a36-91fc-52e7641d6439",
+      "response_created_unix": 1796331175,
+      "tokens": 766,
+      "received_at": "2026-12-03T20:52:56.748+00:00",
+      "request_ref": "af9b14b725f245289282e35635b3a420",
+      "sequence": 1
+    },
+    {
+      "provider": "contest",
+      "host": "contest.ctai.dev",
+      "http_status": 200,
+      "tools": [
+        "get_schedule"
+      ],
+      "requested_model": "GigaChat/GigaChat-4-37B-A3",
+      "returned_model": "GigaChat/GigaChat-4-37b-a3",
+      "response_id": "chatcmpl-cf1b5ba2-f94e-4794-947f-f7f0745a73b4",
+      "response_created_unix": 1796331176,
+      "tokens": 808,
+      "received_at": "2026-12-03T20:52:57.663+00:00",
+      "request_ref": "af9b14b725f245289282e35635b3a420",
+      "sequence": 2
+    },
+    {
+      "provider": "contest",
+      "host": "contest.ctai.dev",
+      "http_status": 200,
+      "tools": [
+        "search_course"
+      ],
+      "requested_model": "GigaChat/GigaChat-4-37B-A3",
+      "returned_model": "GigaChat/GigaChat-4-37b-a3",
+      "response_id": "chatcmpl-cbb9c503-123f-4c97-a904-f1b7899b16c4",
+      "response_created_unix": 1796331177,
+      "tokens": 941,
+      "received_at": "2026-12-03T20:52:58.530+00:00",
+      "request_ref": "af9b14b725f245289282e35635b3a420",
+      "sequence": 3
+    },
+    {
+      "provider": "contest",
+      "host": "contest.ctai.dev",
+      "http_status": 200,
+      "tools": [
+        "save_draft"
+      ],
+      "requested_model": "GigaChat/GigaChat-4-37B-A3",
+      "returned_model": "GigaChat/GigaChat-4-37b-a3",
+      "response_id": "chatcmpl-8ecd40a7-d504-4c35-9b7a-2a8900164a02",
+      "response_created_unix": 1796331178,
+      "tokens": 2442,
+      "received_at": "2026-12-03T20:53:03.353+00:00",
+      "request_ref": "af9b14b725f245289282e35635b3a420",
+      "sequence": 4
+    }
+  ]
+}

@@ -29,3 +29,5 @@ FROM lessons INNER JOIN courses ON lessons.course_id = courses.id;»
 Предварительно 0 б.
 
 Критерии взяты из методички. [Практикум по базам данных, Практика 4](https://assistant.dimkolya.ru/api/materials?source=db%2Fpracticum%23practice-4)
+
+**Примечание к архиву.** В этом черновике фраза «в файле только одна строка» неточна. Файл содержит один запрос, записанный на двух строках. В последующем прогоне использован тот же синтетический SQL-файл. [Поздний черновик](../2026-12-03-jury-dialogues/standard-local/review.md)
