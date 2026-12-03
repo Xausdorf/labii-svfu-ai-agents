@@ -107,6 +107,30 @@ def _statements(code):
     return statements
 
 
+def combine_selects(queries):
+    """Serialize individually returned SELECTs without absorbing a query into a line comment."""
+    if not isinstance(queries, list) or not 1 <= len(queries) <= MAX_RESULTS:
+        return None
+    statements = []
+    for query in queries:
+        if not isinstance(query, str) or not 0 < len(query) <= MAX_CODE:
+            return None
+        try:
+            parts = _statements(query)
+        except SqlExampleError:
+            return None
+        if len(parts) != 1:
+            return None
+        statement = parts[0]
+        if not sqlite3.complete_statement(statement):
+            compact = statement + ";"
+            statement = compact if sqlite3.complete_statement(compact) else statement + "\n;"
+            if not sqlite3.complete_statement(statement):
+                return None
+        statements.append(statement)
+    return "\n".join(statements)
+
+
 def _install_tables(connection, tables):
     connection.execute("PRAGMA temp_store=MEMORY")
     connection.execute("PRAGMA trusted_schema=OFF")
@@ -221,7 +245,9 @@ def prepare_sql_example(example_code, example_tables=None):
     explicit_sql = bool(fence and fence[1].strip())
     if not explicit_sql and not READ_QUERY.match(LEADING_COMMENTS.sub("", code)) and example_tables is None:
         return None
-    if len(code) > MAX_CODE or len(code.splitlines()) > 16 or not code:
+    if not code:
+        raise SqlExampleError("example_code", "передай исполнимые SELECT для указанных входных таблиц")
+    if len(code) > MAX_CODE or len(code.splitlines()) > 16:
         raise SqlExampleError("example_code", "передай до 16 строк SQL и 1000 символов")
     statements = _statements(code)
     tables = _read_tables([] if example_tables is None else example_tables)

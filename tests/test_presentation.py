@@ -251,6 +251,92 @@ class PresentationTests(unittest.TestCase):
         self.assertNotIn("presentation", result)
         save.assert_not_called()
 
+    def test_followup_repairs_missing_join_code_without_rewriting_the_deck(self):
+        from evals.graders.web_presentation import check_join_example
+
+        history = [{"role": "user", "content": "Подготовь практику по JOIN для ИС-21."},
+                   {"role": "assistant", "content": "Сравним INNER JOIN и LEFT JOIN на одних таблицах."}]
+        source_ids = TOOL_FIELDS["source_ids"]
+        left, inner = TOOL_FIELDS["example_code"].split(";\n")
+        queries = [left + " -- сохраняем строки без пары", inner]
+        tables = TOOL_FIELDS["example_tables"]
+        draft = {"courseId": "db", "group": "ИС-21", "sourceIds": source_ids,
+                 "body": "Сравните, почему строки в результатах различаются."}
+
+        for existing_tables in (True, False):
+            with self.subTest(existing_tables=existing_tables):
+                fields = {**FIELDS, "example": "Сравним строки результатов."}
+                fields.pop("example_code")
+                if existing_tables:
+                    fields["example_tables"] = tables
+                model = LocalModel("test")
+                model.complete = Mock(side_effect=[
+                    tool_call("search_course", course_id="db", query="JOIN"),
+                    tool_call("export_presentation", **fields),
+                    tool_call("repair_sql_example", queries=queries, title="Другая тема", source_ids=["unknown"],
+                              example_tables=[] if existing_tables else tables),
+                ])
+                save = Mock(return_value="/api/presentations/" + "f" * 32)
+
+                result = ask(CATALOG, {"question": "Сделай слайды к этой практике", "history": history,
+                                       "homeworkId": "draft"}, model, load_assignment=lambda _: draft, save_presentation=save)
+
+                self.assertIn("presentation", result)
+                self.assertEqual([step["status"] for step in result["trace"]], ["ok", "invalid_presentation", "ok"])
+                self.assertTrue(model.complete.call_args.kwargs["require_tool"])
+                messages, tools = model.complete.call_args.args
+                self.assertEqual([tool["function"]["name"] for tool in tools], ["repair_sql_example"])
+                expected_fields = {"queries"} if existing_tables else {"queries", "example_tables"}
+                self.assertEqual(set(tools[0]["function"]["parameters"]["properties"]), expected_fields)
+                context = json.loads(messages[-1]["content"])
+                self.assertIn("SELECT", context["error"])
+                self.assertEqual(context["previous_tables"], tables if existing_tables else [])
+                self.assertEqual(context["assignment"], draft["body"])
+                content, saved_ids = save.call_args.args
+                self.assertEqual(saved_ids, source_ids)
+                deck = Presentation(BytesIO(content))
+                self.assertEqual(deck.slides[0].shapes.title.text, fields["title"])
+                check_join_example(deck)
+
+    def test_sql_repair_still_requires_both_join_queries(self):
+        fields = {key: value for key, value in TOOL_FIELDS.items() if key != "example_code"}
+        model = LocalModel("test")
+        model.complete = Mock(side_effect=[
+            tool_call("get_schedule", day="2026-12-02"),
+            tool_call("search_course", course_id="db", query="JOIN"),
+            tool_call("export_presentation", **fields),
+            tool_call("repair_sql_example", queries=[FIELDS["example_code"]]),
+        ])
+        save = Mock()
+
+        result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
+
+        self.assertNotIn("presentation", result)
+        self.assertEqual([step["status"] for step in result["trace"]],
+                         ["ok", "ok", "invalid_presentation", "invalid_presentation"])
+        save.assert_not_called()
+
+    def test_sql_repair_can_fix_newly_detected_invalid_tables_within_the_export_budget(self):
+        queries = TOOL_FIELDS["example_code"].split(";\n")
+        tables = TOOL_FIELDS["example_tables"]
+        fields = {**FIELDS, "example_code": "", "example_tables": [tables[0], tables[0]]}
+        model = LocalModel("test")
+        model.complete = Mock(side_effect=[
+            tool_call("get_schedule", day="2026-12-02"),
+            tool_call("search_course", course_id="db", query="JOIN"),
+            tool_call("export_presentation", **fields),
+            tool_call("repair_sql_example", queries=queries),
+            {"content": json.dumps({"example_tables": tables})},
+        ])
+        save = Mock(return_value="/api/presentations/" + "f" * 32)
+
+        result = ask(CATALOG, {"question": "Сделай PPTX по JOIN для ИС-21"}, model, save_presentation=save)
+
+        self.assertIn("presentation", result)
+        self.assertEqual([step["status"] for step in result["trace"]],
+                         ["ok", "ok", "invalid_presentation", "invalid_presentation", "ok"])
+        self.assertEqual(save.call_args.args[1], fields["source_ids"])
+
     def test_export_transport_failures_are_reported_without_recovery(self):
         for error in (LocalModelTimeout("Время ожидания модели истекло"), ContestHTTPError(429)):
             with self.subTest(error=type(error).__name__):

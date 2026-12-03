@@ -17,7 +17,7 @@ from pptx.util import Inches, Pt
 from .courses import NUMBERED_LESSON
 from .harness import Tool, ToolFailure, ToolSpec
 from .homework_sql import incomplete_joins
-from .sql_example import (MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell,
+from .sql_example import (MAX_COLUMNS, MAX_INPUT_ROWS, MAX_RESULTS, MAX_TABLES, SqlExampleError, display_sql_cell,
                           prepare_sql_example, suggest_comparison_edit)
 
 
@@ -60,6 +60,12 @@ PRESENTATION_DRAFT = (
     'Если тема или требования неоднозначны, верни только {"clarification": true}.'
 )
 PRESENTATION_CLARIFY = "Уточните тему занятия или укажите точное название источника в новом запросе на PPTX."
+PRESENTATION_CODE_REPAIR = (
+    "Вызови repair_sql_example с исполняемыми запросами SQLite. Сверяй имена таблиц и столбцов с previous_tables "
+    "и заданием. Передай каждый SELECT отдельным элементом queries, без комментариев и ограды Markdown. "
+    "Если нужно сравнить INNER JOIN и LEFT JOIN, первым передай INNER JOIN, вторым LEFT JOIN. "
+    "Используй строки из previous_tables без изменений. Если входных данных нет, передай example_tables с данными задания."
+)
 PRESENTATION_TABLE_REPAIR = (
     "Исправь входные данные демонстрационного SQL-примера. Верни JSON с единственным полем "
     "example_tables: массив объектов {name, columns, rows}. Для КАЖДОЙ таблицы из FROM и JOIN "
@@ -72,6 +78,36 @@ PRESENTATION_TABLE_REPAIR = (
     "Если при этих значениях показать требуемую разницу нельзя, верни единственное поле clarification "
     "с коротким вопросом преподавателю. Сервер выполнит исходные запросы без изменений."
 )
+
+
+EXAMPLE_TABLES = {
+    "type": "array", "maxItems": MAX_TABLES,
+    "description": ("Для SELECT передай входные таблицы с именами из запроса. "
+                    "rows — массив массивов значений в порядке columns."),
+    "items": {
+        "type": "object", "required": ["name", "columns", "rows"], "additionalProperties": False,
+        "properties": {
+            "name": {"type": "string"},
+            "columns": {"type": "array", "maxItems": MAX_COLUMNS, "items": {"type": "string"}},
+            "rows": {"type": "array", "maxItems": MAX_INPUT_ROWS, "items": {
+                "type": "array", "items": {"type": ["string", "number", "null"]},
+            }},
+        },
+    },
+}
+
+
+def sql_repair_tool(has_tables):
+    properties = {"queries": {"type": "array", "minItems": 1, "maxItems": MAX_RESULTS,
+                              "items": {"type": "string", "minLength": 1, "maxLength": CODE_LENGTH}}}
+    if not has_tables:
+        properties["example_tables"] = EXAMPLE_TABLES
+    return {"type": "function", "function": {
+        "name": "repair_sql_example",
+        "description": "Передать отдельные запросы SELECT и при необходимости недостающие входные таблицы.",
+        "parameters": {"type": "object", "properties": properties, "required": ["queries"],
+                       "additionalProperties": False},
+    }}
 
 
 def material_url(origin: str, source_id: str) -> str:
@@ -132,9 +168,19 @@ def presentation_source_excerpts(question, found):
     return excerpts
 
 
-def presentation_fields(message):
+def presentation_fields(message, *, tool_name=None):
     text = message.get("content")
-    if not isinstance(text, str) or message.get("tool_calls"):
+    if calls := message.get("tool_calls"):
+        if tool_name is None or not isinstance(calls, list) or len(calls) != 1:
+            return None
+        try:
+            function = calls[0]["function"]
+            if function["name"] != tool_name:
+                return None
+            text = function["arguments"]
+        except (KeyError, TypeError):
+            return None
+    if not isinstance(text, str):
         return None
     block = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text.strip(), re.I | re.S)
     try:
@@ -570,18 +616,9 @@ def presentation_tool(available_sources, origin, on_artifact, *, assignment_body
     fields["source_ids"] = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": SOURCE_LIMIT}
     fields["example_code"] = {"type": "string", "description": (
         "Короткий фрагмент кода примера без ограды Markdown. Для SQL передай исполнимые SELECT SQLite "
-        "через точку с запятой и заполни example_tables для таблиц из FROM. "
-        "Опусти поле или передай пустую строку для примера без кода."
+        "через точку с запятой. Поле обязательно, если заполнено example_tables."
     )}
-    fields["example_tables"] = {
-        "type": "array", "maxItems": MAX_TABLES,
-        "description": "Для SELECT передай маленькие входные таблицы с именами из запроса. rows — массив массивов значений в порядке columns.",
-        "items": {"type": "object", "required": ["name", "columns", "rows"], "additionalProperties": False,
-                  "properties": {"name": {"type": "string"}, "columns": {"type": "array", "maxItems": MAX_COLUMNS,
-                                                                         "items": {"type": "string"}},
-                                 "rows": {"type": "array", "maxItems": MAX_INPUT_ROWS, "items": {
-                                     "type": "array", "items": {"type": ["string", "number", "null"]}}}}},
-    }
+    fields["example_tables"] = EXAMPLE_TABLES
     return Tool(ToolSpec("export_presentation", "Собрать редактируемый PPTX с целями, объяснением, примером, заданием и ссылками.",
                          {"type": "object", "properties": fields,
                           "required": [*LIMITS, "source_ids"], "additionalProperties": False}),

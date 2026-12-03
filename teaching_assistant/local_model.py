@@ -15,11 +15,13 @@ from .courses import CourseCatalog, course_tools, reference_time, submission_for
 from .harness import Call, Observation, Tool, ToolSpec, run
 from .memory_prompt import memory_context, with_memory
 from .presentation import (
-    PRESENTATION_CLARIFY, PRESENTATION_DRAFT, PRESENTATION_TABLE_REPAIR, SOURCE_LIMIT, explicit_presentation_sources,
-    presentation_draft, presentation_fields, presentation_source_excerpts,
+    PRESENTATION_CLARIFY, PRESENTATION_CODE_REPAIR, PRESENTATION_DRAFT, PRESENTATION_TABLE_REPAIR, SOURCE_LIMIT,
+    explicit_presentation_sources, presentation_draft, presentation_fields, presentation_source_excerpts,
+    sql_repair_tool,
 )
 from .schedule_chat import describe_schedule, named_groups
 from .source_links import material_citation
+from .sql_example import combine_selects
 
 
 DEFAULT_URL = "http://127.0.0.1:1234/v1"
@@ -204,6 +206,7 @@ class LocalModel:
         deck_source = None
         deck_search_results = {}
         recovered_export = False
+        repaired_sql = False
         table_repairs = 0
         needs_material = deadline or (deck_request and not slides_followup) or bool(
             re.search(r"сда[вть]|материал|критери|требован|задани", question.casefold()))
@@ -239,17 +242,25 @@ class LocalModel:
             return self.complete(messages, available_tools, **options)
 
         def recover_export(hint="", previous=None):
-            nonlocal recovered_export, table_repairs
+            nonlocal recovered_export, repaired_sql, table_repairs
             recovered_export = True
             field = hint.partition(":")[0]
+            code_repair = (field == "example_code" and previous
+                           and (previous.get("example_tables") or "SELECT" in hint or "SQLite" in hint))
             table_repair = field == "example_tables" and previous and previous.get("example_code")
             text_repair = field in {"title", "goals", "explanation", "example", "exercise"} and previous and field in previous
-            if table_repair or text_repair:
-                if table_repair:
+            if code_repair or table_repair or text_repair:
+                repair_tools, options = [], {"json_mode": True}
+                if code_repair:
+                    repair_tools = [sql_repair_tool(bool(previous.get("example_tables")))]
+                    options = {"require_tool": True}
+                    prompt = PRESENTATION_CODE_REPAIR
+                elif table_repair:
                     table_repairs += 1
-                prompt = (PRESENTATION_TABLE_REPAIR if table_repair else
-                          f"Исправь только текст поля {field} по указанной ошибке. Сохрани тему, данные "
-                          f"и требования задания. Верни JSON с единственным полем {field}.")
+                    prompt = PRESENTATION_TABLE_REPAIR
+                else:
+                    prompt = (f"Исправь только текст поля {field} по указанной ошибке. Сохрани тему, данные "
+                              f"и требования задания. Верни JSON с единственным полем {field}.")
                 selected = (sources[key] for key in previous.get("source_ids", []) if key in sources)
                 repair = [
                     {"role": "system", "content": prompt},
@@ -259,20 +270,29 @@ class LocalModel:
                         "example": previous.get("example"), "exercise": previous.get("exercise"),
                         "sql": previous.get("example_code"), "current": previous.get(field),
                         "materials": list(presentation_source_excerpts(question, selected).values()),
-                        "previous_tables": previous.get("example_tables", []), "error": hint,
+                        "previous_tables": previous.get("example_tables") or [], "error": hint,
                     }, ensure_ascii=False)},
                 ]
                 try:
-                    reply = self.complete(repair, [], max_tokens=PRESENTATION_TOKENS, json_mode=True)
+                    reply = self.complete(repair, repair_tools, max_tokens=PRESENTATION_TOKENS, **options)
                 except LocalModelTruncated:
                     return PRESENTATION_NOT_CREATED
-                fields = presentation_fields(reply)
+                tool_name = repair_tools[0]["function"]["name"] if repair_tools else None
+                fields = presentation_fields(reply, tool_name=tool_name)
                 if fields is None:
                     return PRESENTATION_NOT_CREATED
                 if table_repair and set(fields) == {"clarification"} and isinstance(fields["clarification"], str):
                     return fields["clarification"].strip()[:500] or PRESENTATION_CLARIFY
                 args = dict(previous)
-                if field in fields:
+                if code_repair:
+                    code = combine_selects(fields.get("queries"))
+                    if code is None:
+                        return PRESENTATION_NOT_CREATED
+                    args["example_code"] = code
+                    if not previous.get("example_tables") and "example_tables" in fields:
+                        args["example_tables"] = fields["example_tables"]
+                    repaired_sql = True
+                elif field in fields:
                     args[field] = fields[field]
                 return Call("export_presentation", args, allowed_tools=frozenset({"export_presentation"}))
             eligible = (item for item in sources.values() if item["course_id"] == deck_course
@@ -336,9 +356,10 @@ class LocalModel:
                     return f"{heading}\n\n{goals}" if isinstance(goals, str) and goals else heading
                 if was_export and last.error and not pending:
                     hint = (last.value or {}).get("hint", "")
-                    # A second table edit can correct the measured output once the missing inputs exist.
-                    if (table_repairs == 1 and len(history) < 5 and last.call.arguments.get("example_tables")
-                            and hint.startswith("example_tables:")):
+                    # A repaired query can expose a table error. A first table edit can expose a row-count mismatch.
+                    can_fix_tables = (table_repairs == 0 if repaired_sql else
+                                      table_repairs == 1 and last.call.arguments.get("example_tables"))
+                    if can_fix_tables and len(history) < 5 and hint.startswith("example_tables:"):
                         return recover_export(hint, last.call.arguments)
                     if (recovered_export or len(history) >= 5 or last.error not in {"invalid_presentation", "invalid_arguments"}
                             or sum(step.call.name == "export_presentation" for step in history) >= 2):
