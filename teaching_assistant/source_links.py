@@ -18,17 +18,24 @@ _SQL_START = (
     r"(?ai:SELECT(?:[ \t]+[\w*(\"'@`\[]|[ \t]*\r?$)|WITH[ \t]+\w+[ \t]+AS[ \t]*\("
     r"|INSERT[ \t]+INTO\b|UPDATE[ \t]+\w+[ \t]+SET\b|DELETE[ \t]+FROM\b|CREATE[ \t]+(?:TABLE|VIEW)\b)"
 )
-_TABLE_START = r"[^\n]*\|[^\n]*\n[ \t]*(?=[^\n]*\|)\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*[ \t]*\|?[ \t]*\r?$"
-_BLOCK_START = rf"(?:[ \t]*(?:\r?$|#{{1,6}}[ \t]+|>|`{{3,}}|~{{3,}}|-{{3,}}[ \t]*\r?$|{_LIST_ITEM})|{_TABLE_START})"
-_SQL_CODE = rf"^{_BLOCK_PREFIX}(?={_SQL_START})(?:(?![^\n]*;[ \t]*\r?$)[^\n]*\n(?!{_BLOCK_START}))*[^\n]*"
+_TABLE_START = re.compile(
+    r"[^\n]*\|[^\n]*\n[ \t]*(?=[^\n]*\|)\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*[ \t]*\|?[ \t]*\r?$",
+    re.MULTILINE,
+)
+_BLOCK_START = rf"[ \t]*(?:\r?$|#{{1,6}}[ \t]+|>|`{{3,}}|~{{3,}}|-{{3,}}[ \t]*\r?$|{_LIST_ITEM})"
+_BLOCK_BOUNDARY = re.compile(_BLOCK_START, re.MULTILINE)
+_SQL_BODY = re.compile(rf"(?:(?![^\n]*;[ \t]*\r?$)[^\n]*\n(?!(?:{_BLOCK_START}|{_TABLE_START.pattern})))*[^\n]*",
+                       re.MULTILINE)
+_SQL_CODE = rf"(?P<sql>^{_BLOCK_PREFIX}(?={_SQL_START}){_SQL_BODY.pattern})"
 _INLINE_LITERALS = (
     r"\\[\\$]",
-    r"(?<!`)(?P<ticks>`+)(?!`)(?:(?!\r?\n[ \t]*\r?\n)[\s\S])+?(?<!`)(?P=ticks)(?!`)",
+    rf"(?<!`)(?P<ticks>`+)(?!`)(?:(?!\r?\n{_BLOCK_START})[\s\S])+?(?<!`)(?P=ticks)(?!`)",
     r"\\\((?:\\(?!\()[^\n]|[^\\`\n])+?\\\)",
     r"\\\[(?:\\(?!\[)[\s\S]|[^\\`])+?\\\]",
     r"(?<!\$)\$\$(?!\$)(?:\\[\s\S]|[^\\$`])+?\$\$(?!\$)",
     r"(?<!\$)\$(?![\s$])(?:\\[^\n]|[^\\$`\n])+?(?<!\s)\$(?![\d$])",
 )
+_INLINE = re.compile("|".join(_INLINE_LITERALS), re.MULTILINE)
 _OPAQUE = re.compile("|".join((_FENCE_OPEN, _SQL_CODE, *_INLINE_LITERALS)), re.MULTILINE)
 _LINK = re.compile(r"(?<!!)\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)")
 _BARE_URL = re.compile(r"(?:https?://|/api/materials\?)[^\s<>]+", re.IGNORECASE)
@@ -133,6 +140,26 @@ def _fence_end(text, opening, containers):
     return len(text), not containers
 
 
+def _table_columns(line):
+    visible = _INLINE.sub("\x00", line.strip())
+    pipes = [match.start() for match in re.finditer(r"\\.|\|", visible) if match[0] == "|"]
+    return len(pipes) + 1 - (pipes[0] == 0) - (pipes[-1] == len(visible) - 1) if pipes else 0
+
+
+def _sql_end(text, end):
+    while end < len(text) and not text[text.rfind("\n", 0, end) + 1:end].rstrip().endswith(";"):
+        start = end + 1
+        table = _TABLE_START.match(text, start)
+        if table is None or _BLOCK_BOUNDARY.match(text, start):
+            break
+        heading, divider = table[0].split("\n")
+        if heading.strip("| \t\r") and _table_columns(heading) == _table_columns(divider):
+            break
+        # SQL can contain pipe characters. A malformed table stays inside the SQL block.
+        end = _SQL_BODY.match(text, start).end()
+    return end
+
+
 def _mask_literals(answer):
     """Keep the renderer's literal code/math out of links while retaining offsets."""
     normalized = re.sub(r"\r(?!\n)", "\n", answer)
@@ -151,6 +178,8 @@ def _mask_literals(answer):
             end, extends_reply = _fence_end(normalized, match, containers)
             if extends_reply:
                 unclosed = start
+        elif match["sql"]:
+            end = _sql_end(normalized, end)
         # Replace literals without moving offsets or accidentally joining paragraphs.
         fragments.append(re.sub(r"[^\r\n]", "\x00", normalized[start:end]))
     fragments.append(normalized[end:])

@@ -82,13 +82,21 @@ class SourceLinksTests(unittest.TestCase):
         answer = "SELECT 'текст'\n---\n[Выдуманная ссылка](/api/materials?source=db%2Ffake)"
         self.assertEqual(chat(answer, search=False)["answer"], "SELECT 'текст'\n---\nВыдуманная ссылка")
 
-    def test_unmatched_inline_ticks_do_not_hide_links_across_paragraphs(self):
-        answer = "Пример `кода\n\n[Выдуманная ссылка](/api/materials?source=db%2Ffake)\n\nДругая ` кавычка"
-        self.assertEqual(chat(answer, search=False)["answer"], "Пример `кода\n\nВыдуманная ссылка\n\nДругая ` кавычка")
+    def test_unmatched_inline_ticks_do_not_hide_links_across_markdown_blocks(self):
+        for start in ("\n", "# "):
+            with self.subTest(start=start):
+                content = f"Пример `кода\n{start}{{label}}\nДругая ` кавычка"
+                link = "[Выдуманная ссылка](/api/materials?source=db%2Ffake)"
+                self.assertEqual(chat(content.format(label=link), search=False)["answer"],
+                                 content.format(label="Выдуманная ссылка"))
 
     def test_sql_block_stops_at_a_markdown_table(self):
         answer = "SELECT first\nПоле | [Выдуманная ссылка](/api/materials?source=db%2Ffake)\n--- | ---"
         self.assertEqual(chat(answer, search=False)["answer"], "SELECT first\nПоле | Выдуманная ссылка\n--- | ---")
+
+    def test_sql_block_preserves_non_table_with_mismatched_columns(self):
+        answer = "SELECT first\nПоле | другое | [пример](/api/materials?source=db%2Ffake)\n--- | ---"
+        self.assertEqual(chat(answer, search=False)["answer"], answer)
 
     def test_sql_bitwise_pipe_does_not_end_the_code_block(self):
         answer = "SELECT first\n| second [пример](/api/materials?source=db%2Ffake)"
