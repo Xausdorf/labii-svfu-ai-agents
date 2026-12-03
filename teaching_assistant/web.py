@@ -32,7 +32,7 @@ from .demo import DEMO_DAY
 from .document_chat import discuss_attachment, pasted_table
 from .edited_presentation import build_edited_presentation
 from .harness import Call, Observation, ToolSpec, run
-from .homework_agent import PUBLISH, analyze, draft_reply, homework_intent, requested_due, wants_draft
+from .homework_agent import PUBLISH, PUBLISH_AFTER_DRAFT, analyze, draft_reply, homework_intent, requested_due
 from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, is_presentation_request
 from .memory_extraction import extract_memories
@@ -201,7 +201,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         memories = load_memories(payload.get("subjectId")) if load_memories and not schedule else ()
         if not slides or save_presentation is None:
             context = {}
-            if load_material_course and "материал" in words and not group and not schedule and payload.get("subjectId"):
+            if load_material_course and (material or deadline) and not group and not schedule and payload.get("subjectId"):
                 material_course = load_material_course(payload["subjectId"])
                 if material_course:
                     context["material_course"] = material_course
@@ -345,22 +345,50 @@ class Handler(BaseHTTPRequestHandler):
     def homework_turn(self, catalog, payload, select_model):
         catalog.calendar_display_name(self.headers.get("X-Account-Id"))
         question = payload["question"]
-        if payload.get("homeworkId") and PUBLISH.search(question) and not wants_draft(question):
-            draft = self.homework_action("detail", {"id": payload["homeworkId"]})["assignment"]
-            deadline = requested_due(question)
-            if deadline and not draft["publicationId"] and draft["dueAt"] != deadline:
-                draft = self.homework_action("save", {**draft, "dueAt": deadline})["assignment"]
-            return {"answer": "Откройте задание и проверьте предпросмотр перед публикацией.",
-                    "sources": [], "homeworkId": draft["id"]}
         clock = self.request_clock(payload["model"])
+        if PUBLISH.match(question):
+            return self.prepare_homework_publication(payload, server_time(clock).date())
         day = selected_day(payload.get("day", server_time(clock).date().isoformat()))
         if not HOMEWORK_SLOTS.acquire(blocking=False):
             raise AccountError("Сейчас готовятся другие задания. Повторите запрос чуть позже.", 429)
         try:
-            return draft_reply(catalog, payload, select_model(), day.isoformat(),
-                               lambda data: self.homework_action("generated", data)["assignment"])
+            result = draft_reply(catalog, payload, select_model(), day.isoformat(),
+                                 lambda data: self.homework_action("generated", data)["assignment"])
         finally:
             HOMEWORK_SLOTS.release()
+        if result.get("homeworkId") and PUBLISH_AFTER_DRAFT.search(question):
+            publication = self.prepare_homework_publication({**payload, "homeworkId": result["homeworkId"]}, day)
+            result["answer"] += "\n\n" + publication["answer"]
+            if "homeworkPreviewVersion" in publication:
+                result["homeworkPreviewVersion"] = publication["homeworkPreviewVersion"]
+        return result
+
+    def prepare_homework_publication(self, payload, today):
+        identifier = payload.get("homeworkId")
+        reply = {"sources": []}
+        if not identifier:
+            return {**reply, "answer": "Сначала подготовьте в этом чате задание, которое нужно опубликовать."}
+        draft = self.homework_action("detail", {"id": identifier})["assignment"]
+        reply["homeworkId"] = draft["id"]
+        groups = named_groups(payload["question"])
+        if groups and groups != (draft["group"].upper(),):
+            return {**reply, "answer": f"Это задание предназначено для {draft['group']}. "
+                                       "Если нужна другая группа, выберите её при подготовке задания."}
+        if draft["publicationId"]:
+            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
+        try:
+            deadline = requested_due(payload["question"], today)
+            if deadline and draft["dueAt"] != deadline:
+                draft = self.homework_action("save", {**draft, "dueAt": deadline})["assignment"]
+            preview = self.homework_action("preview", {"id": draft["id"], "version": draft["version"]})
+        except AccountError as error:
+            if error.code not in {"homework_incomplete", "homework_due_required"}:
+                raise
+            return {**reply, "answer": str(error)}
+        if not preview.get("token"):
+            return {**reply, "answer": f"Задание уже опубликовано для {draft['group']}."}
+        return {**reply, "answer": "Проверьте задание в предпросмотре и подтвердите публикацию.",
+                "homeworkPreviewVersion": preview["assignment"]["version"]}
 
     def analyze_homework(self, payload):
         if isinstance(self.models, AccountModels):

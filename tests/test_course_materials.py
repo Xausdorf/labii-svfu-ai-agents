@@ -79,6 +79,46 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         self.assertEqual(self.request(teacher, "detail", {"id": material["id"]})["material"]["courseId"], course)
         self.request(self.profile(), "upload", {"courseId": course, "filename": "Лекция.md", "content": "YQ=="}, 404)
 
+    def test_assignment_question_finds_join_in_personal_calendar_course(self):
+        teacher = self.profile()
+        lesson = {"id": "personal:" + str(uuid4()), "revision": 0, "course": "ИИ агенты",
+                  "group": "ИС-21", "topic": "Практика № 4. SQL JOIN",
+                  "start": "2026-12-11T14:00:00+09:00", "end": "2026-12-11T15:00:00+09:00"}
+        self.assertEqual(self.call("/api/calendar/save", lesson, teacher)[0], 200)
+        course = "personal:ИИ агенты"
+        material = self.upload(teacher, course=course, filename="demo-sql-join.md",
+                               content="# SQL JOIN — практикум\n\nСдайте оба запроса в одном файле .sql.")
+        self.upload(teacher, course=course, filename="practice.md", content="Практика по агрегатным функциям.")
+
+        status, result, _ = self.call("/api/ask", {
+            "model": "demo", "question": "Что сдавать по JOIN?", "day": "2026-12-11",
+        }, teacher)
+        self.assertEqual(status, 200, result)
+        self.assertIn("в одном файле .sql", result["answer"])
+        self.assertEqual([source["source_id"] for source in result["sources"]], [material["id"] + "#1"])
+
+        calls = [
+            {"name": "get_schedule", "arguments": '{"day":"2026-12-11","group":"ИС-21"}'},
+            {"name": "search_course", "arguments": '{"course_id":"personal:ИИ агенты","query":"Практика № 4. SQL JOIN"}'},
+        ]
+
+        def complete(messages, tools):
+            if calls:
+                call = calls.pop(0)
+                return {"tool_calls": [{"id": call["name"], "type": "function", "function": call}]}
+            evidence = next(message["content"] for message in reversed(messages) if message["role"] == "tool")
+            self.assertIn("в одном файле .sql", evidence)
+            return {"content": "Сдайте оба запроса в одном файле .sql."}
+
+        with patch.object(self.server.RequestHandlerClass, "models", ModelDirectory(default_id="fixture", discover=False)), \
+                patch.object(LocalModel, "complete", side_effect=complete):
+            status, result, _ = self.call("/api/ask", {
+                "model": "fixture", "question": "Что сдавать по JOIN?", "day": "2026-12-11",
+            }, teacher)
+        self.assertEqual(status, 200, result)
+        self.assertIn("в одном файле .sql", result["answer"])
+        self.assertEqual([source["source_id"] for source in result["sources"]], [material["id"] + "#1"])
+
     def test_calendar_course_material_remains_after_last_lesson_is_deleted(self):
         teacher = self.profile()
         lesson = {"id": "personal:" + str(uuid4()), "revision": 0, "course": "Алгоритмы",

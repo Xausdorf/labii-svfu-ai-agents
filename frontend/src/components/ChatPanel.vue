@@ -12,6 +12,7 @@ import AssistantReply from "./AssistantReply.vue";
 import CopyReply from "./CopyReply.vue";
 import Composer from "./Composer.vue";
 import CalendarProposalDialog from "./CalendarProposalDialog.vue";
+import HomeworkPublication from "./HomeworkPublication.vue";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -31,6 +32,9 @@ const busy = computed(() => props.chat.busy);
 const scroll = ref();
 const composer = ref(null);
 const proposal = ref(null);
+const publication = ref(null);
+const previewLoading = ref(false);
+const previewError = ref(null);
 let opener;
 
 function showProposal(message) {
@@ -53,6 +57,41 @@ function applied(result) {
   props.persist(props.chat);
   closeProposal();
   scrollToReply();
+}
+
+function homeworkCall(action, data) {
+  return props.request("/api/homework/" + action, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Account-Id": props.profile.id },
+    body: JSON.stringify(data),
+  });
+}
+
+function published(assignment, message = publication.value?.message) {
+  delete message.homeworkPreviewVersion;
+  message.text = "Задание опубликовано для " + assignment.group + ".";
+  props.persist(props.chat);
+  publication.value = null;
+  nextTick(() => composer.value?.focus?.());
+}
+
+function cancelHomeworkPreview(_assignment, error) {
+  if (error) previewError.value = { message: publication.value.message, text: error };
+  publication.value = null;
+}
+
+async function showHomeworkPreview(message) {
+  if (previewLoading.value || publication.value) return;
+  previewError.value = null;
+  previewLoading.value = true;
+  try {
+    const preview = await homeworkCall("preview", { id: message.homeworkId, version: message.homeworkPreviewVersion });
+    if (preview.token) publication.value = { preview, message };
+    else published(preview.assignment, message);
+  } catch (problem) {
+    previewError.value = { message, text: problem.message };
+  } finally {
+    previewLoading.value = false;
+  }
 }
 
 function normalized(text) {
@@ -217,9 +256,12 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
               @click="ask(group, group)">{{ group }}</button>
           </div>
           <div v-if="!profile?.guest && message.homeworkId" class="message-choices">
+            <button v-if="message.homeworkPreviewVersion" type="button" class="choice-button"
+              aria-haspopup="dialog" :disabled="busy || previewLoading" @click="showHomeworkPreview(message)">Предпросмотр публикации</button>
             <button type="button" class="choice-button" @click="emit('open-homework', message.homeworkId)">Открыть задание</button>
             <button type="button" class="choice-button" @click="emit('review-homework', message.homeworkId)">Проверить работу</button>
           </div>
+          <p v-if="previewError?.message === message" class="request-error" role="alert">{{ previewError.text }}</p>
           <button v-if="profile && !profile.guest && message.calendarChanges?.length" class="choice-button" type="button"
             aria-haspopup="dialog" :disabled="busy" @click="showProposal(message)">Проверить изменения</button>
           <CopyReply v-if="message.role === 'assistant'" :text="message.text" />
@@ -236,6 +278,8 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
     </div>
     <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
       :model-id="modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
+    <HomeworkPublication v-if="publication" :preview="publication.preview" :call="homeworkCall"
+      cancel-label="Вернуться к чату" @cancelled="cancelHomeworkPreview" @published="published" />
   </section>
 </template>
 

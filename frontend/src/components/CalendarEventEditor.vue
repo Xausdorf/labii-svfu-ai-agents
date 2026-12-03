@@ -7,6 +7,7 @@ const props = defineProps({
   day: { type: String, required: true },
   startMinute: { type: Number, default: 540 },
   courses: { type: Array, default: () => [] },
+  subjects: { type: Array, default: () => [] },
   groups: { type: Array, default: () => [] },
   save: { type: Function, required: true },
   remove: Function,
@@ -31,7 +32,8 @@ const draft = reactive({
 });
 const original = { ...draft };
 const dirty = computed(() => Object.keys(original).some(key => draft[key] !== original[key]));
-const subjects = computed(() => [...new Set(props.courses.map(c => c.name).filter(Boolean))].sort());
+const subjectOptions = computed(() => [...new Set([...props.courses, ...props.subjects].map(item => item.name).filter(Boolean))]
+  .sort((a, b) => a.localeCompare(b, "ru")));
 const groupOptions = computed(() => [...new Set([...props.groups, ...props.courses.map(c => c.group)].filter(Boolean))].sort());
 const start = computed(() => lesson && draft.start === initialStart ? lesson.start : draft.start + zone);
 const end = computed(() => lesson && draft.end === initialEnd ? lesson.end : draft.end + zone);
@@ -130,7 +132,7 @@ async function submit() {
           <label class="wide">Предмет или событие
             <input ref="titleInput" v-model="draft.course" type="text" list="event-subjects" required maxlength="200" autocomplete="off">
           </label>
-          <datalist id="event-subjects"><option v-for="subject in subjects" :key="subject" :value="subject" /></datalist>
+          <datalist id="event-subjects"><option v-for="subject in subjectOptions" :key="subject" :value="subject" /></datalist>
 
           <fieldset class="time-range wide">
             <legend>Время по Якутску</legend>

@@ -300,7 +300,7 @@ class LocalModel:
                     if guarded and not pending and (needs_material or deck_request) and len(courses) == 1:
                         require_search = True
                         messages.append({"role": "user", "content": f"Расписание определило курс {next(iter(courses))}. "
-                                         "Теперь вызови search_course с этим course_id и темой занятия для проверки "
+                                         "Теперь вызови search_course с этим course_id и ключевыми словами темы для проверки "
                                          "требований и срока в учебных материалах."})
                     elif guarded and not pending and needs_material and len(courses) > 1 and not group \
                             and len(comparison_groups) < 2:

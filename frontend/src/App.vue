@@ -513,7 +513,7 @@ onUnmounted(() => {
     <dialog v-if="calendarOpen" ref="calendarDialog" class="calendar-dialog glass-surface" aria-labelledby="schedule-calendar-heading"
       @cancel.prevent="closeCalendar" @click.self="closeCalendar">
       <ScheduleCalendar v-model:day="calendarDay" v-model:hidden-groups="hiddenGroups"
-        :today="calendarToday" :now="workspaceNow" :courses="workspace.courses"
+        :today="calendarToday" :now="workspaceNow" :courses="workspace.courses" :subjects="subjects"
         :lessons="calendarResult.lessons" :loading="calendarResult.loading" :error="calendarResult.error"
         :save-lesson="saveCalendarLesson" :delete-lesson="deleteCalendarLesson"
         :profile="profile" :model-id="modelId" :request="request" :apply-calendar="applyCalendarChanges"

@@ -13,7 +13,12 @@ from .local_model import LocalModelError, is_presentation_request
 
 
 CREATE = re.compile(r"(?:подготов|состав|созда|сдела|придума|сгенерир|сохран)\w*.*(?:задани|практик|домашн|\bдз\b)", re.I | re.S)
-PUBLISH = re.compile(r"\bопублику\w*|\bпубликаци\w*", re.I)
+PUBLISH = re.compile(
+    r"^[\s«\"„]*(?:(?:пожалуйста|теперь|давай|можешь)[,\s]+)*"
+    r"(?:(?:назначь|установи|укажи|поставь|измени)(?:те)?\s+(?:срок|дедлайн|дату сдачи)\b[^\n]*?(?:\s+и\s+|[,.;]\s*))?"
+    r"(?:опубликуй(?:те)?|опубликовать)\b", re.I,
+)
+PUBLISH_AFTER_DRAFT = re.compile(r"(?:\s+и\s+|[.!;,]\s*)(?:затем\s+)?опубликуй(?:те)?\b", re.I)
 GROUP = re.compile(r"\b[а-яёa-z]+-\d+\b", re.I)
 JOIN_TOPIC = re.compile(r"\bjoin\b", re.I)
 FILE_FORMATS = re.compile(
@@ -30,9 +35,9 @@ LESSON_DATE = re.compile(
     re.I,
 )
 DEADLINE = re.compile(
-    r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
+    r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дат[ау]\s+сдачи|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
     rf"(?P<date>{DATE_EXPRESSION})"
-    r"(?:\s*(?:г(?:ода|\.)?\s*)?(?:в\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})\b"
+    r"(?:\s*(?:г(?:ода|\.)?\s*)?,?\s*(?:в\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})\b"
     r"(?:\s*(?P<offset>Z|[+-]\d{2}:\d{2}|(?:по\s+)?(?:UTC|Москве|МСК|Якутску)))?)?",
     re.I,
 )
@@ -66,7 +71,9 @@ def wants_draft(question):
 def homework_intent(question, existing=None):
     if not isinstance(question, str) or not 1 <= len(question.strip()) <= 2000 or is_presentation_request(question):
         return False
-    return wants_draft(question) or bool(existing and PUBLISH.search(question))
+    return wants_draft(question) or bool(PUBLISH.match(question) and (
+        existing or re.search(r"задани|практик|домашн|\bдз\b", question, re.I)
+    ))
 
 
 def _reply(answer, *, sources=(), options=(), **fields):
@@ -180,8 +187,13 @@ def _due_at(match, anchor):
         raise AccountError("Проверьте дату и время сдачи.") from None
 
 
-def requested_due(question):
-    return _due_at(_deadline_clause(question), datetime.now(YAKUTSK).date())
+def requested_due(question, anchor):
+    match = _deadline_clause(question)
+    deadline = _due_at(match, anchor)
+    if match is not None and deadline is None:
+        raise AccountError("Укажите время сдачи, например «Опубликуй до 6 декабря в 18:00».",
+                           422, "homework_due_required")
+    return deadline
 
 
 def _submission_formats(content):
@@ -272,7 +284,7 @@ def draft_reply(catalog, payload, model, day, save):
     if use_join_example:
         notes.append("В условии предложен учебный пример на вымышленных данных.")
     if not assignment["dueAt"]:
-        notes.append("Срок сдачи нужно указать в редакторе.")
+        notes.append("Укажите срок сдачи в редакторе или в команде публикации.")
     if not assignment["criteria"]:
         notes.append("Добавьте критерии перед публикацией.")
     return _reply("Черновик задания сохранён для " + lesson["group"] + ". " + " ".join(notes)

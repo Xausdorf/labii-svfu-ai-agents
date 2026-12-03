@@ -75,6 +75,21 @@ test("восстановление оставляет источники, уто
   assert.deepEqual(restoreMessages(null), []);
 });
 
+test("восстановленный ответ может открыть предпросмотр той же версии задания", async t => {
+  const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
+  t.after(() => vite.close());
+  const { default: ChatPanel } = await vite.ssrLoadModule("/src/components/ChatPanel.vue");
+  const homeworkId = "d1f884f4-8938-4768-a431-fad4ee464a11";
+  const messages = restoreMessages([{ role: "assistant", text: "Проверьте задание", homeworkId,
+    homeworkPreviewVersion: 2, homeworkPreview: { token: "secret" } }]);
+  assert.equal(messages[0].homeworkPreviewVersion, 2);
+  assert.equal(messages[0].homeworkPreview, undefined);
+  const html = await renderToString(h(ChatPanel, {
+    chat: { id: "sample", modelId: "demo", messages, draft: "" }, profile: { guest: false }, request() {}, persist() {},
+  }));
+  assert.match(html, /aria-haspopup="dialog"[^>]*>Предпросмотр публикации<\/button>/);
+});
+
 test("композер сохраняет длинную вставку и считает символы так же, как сервер", async t => {
   const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
   t.after(() => vite.close());
