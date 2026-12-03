@@ -6,12 +6,13 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
-from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
+from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
 from .course_materials import ACCOUNT_SOURCES
 from .courses import YAKUTSK
 
 
-RECIPIENTS = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES + PERSONAL_CTE + """,
+OWNER_CATALOG = "WITH viewer AS (SELECT %s::text AS owner), " + VISIBLE_COURSES
+RECIPIENTS = OWNER_CATALOG + PERSONAL_CTE + """,
     recipients AS (
         SELECT c.id, c.name, g.group_code FROM visible c
         JOIN catalog_course_groups g ON g.course_id = c.id
@@ -188,15 +189,64 @@ def delete(db, owner, data):
     return {"deleted": True}
 
 
+def _require_publishable(content):
+    fields = {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"}
+    missing = [label for field, label in fields.items() if not content[field]]
+    if missing:
+        raise AccountError("Заполните поля для публикации: " + ", ".join(missing) + ".", 422, "homework_incomplete")
+
+
+def _publish(db, row, content):
+    changed = content != row["content"]
+    token = row["confirmation"] if not changed else None
+    stamp = db.execute("""
+        UPDATE homework_assignments SET content=%s, version=version+%s, confirmation=%s,
+            published_at=clock_timestamp(), updated_at=clock_timestamp()
+        WHERE id=%s RETURNING content, version, published_at
+    """, (Jsonb(content), int(changed), token or uuid4(), row["id"])).fetchone()
+    row.update(stamp)
+
+
+def _next_lesson_due(db, owner, row, now):
+    lesson = db.execute(OWNER_CATALOG + SCHEDULE_ROWS + """
+        WHERE l.course_id=%s AND l.starts_at>%s
+            AND lower(l.group_code COLLATE pg_catalog."und-x-icu")=lower(%s COLLATE pg_catalog."und-x-icu")
+            AND l.starts_at>=COALESCE(
+                (SELECT ends_at FROM lessons WHERE id=%s AND course_id=l.course_id
+                 AND lower(group_code COLLATE pg_catalog."und-x-icu")=lower(l.group_code COLLATE pg_catalog."und-x-icu")), %s)
+        ORDER BY l.starts_at LIMIT 1
+    """, (owner, row["course_id"], now, row["group_code"], row["content"]["lessonId"], now)).fetchone()
+    if lesson:
+        return lesson["start"].astimezone(YAKUTSK).isoformat()
+    raise AccountError("В расписании нет следующего занятия по этому курсу для "
+                       f"{row['group_code']}. Укажите срок сдачи в команде «Опубликуй до 6 декабря в 18:00».",
+                       422, "homework_no_next_lesson")
+
+
+def publish_from_chat(db, owner, data):
+    row = current(db, owner, key(data.get("id")))
+    groups = data["groups"]
+    if groups and groups != (row["group_code"].upper(),):
+        raise AccountError(f"Это задание предназначено для {row['group_code']}. "
+                           "Если нужна другая группа, выберите её при подготовке задания.",
+                           422, "homework_group_mismatch")
+    if row["published_at"]:
+        return {"assignment": assignment(row), "alreadyPublished": True}
+    if data["version"] is not None:
+        verify_version(row, data)
+    due = data["dueAt"] or row["content"]["dueAt"] or _next_lesson_due(db, owner, row, data["now"])
+    content = {**row["content"], "dueAt": due}
+    _require_publishable(content)
+    _publish(db, row, content)
+    return {"assignment": assignment(row), "alreadyPublished": False}
+
+
 def preview(db, owner, data):
     row = current(db, owner, key(data.get("id")))
     verify_version(row, data)
     if row["published_at"]:
         return {"assignment": assignment(row)}
-    fields = {"dueAt": "Срок сдачи", "body": "Условие", "format": "Формат сдачи", "criteria": "Критерии"}
-    missing = [label for field, label in fields.items() if not row["content"][field]]
-    if missing:
-        raise AccountError("Заполните поля для публикации: " + ", ".join(missing) + ".", 422, "homework_incomplete")
+    _require_publishable(row["content"])
     token = row["confirmation"] or uuid4()
     db.execute("UPDATE homework_assignments SET confirmation=%s WHERE id=%s", (token, row["id"]))
     return {"assignment": assignment(row), "token": str(token)}
@@ -215,11 +265,7 @@ def confirm(db, owner, data):
     if not row["confirmation"] or str(row["confirmation"]) != data.get("token"):
         raise AccountError("Откройте предпросмотр заново и проверьте актуальную версию.", 409, "homework_stale")
     if not row["published_at"]:
-        stamp = db.execute("""
-            UPDATE homework_assignments SET published_at=clock_timestamp(), updated_at=clock_timestamp()
-            WHERE id=%s RETURNING published_at
-        """, (row["id"],)).fetchone()
-        row.update(stamp)
+        _publish(db, row, row["content"])
     return {"assignment": assignment(row)}
 
 
@@ -292,6 +338,7 @@ def save_review(db, owner, data):
 HOMEWORK_ACTIONS = {
     "homework_list": list_assignments, "homework_detail": detail, "homework_save": save, "homework_delete": delete,
     "homework_preview": preview, "homework_cancel": cancel, "homework_confirm": confirm,
+    "homework_publish_chat": publish_from_chat,
     "homework_get_review": get_review, "homework_save_review": save_review,
     "homework_generated": lambda db, owner, data: save(db, owner, data, generated=True),
 }
