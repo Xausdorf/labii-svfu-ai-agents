@@ -3,6 +3,7 @@
 import re
 from functools import lru_cache
 from io import BytesIO
+from math import ceil
 from urllib.parse import urlencode
 
 from PIL import ImageFont
@@ -92,17 +93,20 @@ def _line_count(text, width, size, bold, code):
     return count
 
 
-def _style_text(shape, lines, field, preferred, minimum, color, *, bold=False, code=False, link=None):
+def _text_height(lines, width, size, *, bold=False, code=False):
     gap = 2 if code else 8
+    rows = sum(_line_count(line, width * .92, size, bold, code) for line in lines)
+    return rows * size * 1.27 + (len(lines) - 1) * gap + 6
+
+
+def _style_text(shape, lines, field, preferred, minimum, color, *, bold=False, code=False, link=None):
     for size in range(preferred, minimum - 1, -1):
-        leading = size * 1.27
-        width = shape.width.pt * 0.92
-        rows = sum(_line_count(line, width, size, bold, code) for line in lines)
-        if rows * leading + (len(lines) - 1) * gap <= shape.height.pt - 6:
+        if _text_height(lines, shape.width.pt, size, bold=bold, code=code) <= shape.height.pt:
             break
     else:
         raise PresentationError(field, "сократи текст или разбей длинные строки")
 
+    gap = 2 if code else 8
     frame = shape.text_frame
     frame.clear()
     frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
@@ -114,7 +118,7 @@ def _style_text(shape, lines, field, preferred, minimum, color, *, bold=False, c
         paragraph.alignment = PP_ALIGN.LEFT
         paragraph.space_after = Pt(gap if index < len(lines) - 1 else 0)
         paragraph.space_before = Pt(0)
-        paragraph.line_spacing = Pt(leading)
+        paragraph.line_spacing = Pt(size * 1.27)
         run = paragraph.add_run()
         run.text = line
         run.font.name = "Courier New" if code else "Arial"
@@ -166,32 +170,79 @@ def _steps(slide, field, lines):
         _box(slide, 1.94, y + .19, 10.17, height - .35, [step], field, 26, 18, INK)
 
 
-def _example_slides(deck, code, explanation):
-    # Paginate by the same conservative widths used by the text box, preserving source lines.
-    pages, current, used = [], [], 0
-    width = 11.03 * 72 * .92
-    for line in code:
-        rows = _line_count(line, width, 16, False, True)
-        if rows > 8:
-            raise PresentationError("example_code", "разбей слишком длинную строку кода")
-        if used + rows > 8:
-            pages.append(current)
-            current, used = [], 0
-        current.append(line)
-        used += rows
-    pages.append(current)
+def _paginate_code(code, width, size, capacity, last_capacity):
+    # Keep blank lines within a code block, and skip them at slide boundaries.
+    nonblank = [i for i, line in enumerate(code) if line.strip()]
 
-    note_on_code_slide = sum(_line_count(line, 11.55 * 72 * .92, 17, False, False) for line in explanation)
-    note_on_code_slide = note_on_code_slide * 17 * 1.27 + (len(explanation) - 1) * 8 <= 1.5 * 72 - 6
-    for index, lines in enumerate(pages):
+    @lru_cache(maxsize=None)
+    def split(start):
+        if start == len(nonblank):
+            return (0, 0, 0, 0), []
+
+        best = None
+        for end in range(start + 1, len(nonblank) + 1):
+            lines = code[nonblank[start]:nonblank[end - 1] + 1]
+            height = _text_height(lines, width, size, code=True)
+            if height > capacity:
+                break
+            height = ceil(height)
+            last = end == len(nonblank)
+            if last and height > last_capacity:
+                continue
+            rest = split(end)
+            if rest is None:
+                continue
+
+            # Prefer fewer slides, avoid one-line tails and keep complete blocks together.
+            splits_block = not last and nonblank[end] == nonblank[end - 1] + 1 and not lines[-1].rstrip().endswith(";")
+            (count, singles, splits, height_squared), pages = rest
+            score = (count + 1, singles + (end == start + 1), splits + splits_block, height_squared + height ** 2)
+            if best is None or score < best[0]:
+                best = score, [(lines, height), *pages]
+        return best
+
+    return split(0)
+
+
+def _example_slides(deck, code, explanation):
+    top, padding, code_width = 1.8, .22, 11.03
+    capacity = int((7.02 - top - 2 * padding) * 72)
+    label, label_height, note_gap, note_width = "Данные и результат", .37, .24, 11.55
+    note_sizes = [(0, 0)]  # A separate result slide takes no space on the code slides.
+    for size in range(20, 16, -1):
+        height = _text_height(explanation, note_width * 72, size)
+        if height <= 1.5 * 72:
+            note_sizes.append((size, ceil(height) / 72))
+
+    best = None
+    for size in range(19, 15, -1):
+        for note_size, note_height in note_sizes:
+            last_capacity = capacity - (note_gap + label_height + note_height) * 72 if note_size else capacity
+            layout = _paginate_code(code, code_width * 72, size, capacity, last_capacity)
+            if layout is None:
+                continue
+            (count, singles, splits, _), pages = layout
+            score = (count + (not note_size), singles, count, splits, -size, -note_size)
+            if best is None or score < best[0]:
+                best = score, size, note_size, note_height, pages
+    if best is None:
+        raise PresentationError("example_code", "сократи текст или разбей длинные строки")
+
+    _, code_size, note_size, note_height, pages = best
+    for index, (lines, height) in enumerate(pages):
         slide = _slide(deck, ["Пример" if index == 0 else "Пример · продолжение"])
-        _panel(slide, .82, 1.8, 11.69, 3.47, DARK)
-        _box(slide, 1.12, 2.03, 11.03, 3.01, lines, "example_code", 19, 16, WHITE, code=True)
-        if note_on_code_slide and index == len(pages) - 1:
-            _box(slide, .86, 5.53, 11.55, 1.5, explanation, "example", 20, 17, INK)
-    if not note_on_code_slide:
-        slide = _slide(deck, ["Результат примера"])
-        _body(slide, "example", explanation)
+        panel_height = height / 72 + 2 * padding
+        _panel(slide, .82, top, 11.69, panel_height, DARK)
+        _box(slide, 1.12, top + padding, code_width, height / 72, lines,
+             "example_code", code_size, code_size, WHITE, code=True)
+        if note_size and index == len(pages) - 1:
+            note_top = top + panel_height + note_gap
+            _box(slide, .86, note_top, note_width, label_height, [label], "example", 16, 16, GREEN, bold=True)
+            _box(slide, .86, note_top + label_height, note_width, note_height, explanation,
+                 "example", note_size, note_size, INK)
+    if not note_size:
+        slide = _slide(deck, [label])
+        _box(slide, .86, top, note_width, 4.9, explanation, "example", 28, 17, INK)
 
 
 def _body(slide, field, lines):
@@ -207,9 +258,9 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
         if not isinstance(example_code, str):
             raise PresentationError("example_code", "передай код обычным текстом")
         excerpt = re.fullmatch(r"```[^\n]*\n(.*)\n```", example_code.strip(), re.S)
-        raw = excerpt[1] if excerpt else example_code.strip()
+        raw = excerpt[1] if excerpt else example_code.strip("\r\n")
         code = raw.expandtabs(4).splitlines()
-        if (not code or len(code) > CODE_LINES or sum(map(len, code)) > CODE_LENGTH
+        if (not raw.strip() or len(code) > CODE_LINES or sum(map(len, code)) > CODE_LENGTH
                 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", raw)):
             raise PresentationError("example_code", f"до {CODE_LINES} строк и {CODE_LENGTH} символов")
 
@@ -219,7 +270,6 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
     cover = _slide(deck, content["title"], cover=True)
     _panel(cover, 9.35, 1.97, 2.7, 2.7, GREEN, oval=True)
     _panel(cover, 10.32, 3.17, 2.3, 2.3, MINT, oval=True)
-    _box(cover, .86, 5.05, 8, 1.12, [sources[0][0]["section"]], "source_ids", 23, 17, MINT)
 
     for label, field in (("Цели", "goals"), ("Объяснение", "explanation"),
                          ("Пример", "example"), ("Задание", "exercise")):
