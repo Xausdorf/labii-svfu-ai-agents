@@ -239,8 +239,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
             context["lesson_draft"] = {key: draft[key] for key in ("courseId", "group", "title", "body", "format", "criteria",
                                                                    "plan", "learningOutcomes", "sourceIds") if key in draft}
     tool = presentation_tool(lambda: found.values(), origin,
-                             lambda content, ids: exports.append(save_presentation(content, ids)),
-                             assignment_body=context.get("lesson_draft", {}).get("body"), question=question)
+                             lambda content, ids: exports.append(save_presentation(content, ids)))
     tools = (*course_tools(catalog, on_search=capture_sources), tool)
     result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
                        tools=tools, instructions=PRESENTATION_INSTRUCTIONS, memories=memories, **context)

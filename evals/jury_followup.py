@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect
 from pptx import Presentation
 
-from evals.web_protocol import PRACTICE, check_pptx
+from evals.web_protocol import JOIN_TABLE_REQUEST, PRACTICE, check_pptx
 
 
 def run(s):
@@ -37,7 +37,7 @@ def run(s):
         s.page.get_by_role("button", name="Сохранить черновик").click()
     assert saved.value.status == 200 and saved.value.json()["assignment"]["body"] == body
     s.page.goto(chat_url)
-    deck = s.ask("Сделай слайды к этой практике.")
+    deck = s.ask("Сделай слайды к этой практике. " + JOIN_TABLE_REQUEST)
     assert deck.get("presentation"), deck["answer"]
     calls = [step["tool"] for step in deck["trace"] if step["status"] == "ok"]
     assert "search_course" in calls and calls[-1] == "export_presentation", calls

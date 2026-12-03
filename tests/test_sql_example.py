@@ -6,7 +6,7 @@ from pptx.util import Inches
 
 from evals.graders.artifact_grader import readable_pptx
 from teaching_assistant.presentation import PresentationError, presentation_tool
-from teaching_assistant.sql_example import SqlExampleError, display_sql_cell, prepare_sql_example
+from evals.graders.sql_example import SqlExampleError, display_sql_cell, prepare_sql_example
 
 
 SOURCE = {"source_id": "lab/chapter", "document": "Методичка", "section": "Данные", "course_id": "lab"}
@@ -28,30 +28,16 @@ def tables_in(deck):
             for slide in deck.slides for shape in slide.shapes if shape.has_table}
 
 
-class TeachingSqlTests(unittest.TestCase):
-    def test_computed_results_replace_the_model_claim_for_all_matching_keys(self):
-        data = [
-            {"name": "students", "columns": ["id", "name"], "rows": [[1, "Анна"], [2, "Борис"], [3, "Вера"]]},
-            {"name": "courses", "columns": ["title", "student_id"], "rows": [["SQL", 1], ["Алгоритмы", 2], ["SQL", 3]]},
+class PresentationTableTests(unittest.TestCase):
+    def test_tables_keep_text_values_and_empty_tables(self):
+        tables = [
+            {"name": "Показания датчиков", "columns": ["Шифр", "Значение"], "rows": [["001", "NULL"], ["002", None]]},
+            {"name": "Аномалии", "columns": ["Шифр"], "rows": []},
         ]
-        sql = "SELECT s.name, c.title FROM students s {} JOIN courses c ON s.id = c.student_id ORDER BY s.id;"
-        deck = export(example="У Бориса NULL, а INNER JOIN возвращает только Анну и Веру.",
-                      example_code=sql.format("INNER") + "\n" + sql.format("LEFT"), example_tables=data)
-        tables = tables_in(deck)
-        self.assertEqual(tables["Исходные данные · courses"][2], ("Алгоритмы", "2"))
-        expected = [("name", "title"), ("Анна", "SQL"), ("Борис", "Алгоритмы"), ("Вера", "SQL")]
-        self.assertEqual(tables["Результат 1"], expected)
-        self.assertEqual(tables["Результат 2"], expected)
-        self.assertFalse(any("У Бориса NULL" in shape.text for slide in deck.slides
-                             for shape in slide.shapes if shape.has_text_frame))
-
-    def test_group_average_and_empty_result_are_native_editable_tables(self):
-        sql = ("SELECT room, ROUND(AVG(celsius), 1) AS average FROM readings GROUP BY room ORDER BY room;\n"
-               "SELECT celsius FROM readings WHERE celsius > 35;")
-        deck = export(example_code=sql, example_tables=INSTRUMENTS)
-        tables = tables_in(deck)
-        self.assertEqual(tables["Результат 1"], [("room", "average"), ("А", "15.0"), ("Б", "20.0")])
-        self.assertEqual(tables["Результат 2"], [("celsius",)])
+        deck = export(example="Обсудите исходные показания.", example_tables=tables)
+        actual = tables_in(deck)
+        self.assertEqual(actual["Показания датчиков"], [("Шифр", "Значение"), ("001", "NULL"), ("002", "")])
+        self.assertEqual(actual["Аномалии"], [("Шифр",)])
         self.assertTrue(any(shape.has_text_frame and shape.text == "0 строк" for slide in deck.slides for shape in slide.shapes))
 
     def test_quoted_data_remains_unambiguous_without_splitting_sql_literals(self):
@@ -63,13 +49,13 @@ class TeachingSqlTests(unittest.TestCase):
         cte = prepare_sql_example("WITH demo(x) AS (SELECT 2) SELECT 3*x AS y FROM demo")
         self.assertEqual(cte.results[0].rows, ((6,),))
 
-    def test_large_result_repeats_headers_and_keeps_all_rows_across_slides(self):
-        readings = [{"name": "readings", "columns": ["sample"], "rows": [[i] for i in range(5)]}]
-        deck = export(example_code="SELECT sample FROM readings UNION ALL SELECT sample FROM readings", example_tables=readings)
+    def test_long_table_repeats_headers_and_keeps_all_rows_across_slides(self):
+        rows = [[str(index)] for index in range(10)]
+        deck = export(example_tables=[{"name": "Наблюдения", "columns": ["Значение"], "rows": rows}])
         tables = tables_in(deck)
-        first, second = tables["Результат 1"], tables["Результат 1 · продолжение"]
+        first, second = tables["Наблюдения"], tables["Наблюдения · продолжение"]
         self.assertEqual(first[0], second[0])
-        self.assertEqual(first[1:] + second[1:], [(str(i),) for i in range(5)] * 2)
+        self.assertEqual(first[1:] + second[1:], [tuple(row) for row in rows])
 
     def test_prose_and_other_languages_keep_their_examples(self):
         for code in (None, "```go\nselect { case <-done: return }\n```", "Select-Object -First 2",
@@ -79,48 +65,23 @@ class TeachingSqlTests(unittest.TestCase):
                 self.assertIn("Пример", [slide.shapes.title.text for slide in deck.slides])
                 self.assertFalse(tables_in(deck))
 
-    def test_artifact_grader_accepts_both_editable_example_layouts(self):
-        readings = [{"name": "readings", "columns": ["sample"], "rows": [[i] for i in range(5)]}]
-        code = ("SELECT sample FROM readings UNION ALL SELECT sample FROM readings;\n"
-                "SELECT sample FROM readings WHERE sample > 10;")
-        for deck in (export(), export(example_code=code, example_tables=readings)):
+    def test_artifact_grader_accepts_editable_prose_code_and_table(self):
+        for deck in (export(), export(example_code="print(17)", example_tables=INSTRUMENTS)):
             output = BytesIO()
             deck.save(output)
             self.assertTrue(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
             self.assertFalse(readable_pptx(output.getvalue(), ["lab/another-chapter"]))
 
-    def test_artifact_grader_requires_native_tables_and_matching_editable_sql(self):
-        code = "SELECT celsius FROM readings;"
-        for title in ("Исходные данные · readings", "Запрос 1", "Результат 1", "Цели", "Задание"):
-            with self.subTest(title=title):
-                deck = export(example_code=code, example_tables=INSTRUMENTS)
-                slide = next(slide for slide in deck.slides if slide.shapes.title.text == title)
-                for shape in list(slide.shapes):
-                    if shape.shape_id != slide.shapes.title.shape_id:
-                        node = shape._element
-                        node.getparent().remove(node)
-                if title.startswith(("Исходные данные", "Результат", "Запрос")):
-                    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(2)).text = "Элемент примера"
-                output = BytesIO()
-                deck.save(output)
-                self.assertFalse(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
-        deck = export(example_code=code, example_tables=INSTRUMENTS)
-        next(slide for slide in deck.slides if slide.shapes.title.text == "Результат 1").shapes.title.text = "Результат 2"
-        output = BytesIO()
-        deck.save(output)
-        self.assertFalse(readable_pptx(output.getvalue(), [SOURCE["source_id"]]))
+    def test_rejects_table_rows_with_wrong_width_or_unsupported_cells(self):
+        for rows in ([["А"]], [["А", {"value": 2}]], [["А", "строка\nв ячейке"]]):
+            with self.subTest(rows=rows), self.assertRaises(PresentationError) as caught:
+                export(example_tables=[{**INSTRUMENTS[0], "rows": rows}])
+            self.assertTrue(caught.exception.hint.startswith("example_tables:"))
 
-    def test_missing_data_bad_query_and_explicit_sql_get_actionable_validation(self):
-        for sql, data, field in (
-                ("SELECT room FROM missing;", None, "example_tables"),
-                ("SELECT watts FROM readings;", INSTRUMENTS, "example_code"),
-                ("SELECT room FROM readings; DELETE FROM readings", INSTRUMENTS, "example_code"),
-                ("```sql\nCREATE TABLE readings (x); SELECT x FROM readings;\n```", None, "example_code"),
-                ("SELECT room FROM readings", [{"name": "readings", "columns": ["room"], "rows": [["A", 0]]}], "example_tables"),
-        ):
-            with self.subTest(sql=sql), self.assertRaises(PresentationError) as caught:
-                export(example_code=sql, example_tables=data)
-            self.assertTrue(caught.exception.hint.startswith(field + ":"), caught.exception.hint)
+    def test_wide_table_name_reports_table_as_the_field_to_repair(self):
+        with self.assertRaises(PresentationError) as caught:
+            export(example_tables=[{**INSTRUMENTS[0], "name": "W" * 50}])
+        self.assertTrue(caught.exception.hint.startswith("example_tables:"))
 
     def test_read_only_and_bounded_to_the_teaching_data(self):
         for sql in ("SELECT name FROM sqlite_schema", "SELECT sqlite_version()", "SELECT randomblob(10)",

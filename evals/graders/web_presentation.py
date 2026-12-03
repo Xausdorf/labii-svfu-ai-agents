@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 
-from teaching_assistant.sql_example import display_sql_cell, prepare_sql_example
+from .sql_example import display_sql_cell, prepare_sql_example
 
 
 def _query_variant(query):
@@ -33,15 +33,19 @@ def _cell_value(text):
 
 def check_join_example(deck):
     inputs, displayed, queries = {}, {}, {}
+    example_code = []
     for slide in deck.slides:
         title = slide.shapes.title.text
         label = title.removesuffix(" · продолжение")
         query = re.fullmatch(r"Запрос (\d+)", label)
-        if query:
+        if query or label == "Пример":
             blocks = [shape.text for shape in slide.shapes if shape.has_text_frame and any(
                 run.font.name == "Courier New" for para in shape.text_frame.paragraphs for run in para.runs)]
-            assert len(blocks) == 1, title
-            queries.setdefault(int(query[1]), []).append(blocks[0])
+            if query:
+                assert len(blocks) == 1, title
+                queries.setdefault(int(query[1]), []).append(blocks[0])
+            else:
+                example_code.extend(blocks)
             continue
         result = re.fullmatch(r"Результат (\d+)", label)
         source = re.fullmatch(r"Исходные данные · (.+)", label)
@@ -57,8 +61,12 @@ def check_join_example(deck):
         table["rows"].extend(rows)
 
     assert len(inputs) >= 2, "В скачанном примере нужны строки обеих исходных таблиц"
-    assert queries.keys() == displayed.keys() == {1, 2}, (queries.keys(), displayed.keys())
-    sql = "\n".join("\n".join(queries[i]).rstrip().removesuffix(";") + ";" for i in sorted(queries))
+    assert displayed.keys() == {1, 2}, displayed.keys()
+    if example_code:
+        sql = "\n".join(example_code)
+    else:
+        assert queries.keys() == displayed.keys(), queries.keys()
+        sql = "\n".join("\n".join(queries[i]).rstrip().removesuffix(";") + ";" for i in sorted(queries))
     data = [{"name": name, "columns": list(table["columns"]),
              "rows": [[_cell_value(cell) for cell in row] for row in table["rows"]]} for name, table in inputs.items()]
     verified = prepare_sql_example(sql, data)

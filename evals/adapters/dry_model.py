@@ -100,8 +100,12 @@ class DryModel(LocalModel):
                          example="Сопоставьте занятия с их курсами.",
                          example_code=("SELECT l.id, c.title FROM lessons l INNER JOIN courses c ON l.course_id = c.id;\n"
                                        "SELECT l.id, c.title FROM lessons l LEFT JOIN courses c ON l.course_id = c.id;"),
-                         example_tables=[{"name": "lessons", "columns": ["id", "course_id"], "rows": [[1, 1], [2, 2]]},
-                                         {"name": "courses", "columns": ["id", "title"], "rows": [[1, "Базы данных"]]}],
+                         example_tables=[
+                             {"name": "Исходные данные · lessons", "columns": ["id", "course_id"], "rows": [[1, 1], [2, 2]]},
+                             {"name": "Исходные данные · courses", "columns": ["id", "title"], "rows": [[1, "Базы данных"]]},
+                             {"name": "Результат 1", "columns": ["id", "title"], "rows": [[1, "Базы данных"]]},
+                             {"name": "Результат 2", "columns": ["id", "title"], "rows": [[1, "Базы данных"], [2, "NULL"]]},
+                         ],
                          exercise="Выполните два запроса и сравните результаты.",
                          source_ids=ids or ["db/practicum#practice-4"])
         if slides:

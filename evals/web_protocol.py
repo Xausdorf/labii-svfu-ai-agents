@@ -169,6 +169,13 @@ def published_count(dsn):
         return db.execute("SELECT COUNT(*) AS n FROM homework_assignments WHERE published_at IS NOT NULL").fetchone()["n"]
 
 
+JOIN_TABLE_REQUEST = (
+    "Покажи два запроса и обе входные таблицы с заголовками «Исходные данные · имя_таблицы». "
+    "Назови таблицы результатов «Результат 1» и «Результат 2» в порядке запросов. "
+    "Для отсутствующего значения явно напиши NULL."
+)
+
+
 def check_pptx(path, context, base, artifact_origin):
     deck = Presentation(path)
     check_join_example(deck)
@@ -352,7 +359,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
         nonlocal step
         step = 9
         before_deck = len(completions)
-        deck = ask("Подготовь слайды по JOIN для ИС-21")
+        deck = ask("Подготовь слайды по JOIN для ИС-21. " + JOIN_TABLE_REQUEST)
         assert deck.get("presentation"), (deck["answer"], [(step["tool"], step["status"]) for step in deck.get("trace", [])])
         assert "export_presentation" in selected_calls(before_deck)
         link = last.get_by_role("link", name="Скачать презентацию PPTX")
