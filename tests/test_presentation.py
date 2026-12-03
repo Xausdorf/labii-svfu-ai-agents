@@ -321,6 +321,40 @@ class PresentationTests(unittest.TestCase):
                 context = model.ask.call_args.kwargs
                 self.assertEqual(context.get("lesson_draft", {}).get("body"), expected)
 
+    def test_slide_example_compares_the_queries_required_by_the_saved_assignment(self):
+        from teaching_assistant.presentation import PresentationError, presentation_tool
+
+        material = CATALOG.search_course(course_id="db", query="JOIN")[0]
+        save = Mock()
+        tool = presentation_tool(lambda: [material], "https://teacher.example", save,
+                                 assignment_body="Сравните результаты на тех же двух таблицах.")
+        with self.assertRaises(PresentationError) as incomplete:
+            tool.handler(**TOOL_FIELDS)
+        self.assertIn("INNER JOIN", incomplete.exception.hint)
+        save.assert_not_called()
+        sql = TOOL_FIELDS["example_code"]
+        both = sql + "\n" + sql.replace("LEFT JOIN", "JOIN")
+        tool.handler(**{**TOOL_FIELDS, "example_code": both})
+        save.assert_called_once()
+
+    def test_slide_followup_preserves_source_selected_for_the_assignment(self):
+        source, = CATALOG.search_course(course_id="db", query="JOIN")
+        competing = {**source, "source_id": "db/other#join", "text": "Сдайте работу в формате PDF."}
+        draft = {"courseId": "db", "group": "ИС-21", "sourceIds": [source["source_id"]], "body": "Выполните практику."}
+        model = LocalModel("test")
+        sql = TOOL_FIELDS["example_code"]
+        model.complete = Mock(side_effect=[
+            tool_call("search_course", course_id="db", query="JOIN"),
+            tool_call("export_presentation", **{**TOOL_FIELDS, "example_code": sql + "\n" + sql.replace("LEFT JOIN", "JOIN")}),
+        ])
+        save = Mock(return_value="/api/presentations/" + "f" * 32)
+        with patch.object(CATALOG, "search_course", return_value=[competing, source]):
+            result = ask(CATALOG, {"question": "Сделай слайды к этой практике", "homeworkId": "draft"},
+                         model, load_assignment=Mock(return_value=draft), save_presentation=save)
+        self.assertIn("presentation", result)
+        self.assertEqual([item["source_id"] for item in result["sources"]], draft["sourceIds"])
+        self.assertEqual(save.call_args.args[1], draft["sourceIds"])
+
     def test_download_and_material_route_check_session_and_catalog(self):
         class DemoHandler(Handler):
             presentations = PresentationDownloads()

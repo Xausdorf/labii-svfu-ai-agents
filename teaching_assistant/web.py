@@ -230,9 +230,6 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     def capture_sources(sources):
         found.update((item["source_id"], item) for item in sources)
 
-    tool = presentation_tool(lambda: found.values(), origin,
-                             lambda content, ids: exports.append(save_presentation(content, ids)))
-    tools = (*course_tools(catalog, on_search=capture_sources), tool)
     context = {}
     if load_assignment and payload.get("homeworkId") and LESSON_REFERENCE.search(words):
         draft = load_assignment(payload["homeworkId"])
@@ -241,6 +238,10 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
                 and (not isinstance(recent_lesson, dict) or recent_lesson.get("id") == draft.get("lessonId"))):
             context["lesson_draft"] = {key: draft[key] for key in ("courseId", "group", "title", "body", "format", "criteria",
                                                                    "plan", "learningOutcomes", "sourceIds") if key in draft}
+    tool = presentation_tool(lambda: found.values(), origin,
+                             lambda content, ids: exports.append(save_presentation(content, ids)),
+                             assignment_body=context.get("lesson_draft", {}).get("body"))
+    tools = (*course_tools(catalog, on_search=capture_sources), tool)
     result = model.ask(catalog, question, day.isoformat(), group, history, now=anchor,
                        tools=tools, instructions=PRESENTATION_INSTRUCTIONS, memories=memories, **context)
     if exports:

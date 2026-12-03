@@ -20,6 +20,9 @@ def check_inner_only_review(review):
     assert any("inner join" in quote and "lessons.course_id" in quote and "courses.id" in quote
                and " ".join(quote.split()) in " ".join(review["text"].casefold().split()) for quote in quotes), quotes
     assert re.search(r"left\s+(?:outer\s+)?join|лев\w*\s+соедин", missing), missing
+    reversed_advice = (r"(?:^|[.!?]\s+)(?:выполн|добав|напиш|написа|состав|созда)\w*\s+(?:ещ[её]\s+)?"
+                       r"втор\w*\s+(?:требуем\w*\s+)?запрос\s+(?:с\s+|как\s+)?inner\s+join")
+    assert not re.search(reversed_advice, missing), missing
     assert "выполнено\n" not in comparison_note and comparison_note.startswith("доработать\n"), comparison
     assert re.search(r"сравн|сопостав|различ", comparison_note) and comparison["score"] in (None, 0), comparison
     for omission in (missing, comparison_note):

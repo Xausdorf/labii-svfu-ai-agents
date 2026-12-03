@@ -61,11 +61,14 @@ COURSE_REQUEST = re.compile(r"\b(?:курсу|курса|дисциплине|п
 TOPIC_REQUEST = re.compile(r"\b(?:на\s+тему\s+|по\s+(?!(?:курсу|дисциплине|предмету|расписанию)\b)(?:теме\s+)?)")
 TOPIC_END = re.compile(r"[»\".,;!?]|\s+(?:для\b|по\s+(?:курсу|дисциплине|предмету)\b|в\s+группе\b|"
                        r"на\s+(?:\d|завтра|сегодня|послезавтра)|групп[аы]\b|со\s+сроком\b|и\s+(?:сохрани|опубликуй)\b)")
+NAMED_DEADLINE_ZONE = (r"по\s+(?!(?:курсу|предмету|дисциплине|теме|расписанию|материалам|критериям|группе)\b)"
+                       r"(?:(?:времени|часовому\s+поясу)\s+)?[а-яёa-z][\w-]*(?:\s+времени)?")
 DEADLINE = re.compile(
-    r"\b(?:срок(?:ом|а|у)?(?:\s+сдачи)?|дат[ау]\s+сдачи|дедлайн(?:ом)?|(?:сдать\s+)?до)\b\s*[:—-]?\s*(?:на\s+|до\s+)?"
+    r"\b(?:со\s+сроком(?:\s+сдачи)?|срок(?:ом|а|у)?(?:\s+сдачи)?|дат[ау]\s+сдачи|дедлайн(?:ом)?|(?:сдать\s+)?до)\b"
+    r"\s*[:—-]?\s*(?:на\s+|до\s+)?"
     rf"(?P<date>{DATE_EXPRESSION})"
     r"(?:\s*(?:г(?:ода|\.)?\s*)?,?\s*(?:в\s*)?(?P<hour>\d{1,2}):(?P<minute>\d{2})(?!\d)"
-    rf"(?:\s*(?P<offset>{CLOCK_ZONE})\b)?)?",
+    rf"(?:\s*(?P<offset>{CLOCK_ZONE}|{NAMED_DEADLINE_ZONE})\b)?)?",
     re.I,
 )
 ASSIGNMENT_BRIEF = re.compile(
@@ -174,7 +177,11 @@ def _due_at(match, anchor):
             raise ValueError
         if match["hour"] is None:
             return None, day.isoformat()
-        local_time = time(int(match["hour"]), int(match["minute"]), tzinfo=clock_zone(match["offset"]))
+        try:
+            zone = clock_zone(match["offset"])
+        except ValueError:
+            raise AccountError("Уточните часовой пояс срока сдачи, например «по Москве», «по Якутску» или «UTC+1».", 422) from None
+        local_time = time(int(match["hour"]), int(match["minute"]), tzinfo=zone)
         value = datetime.combine(day, local_time)
         return value.astimezone(YAKUTSK).isoformat(), None
     except (ValueError, OverflowError):
@@ -552,7 +559,8 @@ def _feedback(report, rubric, submission, task="", incomplete=None):
             line_numbers.update(lines)
             improvement = f"{improvement.strip()}\n«{quote}»"
         if improvement.strip():
-            sections.append("Доработать\n" + improvement.strip())
+            heading = "Совет" if score == criterion["max"] and issue is None else "Доработать"
+            sections.append(f"{heading}\n{improvement.strip()}")
         if not sections or (not notes and item["score"] not in (0, None)):
             raise ValueError("Для положительного балла приведи подтверждённое достоинство; для пропуска дай совет.")
         if type(score) is int and 0 < score < criterion["max"]:

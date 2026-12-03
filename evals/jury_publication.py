@@ -22,6 +22,7 @@ def run(s):
         expect(dialog).to_contain_text(display)
         if display == "03:15":
             dialog.get_by_role("button", name="Вернуться к чату").click()
+            expect(dialog).not_to_be_visible()
     with s.page.expect_response(lambda r: urlsplit(r.url).path == "/api/homework/confirm") as confirmation:
         dialog.get_by_role("button", name="Опубликовать для ИС-21").click()
     assert confirmation.value.status == 200 and published_count(s.dsn) == 1

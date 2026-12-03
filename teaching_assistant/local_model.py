@@ -175,6 +175,7 @@ class LocalModel:
             user_text += ("\nСохранённое задание в его текущей редакции. Поле body содержит актуальное условие, "
                           "включая выбор примера преподавателем. Используй его в демонстрации и задании, "
                           "даже если в старом плане или переписке разбирался другой пример. "
+                          "Если сравниваются несколько запросов, продемонстрируй каждый отдельным запросом с результатом. "
                           "Сохрани учебные результаты и проверь материалы указанного курса.\n"
                           + json.dumps(lesson_draft, ensure_ascii=False))
         if schedule:
@@ -364,6 +365,11 @@ class LocalModel:
                     candidates = {item["source_id"]: item for items in deck_search_results.values() for item in items}
                     found = list(candidates.values())
                     chosen = explicit_presentation_sources(question, found) if found else None
+                    saved_ids = lesson_draft.get("sourceIds", []) if lesson_draft else []
+                    if chosen is None and len(saved_ids) == 1 and found:
+                        if saved_ids[0] not in candidates:
+                            return "Источник сохранённого задания не найден по этой теме. Уточните раздел для слайдов."
+                        chosen = [candidates[saved_ids[0]]]
                     if chosen is not None and len(chosen) == 1:
                         deck_source = chosen[0]["source_id"]
                         found = chosen

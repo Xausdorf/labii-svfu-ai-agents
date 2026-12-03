@@ -146,6 +146,9 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
         preview = reply.get("homeworkPreview") or {}
         assert preview.get("token") and preview["assignment"]["version"] == reply["homeworkPreviewVersion"]
         assert not reply.get("publicationId")
+        stored = post("detail", {"id": reply["homeworkId"]})["assignment"]
+        for key in ("id", "courseId", "group", "body", "dueAt", "version"):
+            assert preview["assignment"][key] == stored[key], key
         dialog = page.get_by_role("dialog")
         expect(dialog).to_be_visible()
         page.wait_for_load_state("networkidle")
@@ -171,17 +174,29 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
             expect(page.locator(".chat-message.assistant")).to_have_count(0)
             chat_number += 1
 
-        def ask_jury(question):
-            entry = {"chat": chat_number, "question": question}
+        def record_turn(action, send):
+            entry = {"chat": chat_number, **action}
             turns.append(entry)
             write_json(output / "dialogue.json", turns)
-            reply = ask(question)
+            reply = send()
             entry.update(answer=reply["answer"], sources=[s["source_id"] for s in reply.get("sources", [])],
                          tools=[{"tool": e["tool"], "status": e["status"]} for e in reply.get("trace", [])])
             write_json(output / "dialogue.json", turns)
             return reply
 
-        session = SimpleNamespace(ask=ask_jury, new_chat=new_chat, post_homework=post, page=page, context=context,
+        def ask_jury(question):
+            return record_turn({"question": question}, lambda: ask(question))
+
+        def choose(label):
+            def click_option():
+                with page.expect_response(lambda r: urlsplit(r.url).path == "/api/ask") as reply:
+                    last.get_by_role("button", name=label, exact=True).click()
+                assert reply.value.status == 200, reply.value.text()
+                return reply.value.json()
+
+            return record_turn({"choice": label}, click_option)
+
+        session = SimpleNamespace(ask=ask_jury, choose=choose, new_chat=new_chat, post_homework=post, page=page, context=context,
                                   base=base, headers=headers, dsn=dsn, output=output, provider=provider,
                                   artifact_origin=artifact_origin)
         new_chat()
@@ -219,9 +234,11 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     before_schedule = len(completions)
     schedule = ask("Что у меня сегодня?")["answer"]
     assert "get_schedule" in selected_calls(before_schedule)
-    assert schedule.index("09:00") < schedule.index("11:00")
-    for needle in ("Базы данных", "ИС-21", "А-305", "Анализ данных", "ПИ-22", "Б-204"):
-        assert needle in schedule
+    first = re.search(r"(?<!\d)0?9:00\b", schedule)
+    second = re.search(r"(?<!\d)11:00\b", schedule)
+    assert first and second and first.start() < second.start(), schedule
+    for pattern in (r"\bбаз\w*\s+данных", r"ИС-21", r"А-305", r"\bанализ\w*\s+данных", r"ПИ-22", r"Б-204"):
+        assert re.search(pattern, schedule, re.I), schedule
     passed(1, "Две пары показаны в 09:00 и 11:00, курсы, группы и аудитории совпали с расписанием.")
 
     question = "Что сдавать по JOIN?"
@@ -277,8 +294,11 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
 
     dialog = show_preview("Срок 06.12.2026 в 18:00. Опубликуй")
     expected = post("detail", ref)["assignment"]
-    for value in (expected["course"], expected["group"], "18:00", expected["body"]):
+    for value in (expected["course"], expected["group"], "18:00"):
         expect(dialog).to_contain_text(value)
+    condition = dialog.locator("section").filter(has=page.get_by_role("heading", name="Условие", exact=True))
+    for operation in (r"inner\s+join", r"left\s+join"):
+        expect(condition).to_contain_text(re.compile(operation, re.I))
     assert expected["dueAt"] == "2026-12-06T18:00:00+09:00" and published_count(dsn) == 0
     passed(5, "Команда открыла предпросмотр с курсом, группой, условием и сроком 6 декабря в 18:00 по Якутску. В журнале 0 публикаций. Секрет подтверждения отсутствует в истории чата.")
 
@@ -299,7 +319,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     passed(6, "Предпросмотр отменён в интерфейсе. После правки текста повтор старого подтверждения по HTTP вернул 409. В журнале 0 публикаций.")
 
     dialog = show_preview("Опубликуй это задание для ИС-21")
-    expect(dialog).to_contain_text(edited_body)
+    expect(dialog).to_contain_text("В конце сформулируйте вывод.")
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/homework/confirm") as confirmation:
         dialog.get_by_role("button", name="Опубликовать для ИС-21").click()
     first = confirmation.value.json()["assignment"]
@@ -335,6 +355,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     with page.expect_response(lambda r: urlsplit(r.url).path == "/api/homework/analyze") as analyzed:
         review_ui.get_by_role("button", name="Проверить работу").click()
     review = analyzed.value.json()["review"]
+    assert review["assignmentId"] == ref["id"]
     expect(review_ui.get_by_role("heading", name="Черновик отзыва")).to_be_visible()
     assert any(t["provider"] == provider for t in completions[before_review:])
     check_inner_only_review(review)

@@ -158,6 +158,10 @@ def _answer_from_sources(model, question, sources, day):
 
 def _material_followup(model, context, question, courses):
     """Resolve references in a follow-up without treating the previous answer as evidence."""
+    source_instruction = (
+        " Ранее преподаватель выбрал конкретный раздел. Добавь поле keep_source (boolean): true, если преподаватель "
+        "продолжает спрашивать об этом разделе, false, если просит сменить источник, проверить другие или сравнить их."
+        if context.get("source_id") else "")
     messages = [{"role": "system", "content": (
         "Уточни, продолжает ли новая реплика вопрос о материалах той же темы. "
         "Выбор или исправление группы, курса и вопросы о деталях сдачи продолжают тему. "
@@ -165,7 +169,7 @@ def _material_followup(model, context, question, courses):
         "слайды или публикацию) — other. Верни JSON: для other только status=other, "
         "иначе status=continue, question (самостоятельный вопрос с темой и новым уточнением пользователя), "
         "course_id (точный id выбранного курса из списка, null если один курс ещё не выбран). "
-        "Если группа/курс изменились, учитывай последнее уточнение. Не отвечай на вопрос.")},
+        "Если группа/курс изменились, учитывай последнее уточнение. Не отвечай на вопрос." + source_instruction)},
         {"role": "user", "content": json.dumps({"previous": context, "message": question, "courses": courses},
                                               ensure_ascii=False)}]
     reply = model.complete(messages, [], json_mode=True)
@@ -177,7 +181,10 @@ def _material_followup(model, context, question, courses):
         if (result["status"] != "continue" or not isinstance(rewritten, str) or not 0 < len(rewritten.strip()) <= 2000
                 or (course is not None and not any(course == row["id"] for row in courses))):
             raise ValueError
-        return rewritten.strip(), course
+        keep_source = result.get("keep_source", False)
+        if context.get("source_id") and type(result.get("keep_source")) is not bool:
+            raise ValueError
+        return rewritten.strip(), course, keep_source
     except (ValueError, KeyError, TypeError, RecursionError):
         raise LocalModelError("Модель не смогла разобрать уточнение о материалах. Повторите вопрос.") from None
 
@@ -188,11 +195,12 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
     original, match, group = _submission_query(question)
     reply = model = fact = None
     selected = payload.get("materialCourse")
+    chosen = payload.get("materialSource")
     context = payload.get("materialContext")
     has_context = (history and history[-1]["role"] == "assistant" and isinstance(context, dict)
                    and all(isinstance(context.get(k), str) and 0 < len(context[k]) <= 2000 for k in ("topic", "question"))
-                   and (context.get("course_id") is None or isinstance(context["course_id"], str)
-                        and len(context["course_id"]) <= 2000))
+                   and all(context.get(k) is None or isinstance(context[k], str) and len(context[k]) <= 2000
+                           for k in ("course_id", "source_id")))
     if not match and previous and not has_context:
         original, match, group = _submission_query(history[-2]["content"])
         choice, separator, repeated = question.partition(". ")
@@ -205,16 +213,25 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         if model is None:
             raise LocalModelError("Для ответа подключите GigaChat и повторите запрос.")
         courses = catalog.list_courses()
-        followup = _material_followup(model, {k: context.get(k) for k in ("topic", "question", "course_id")},
+        followup = _material_followup(model, {k: context[k] for k in ("topic", "question", "course_id", "source_id") if k in context},
                                      question, courses)
         if not followup:
             return None
-        original, selected = followup
+        original, selected, keep_source = followup
         topic = context["topic"]
         if group:
             group_courses = {row["id"] for row in courses if row["group"].casefold() == group.casefold()}
-            # A single course can be searched directly. Multiple courses still need topic disambiguation.
-            selected = next(iter(group_courses)) if len(group_courses) == 1 else None
+            if len(group_courses) == 1:
+                selected = next(iter(group_courses))
+            else:
+                # The last answer may have used one course of several taught to this group.
+                # Keep the model's resolution only when the teacher also named that course in this turn.
+                words = " " + " ".join(name_words(question)) + " "
+                if selected not in group_courses or not any(row["id"] == selected and
+                        " " + " ".join(name_words(row["name"])) + " " in words for row in courses):
+                    selected = None
+        if keep_source and selected and selected == context.get("course_id"):
+            chosen = chosen or context.get("source_id")
     else:
         return None
     group = group or payload.get("group")
@@ -231,7 +248,6 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
     model = model or (select_model() if select_model else None)
     if model is None:
         raise LocalModelError("Для ответа подключите GigaChat и повторите запрос.")
-    chosen = payload.get("materialSource")
     search = next(tool for tool in course_tools(catalog) if tool.spec.name == "search_course")
     find = Tool(ToolSpec("find_material_courses", "Найти доступные преподавателю курсы с материалами по теме.", {
         "type": "object", "required": ["query"], "additionalProperties": False,
@@ -287,6 +303,8 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         if not sources:
             return "В материалах курса не найден раздел по этой теме. Уточните название темы или методички."
         result["materialContext"] = {"topic": topic, "question": original, "course_id": selected}
+        if chosen is not None:
+            result["materialContext"]["source_id"] = chosen
         conflict = conflict_reply(result, original, sources, day)
         if conflict:
             return conflict

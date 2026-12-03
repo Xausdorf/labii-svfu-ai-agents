@@ -8,7 +8,7 @@ from evals.adapters.classroom_fixture_model import ClassroomFixtureModel
 from teaching_assistant.local_model import LocalModelError
 from teaching_assistant.account_errors import AccountError
 from teaching_assistant.courses import Catalog
-from teaching_assistant.homework_agent import draft_reply, homework_intent, requested_due
+from teaching_assistant.homework_agent import draft_reply, homework_intent, requested_due, wants_publication
 
 
 class HomeworkLessonDates(unittest.TestCase):
@@ -206,6 +206,17 @@ class HomeworkLessonDates(unittest.TestCase):
                 command = f"Срок 6 декабря в 21:15 {zone}. Опубликуй."
                 self.assertTrue(homework_intent(command))
                 self.assertEqual(requested_due(command, day), ("2026-12-07T03:15:00+09:00", None))
+
+    def test_deadline_with_an_unknown_named_zone_requests_clarification(self):
+        day = datetime(2026, 12, 2).date()
+        for zone in ("по Берлину", "по берлинскому времени", "по времени Берлина"):
+            with self.subTest(zone=zone), self.assertRaisesRegex(AccountError, "часовой пояс"):
+                requested_due(f"Поставь срок 6 декабря в 18:00 {zone}.", day)
+        self.assertEqual(requested_due("Срок 6 декабря в 18:00 по курсу «Алгебра».", day),
+                         ("2026-12-06T18:00:00+09:00", None))
+        revised = "Опубликуй это задание со сроком 7 декабря в 10:30 по Якутску."
+        self.assertTrue(wants_publication(revised))
+        self.assertEqual(requested_due(revised, day), ("2026-12-07T10:30:00+09:00", None))
 
     def test_ambiguous_lesson_date_asks_before_saving(self):
         reply = self.reply("Подготовь практику для Э-12 на 6 или 7 декабря.")

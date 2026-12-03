@@ -80,6 +80,21 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             **fields,
         })["assignment"]
 
+    def test_unrecognized_deadline_timezone_cannot_modify_or_publish_the_draft(self):
+        draft = self.draft(dueAt="2026-12-10T18:00:00+09:00")
+        for question in ("Опубликуй это задание со сроком 6 декабря в 18:00 по Берлину.",
+                         "Срок 6 декабря в 18:00 по Берлину. Опубликуй."):
+            with self.subTest(question=question), patch.object(LocalModel, "complete") as model:
+                reply = self.post("ask", {"model": ClassroomFixtureModel.identifier,
+                                          "homeworkId": draft["id"], "question": question}, 422)
+                self.assertIn("часовой пояс", reply["error"])
+                model.assert_not_called()
+        self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
+        with connect(self.dsn) as db:
+            row = db.execute("SELECT confirmation, published_at FROM homework_assignments WHERE id=%s", (draft["id"],)).fetchone()
+            self.assertIsNone(row["confirmation"])
+            self.assertIsNone(row["published_at"])
+
     def test_scoped_preview_cancel_revise_and_replay(self):
         journal = self.enterContext(patch.object(self.server.RequestHandlerClass, "log_message"))
         draft = self.draft()

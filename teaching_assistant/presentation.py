@@ -16,6 +16,7 @@ from pptx.util import Inches, Pt
 
 from .courses import NUMBERED_LESSON
 from .harness import Tool, ToolFailure, ToolSpec
+from .homework_sql import incomplete_joins
 from .sql_example import MAX_COLUMNS, MAX_INPUT_ROWS, MAX_TABLES, SqlExampleError, display_sql_cell, prepare_sql_example
 
 
@@ -471,7 +472,22 @@ def build_presentation(title, goals, explanation, example, exercise, *, sources,
     return output.getvalue()
 
 
-def presentation_tool(available_sources, origin, on_artifact):
+def _check_assignment_example(assignment, sources, sql):
+    task = "\n".join([assignment, *(source["text"] for source in sources)])
+    required = incomplete_joins(task, "")
+    if not required:
+        return
+    shown = set()
+    for result in sql.results if sql else ():
+        evidence = incomplete_joins(task, result.query)
+        if evidence and len(evidence.present) == 1:
+            shown.update(evidence.present)
+    if shown != set(required.missing):
+        raise PresentationError("example_code", "в задании нужно сравнить запросы: передай отдельный исполнимый "
+                                "SELECT для каждого варианта — " + " и ".join(required.missing))
+
+
+def presentation_tool(available_sources, origin, on_artifact, *, assignment_body=None):
     """Accept only catalog identifiers and assemble the only supported artifact type."""
     def export(title, goals, explanation, example, exercise, source_ids, example_code=None, example_tables=None):
         if (not isinstance(source_ids, list) or not 1 <= len(source_ids) <= SOURCE_LIMIT
@@ -493,6 +509,8 @@ def presentation_tool(available_sources, origin, on_artifact):
             sql = prepare_sql_example(example_code, example_tables)
         except SqlExampleError as error:
             raise PresentationError(error.field, str(error)) from None
+        if assignment_body:
+            _check_assignment_example(assignment_body, [sources[key] for key in ids], sql)
         content = build_presentation(title, goals, explanation, example, exercise, example_code=example_code,
                                      sql_example=sql,
                                      sources=[(sources[key], material_url(origin, key)) for key in ids])

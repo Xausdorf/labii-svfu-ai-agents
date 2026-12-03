@@ -71,6 +71,14 @@ class HomeworkFeedback(unittest.TestCase):
                 result, = _feedback({"items": [{**item, "score_rule": rule}]}, self.task["criteria"], work, task)
                 self.assertEqual(result["score"], expected)
 
+    def test_suggestion_on_a_fully_satisfied_criterion_is_optional(self):
+        work = "v = 6 / 2 = 3 м/с"
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление и единица верны.", "quote": work}],
+                "score": 8, "improvement": "Можно записать формулу перед подстановкой."}
+        result, = _feedback({"items": [item]}, self.task["criteria"], work)
+        self.assertIn("Совет\nМожно записать формулу", result["comment"])
+        self.assertNotIn("Доработать", result["comment"])
+
 
 class HomeworkJoinFeedback(unittest.TestCase):
     task = {

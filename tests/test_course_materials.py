@@ -83,6 +83,15 @@ class CourseMaterialsTests(WebWorkflowTestCase):
             "courseId": course, "filename": filename, "content": b64encode(content.encode()).decode(),
         })["material"]
 
+    def followup_model(self, decision):
+        class FollowupModel(ReadModel):
+            def complete(self, messages, tools, **kwargs):
+                if kwargs.get("json_mode") and "previous" in json.loads(messages[-1]["content"]):
+                    return {"content": json.dumps(decision, ensure_ascii=False)}
+                return super().complete(messages, tools, **kwargs)
+
+        self.enterContext(patch.object(self.server.RequestHandlerClass.models, "select", return_value=FollowupModel()))
+
     def test_requirements_clarify_the_course_off_day_and_link_to_the_selected_section(self):
         models = AccountModels("read-fixture", hosted_mode="local")
         models.local = ReadModel()
@@ -128,46 +137,77 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         history = [{"role": "user", "content": "Что сдавать по JOIN для ПИ-22?"},
                    {"role": "assistant", "content": "Для ПИ-22 сдайте CSV."}]
         previous = {"question": history[0]["content"], "topic": "JOIN", "course_id": "analytics"}
-        model = ReadModel()
-        complete = model.complete
-
-        def clarify(messages, tools, **kwargs):
-            request = json.loads(messages[-1]["content"])
-            if "previous" in request:
-                # Even a stale inferred course cannot override the group explicitly corrected by the user.
-                return {"content": json.dumps({"status": "continue", "question": "Что сдавать по JOIN для ИС-21?",
-                                               "course_id": "analytics"}, ensure_ascii=False)}
-            return complete(messages, tools, **kwargs)
-
-        with patch.object(self.server.RequestHandlerClass.models, "select", return_value=model), \
-                patch.object(model, "complete", side_effect=clarify):
-            status, reply, _ = self.call("/api/ask", {"question": "Я перепутал группу: интересует ИС-21.",
-                                         "model": "demo", "history": history, "subjectId": subject,
-                                         "materialContext": previous}, teacher)
-            self.assertEqual(status, 200, reply)
-            self.assertEqual(reply["materialContext"]["course_id"], "db")
-            self.assertEqual([s["source_id"] for s in reply["sources"]], ["db/practicum#practice-4"])
+        decision = {"status": "continue", "question": "Что сдавать по JOIN для ИС-21?"}
+        self.followup_model(decision)
+        for question, inferred_course in (
+            # One explicit group takes precedence over stale inference.
+            ("Я перепутал группу: интересует ИС-21.", "analytics"),
+            # When both are mentioned the first group must not override the model's resolution.
+            ("Не ПИ-22, я перепутал: всё-таки ИС-21. Что сдавать им?", "db"),
+        ):
+            with self.subTest(question=question):
+                decision["course_id"] = inferred_course
+                status, reply, _ = self.call("/api/ask", {"question": question, "model": "demo",
+                                             "history": history, "subjectId": subject, "materialContext": previous}, teacher)
+                self.assertEqual(status, 200, reply)
+                self.assertEqual(reply["materialContext"]["course_id"], "db")
+                self.assertEqual([s["source_id"] for s in reply["sources"]], ["db/practicum#practice-4"])
 
     def test_calendar_question_after_material_answer_uses_calendar(self):
         teacher = self.profile()
-        model = ReadModel()
-        complete = model.complete
+        self.followup_model({"status": "other"})
+        status, reply, _ = self.call("/api/ask", {
+            "model": "demo", "question": "Что у меня сегодня?", "day": "2026-12-02",
+            "history": [{"role": "assistant", "content": "Сдайте CSV."}],
+            "materialContext": {"topic": "JOIN", "question": "Что сдавать по JOIN?", "course_id": "analytics"},
+        }, teacher)
+        self.assertEqual(status, 200, reply)
+        self.assertIn("get_schedule", [e["tool"] for e in reply["trace"]])
+        self.assertNotIn("materialContext", reply)
 
-        def distinguish(messages, tools, **kwargs):
-            if kwargs.get("json_mode") and "previous" in json.loads(messages[-1]["content"]):
-                return {"content": '{"status":"other"}'}
-            return complete(messages, tools, **kwargs)
+    def test_group_with_multiple_courses_requires_explicit_course_choice(self):
+        teacher = self.profile()
+        with connect(self.dsn) as db:
+            db.execute("INSERT INTO catalog_course_groups VALUES ('analytics', 'ИС-21')")
+        self.followup_model({"status": "continue", "question": "Что сдать по JOIN?", "course_id": "analytics"})
+        context = {"topic": "JOIN", "question": "Что сдать по JOIN?", "course_id": None}
+        for question, selected in (("Имею в виду ИС-21.", None),
+                                   ("Мне нужен предмет «Анализ данных» для ИС-21.", "analytics")):
+            with self.subTest(question=question):
+                status, reply, _ = self.call("/api/ask", {"question": question, "model": "demo",
+                                             "history": [{"role": "assistant", "content": "Какой курс?"}],
+                                             "materialContext": context}, teacher)
+                self.assertEqual(status, 200, reply)
+                if selected:
+                    self.assertEqual([s["source_id"] for s in reply["sources"]], ["analytics/guide#topic-4"])
+                else:
+                    self.assertEqual({o["id"] for o in reply["materialOptions"]}, {"db", "analytics"})
 
-        with patch.object(self.server.RequestHandlerClass.models, "select", return_value=model), \
-                patch.object(model, "complete", side_effect=distinguish):
-            status, reply, _ = self.call("/api/ask", {
-                "model": "demo", "question": "Что у меня сегодня?", "day": "2026-12-02",
-                "history": [{"role": "assistant", "content": "Сдайте CSV."}],
-                "materialContext": {"topic": "JOIN", "question": "Что сдавать по JOIN?", "course_id": "analytics"},
-            }, teacher)
+    def test_source_followups_recheck_selected_section_and_clear_it_when_scope_changes(self):
+        teacher = self.profile()
+        alternative = self.upload(teacher, course="db", filename="Вариант.md", content="По JOIN сдайте один PDF-файл (.pdf).")
+        source = "db/practicum#practice-4"
+        status, selected, _ = self.call("/api/ask", {"question": "Что сдавать по JOIN?", "model": "demo",
+                                        "materialCourse": "db", "materialSource": source}, teacher)
+        self.assertEqual(status, 200, selected)
+        context = selected["materialContext"]
+        self.assertEqual(context["source_id"], source)
+        decision = {"status": "continue", "course_id": "db", "question": "Какой срок по JOIN?", "keep_source": True}
+        self.followup_model(decision)
+
+        def follow(question, **overrides):
+            status, reply, _ = self.call("/api/ask", {"question": question, "model": "demo",
+                                         "history": [{"role": "assistant", "content": selected["answer"][:500]}],
+                                         "materialContext": {**context, **overrides}}, teacher)
             self.assertEqual(status, 200, reply)
-            self.assertIn("get_schedule", [e["tool"] for e in reply["trace"]])
-            self.assertNotIn("materialContext", reply)
+            return reply
+
+        self.assertEqual([s["source_id"] for s in follow("А срок в этой методичке указан?")["sources"]], [source])
+        self.assertFalse(follow("А срок в этой методичке указан?", source_id="missing-section")["sources"])
+        self.assertEqual([s["source_id"] for s in follow("А что у ПИ-22?")["sources"]], ["analytics/guide#topic-4"])
+        decision.update(keep_source=False)
+        again = follow("Давай сверимся с другими методичками.")
+        self.assertEqual({o["source"] for o in again["materialOptions"]}, {source, alternative["id"] + "#1"})
 
     def test_requirement_lookup_only_sees_current_user_materials_even_without_lessons(self):
         teacher, colleague = self.profile(), self.profile()
