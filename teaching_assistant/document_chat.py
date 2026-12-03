@@ -5,6 +5,7 @@ import re
 
 from .harness import Call, Tool, ToolSpec, run
 from .local_model import LocalConnectionError, LocalModelError
+from .tool_journal import ToolTrace
 from .schedule_import import (MAX_CHANGES, ImportLimitError, _ALIASES, _CLOCK, _DATE, _WEEKDAYS, _classify, _date,
                               _lessons, _matching_rows, _name_options, _same_teacher, _source_name_in_line, _time, _WORD)
 
@@ -341,7 +342,7 @@ def discuss_attachment(doc, question, profile_name, model, day):
     messages = [{"role": "system", "content": _INSTRUCTIONS},
                 {"role": "user", "content": "Сведения о вложении (JSON):\n" + json.dumps(initial, ensure_ascii=False)},
                 *dialogue, {"role": "user", "content": question}]
-    trace, result = [], None
+    trace, result = ToolTrace(), None
     last_id = None
 
     def step(_, specs, observations):

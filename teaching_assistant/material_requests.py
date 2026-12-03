@@ -11,6 +11,7 @@ from .courses import course_tools, name_words, submission_formats
 from .harness import Call, Tool, ToolSpec, run
 from .homework_agent import material_criteria, material_deadlines
 from .local_model import LocalModelError
+from .tool_journal import ToolTrace
 from .schedule_chat import GROUP_CODE
 from .source_links import material_citation, render_source_links
 
@@ -245,7 +246,7 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         return None
     if not re.search(r"\w", topic):
         return None
-    result = {"sources": [], "choices": [], "trace": []}
+    result = {"sources": [], "choices": [], "trace": ToolTrace()}
     if not selected and not groups and load_material_course and payload.get("subjectId"):
         selected = load_material_course(payload["subjectId"])
     if selected and groups and not any(row["id"] == selected and row["group"].casefold() in group_names
