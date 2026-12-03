@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import Icon from "./Icon.vue";
 import PresentationActions from "./PresentationActions.vue";
@@ -130,7 +131,7 @@ async function save(deck) {
     <PresentationShelf ref="shelf" :items="visibleDecks" @browse="browse" @create="open()" @remove="askRemove"
       @open="id => open(visibleDecks.find(deck => deck.id === id))" />
     <dialog v-if="browsing" ref="library" class="library-dialog glass-surface" aria-labelledby="deck-library-heading"
-      @cancel.prevent="closeLibrary" @click.self="closeLibrary">
+      v-on="dialogBackdrop" @cancel.prevent="closeLibrary">
       <div class="library-panel">
         <header><h2 id="deck-library-heading" class="deck-dialog-title" tabindex="-1" autofocus>Презентации</h2>
           <button type="button" class="deck-action deck-action--icon" aria-label="Закрыть библиотеку" @click="closeLibrary"><Icon name="close" /></button>

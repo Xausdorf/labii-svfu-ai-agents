@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import Icon from "./Icon.vue";
 
@@ -118,7 +119,7 @@ async function submit() {
 
 <template>
   <dialog ref="dialog" class="event-editor glass-surface" lang="ru" aria-labelledby="event-editor-heading"
-    @cancel.stop.prevent="cancel">
+    v-on="dialogBackdrop" @cancel.stop.prevent="cancel">
     <form :aria-busy="busy" @submit.prevent="submit">
       <header>
         <h2 id="event-editor-heading" ref="heading" tabindex="-1">{{ confirmDiscard ? "Выйти без сохранения?" : confirmDelete ? "Удалить занятие?" : lesson ? "Редактировать занятие" : "Новое занятие" }}</h2>

@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, onMounted, ref } from "vue";
 
 const props = defineProps({
@@ -66,7 +67,7 @@ async function confirm() {
 <template>
   <dialog ref="dialog" class="history-dialog glass-surface" aria-labelledby="history-action-heading"
     :aria-describedby="form.field ? undefined : 'history-action-detail'"
-    @cancel.prevent="cancel" @click.self="cancel">
+    v-on="dialogBackdrop" @cancel.prevent="cancel">
     <form :aria-busy="pending" @submit.prevent="confirm">
       <h2 id="history-action-heading">{{ form.heading }}</h2>
       <template v-if="form.field">

@@ -1,4 +1,5 @@
 <script setup>
+import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import AssistantReply from "./AssistantReply.vue";
 import Icon from "./Icon.vue";
@@ -494,7 +495,7 @@ async function refreshReviews() {
       @cancelled="(assignment, error) => finishPreview(assignment, false, error)" @published="finishPreview($event, true)" />
 
     <dialog v-if="draft?.version" ref="deleteDialog" class="hw-dialog" aria-labelledby="hw-delete"
-      @cancel="pending && $event.preventDefault()">
+      v-on="dialogBackdrop" @cancel="pending && $event.preventDefault()">
       <h2 id="hw-delete">{{ announcement ? "Удалить объявление?" : "Удалить задание?" }}</h2>
       <p>«{{ draft.title }}» исчезнет из списка.<template v-if="!announcement"> Связанные работы и отзывы будут удалены.</template></p>
       <p v-if="draft.publicationId && !announcement">Выданные студентам ссылки перестанут работать.</p>
