@@ -8,7 +8,7 @@ from .calendar_dates import CalendarDateQuestion, calendar_date
 from .courses import YAKUTSK, reference_time
 from .local_model import LocalModelError
 from .tool_journal import ToolTrace
-from .schedule_chat import course_filter
+from .schedule_chat import CourseScopeError, check_course_scope, course_filter, named_course_ids
 
 
 _VERBS = {
@@ -96,7 +96,7 @@ def _group(text, courses):
 
 def _course(text, courses):
     quoted = _QUOTED.search(text)
-    if quoted:
+    if quoted and not re.search(r"\bтем[аеуы]\s*:?\s*$", text[:quoted.start()], re.I):
         return next(part.strip() for part in quoted.groups() if part)
     ident = course_filter(text.casefold(), courses)
     for row in courses:
@@ -174,22 +174,24 @@ def _option(row):
     return " · ".join(filter(None, (start.strftime("%H:%M"), row["course"], row.get("group"), row.get("room"))))
 
 
-def _matching_lessons(source, source_day, nearest, select_text, group, now, catalog):
+def _matching_lessons(source, source_day, nearest, select_text, group, now, catalog, active_course):
     filters = {}
     courses = catalog.list_courses()
     source_group = _group(source, courses) or group
     if source_group:
         filters["group"] = source_group
-    course = _course(source, courses)
-    if course:
-        known = [row["id"] for row in courses if row["name"].casefold() == course.casefold()]
-        if len(set(known)) == 1:
-            filters["course_id"] = known[0]
+    named = named_course_ids(source.casefold(), courses)
+    course = "" if named else _course(source, courses)
+    check_course_scope(active_course, named or ({course} if course else set()))
+    if active_course or len(named) == 1:
+        filters["course_id"] = active_course or next(iter(named))
     if nearest:
         rows = catalog.get_next_lesson(after=reference_time(source_day, now).isoformat(), **filters)
     else:
         rows = catalog.get_schedule(day=source_day.isoformat(), **filters)
-    if course:
+    if named:
+        rows = [row for row in rows if row["course_id"] in named]
+    elif course:
         rows = [row for row in rows if course.casefold() in (row["course"].casefold(), row["course_id"].casefold())]
     source_room = _ROOM.search(source)
     if source_room:
@@ -205,7 +207,7 @@ def _matching_lessons(source, source_day, nearest, select_text, group, now, cata
 
 
 def calendar_mutation(question, day: date, catalog, model=None, *, history=(), group=None, now=None,
-                      select_model=None):
+                      select_model=None, active_course=None):
     """Resolve the user's target, then propose a change; never change the calendar here."""
     question = question.replace("‑", "-").replace("–", "-")
     command, supplements = question, []
@@ -217,8 +219,6 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
         if not command:
             return None
         action = _operation(command)
-    if select_model is not None:
-        model = select_model()
     if action == "multiple":
         return _reply("Опишите изменение одного занятия, указав дату, предмет или группу. "
                       "Для добавления расписания целиком прикрепите файл.")
@@ -263,15 +263,31 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
             if len(clocks) != 2 or clocks[1] <= clocks[0]:
                 return clarify("время начала и окончания, например 10:00–11:30")
             start, end = [_stamp(source_day, clock).isoformat() for clock in clocks]
-            details = _details(details_text, catalog.list_courses())
+            courses = catalog.list_courses()
+            details = _details(details_text, courses)
             if not details["course"] and supplements and "название предмета" in supplements[-1][0]:
                 details["course"] = supplements[-1][1].strip()
-            details = _model_fields(model, action, transcript, {"start": start, "end": end}, details, _OPTIONS)
+            named = named_course_ids(details["course"].casefold(), courses)
+            check_course_scope(active_course, named or ({details["course"]} if details["course"] else set()))
+            if len(named) > 1 and not active_course and details["group"]:
+                compatible = {row["id"] for row in courses if row["id"] in named
+                              and row["group"].casefold() == details["group"].casefold()}
+                named = compatible or named
+            if len(named) > 1 and not active_course:
+                return clarify("название предмета и группу")
+            course_id = active_course or next(iter(named), None)
+            if course_id:
+                details["course"] = next(row["name"] for row in courses if row["id"] == course_id)
+            editable = tuple(key for key in _OPTIONS if key != "course" or not course_id)
+            details = _model_fields(select_model() if select_model else model, action, transcript,
+                                    {"start": start, "end": end}, details, editable)
             if not details["course"]:
                 return clarify("название предмета")
             lesson = {**details, "start": start, "end": end}
+            if course_id:
+                lesson["courseId"] = course_id
         else:
-            rows = _matching_lessons(source, source_day or day, nearest, select_text, group, now, catalog)
+            rows = _matching_lessons(source, source_day or day, nearest, select_text, group, now, catalog, active_course)
             if not rows:
                 return _reply("По этим условиям занятий не найдено. Проверьте дату, предмет и группу.")
             if len(rows) > 1:
@@ -282,6 +298,8 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
             if "id" not in row or "revision" not in row:
                 return _reply("Для правки откройте чат со своим календарём.")
             lesson = {key: row[key] for key in ("id", "revision", *_FIELDS)}
+            if row.get("course_id"):
+                lesson["courseId"] = row["course_id"]
             fixed = {"lesson_id": lesson["id"]}
             if action == "update":
                 try:
@@ -301,7 +319,9 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
                 if room:
                     lesson["room"] = room[1]
                 fixed.update(start=lesson["start"], end=lesson["end"])
-            _model_fields(model, action, transcript, fixed, {}, ())
+            _model_fields(select_model() if select_model else model, action, transcript, fixed, {}, ())
+    except CourseScopeError as error:
+        return _reply(str(error), clarification=True)
     except CalendarDateQuestion:
         return clarify("время занятия в формате ЧЧ:ММ")
     except OverflowError:
@@ -309,4 +329,6 @@ def calendar_mutation(question, day: date, catalog, model=None, *, history=(), g
     change = {"action": action, "lesson": lesson}
     if action == "update":
         change["before"] = {key: row[key] for key in ("id", "revision", *_FIELDS)}
+        if "courseId" in lesson:
+            change["before"]["courseId"] = lesson["courseId"]
     return _reply("Проверьте предложенное изменение расписания.", changes=[change], tools=[tool_name])

@@ -12,8 +12,8 @@ const dialog = ref(null);
 const initialControl = ref(null);
 const cancelButton = ref(null);
 const actions = {
-  create: { heading: "Новый предмет", button: "Создать", pending: "Создаём…", field: "Название предмета", inputId: "subject-name", max: 80 },
-  "rename-subject": { heading: "Переименовать предмет", button: "Сохранить", pending: "Сохраняем…", field: "Название предмета", inputId: "subject-name", max: 80 },
+  create: { heading: "Новый курс", button: "Создать", pending: "Создаём…", field: "Название курса", inputId: "subject-name", max: 200 },
+  "rename-subject": { heading: "Переименовать курс", button: "Сохранить", pending: "Сохраняем…", field: "Название курса", inputId: "subject-name", max: 200 },
   "rename-chat": { heading: "Переименовать чат", button: "Сохранить", pending: "Сохраняем…", field: "Название чата", inputId: "chat-name", max: 200 },
   move: { heading: "Переместить чат", button: "Переместить", pending: "Перемещаем…" },
   delete: { heading: "Удалить чат?", button: "Удалить", pending: "Удаляем…" },

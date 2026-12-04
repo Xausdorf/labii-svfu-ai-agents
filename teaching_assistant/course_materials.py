@@ -9,7 +9,7 @@ from threading import BoundedSemaphore
 from uuid import UUID, uuid4
 
 from .account_errors import AccountError
-from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
+from .calendar_queries import COURSE_DIRECTORY, COURSE_FOR_VIEWER, VISIBLE_COURSES
 from .schedule_file_reader import decode_text, read_pdf_text
 
 
@@ -23,29 +23,13 @@ MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*)$")
 HEADING_CLOSING_MARKS = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
 MARKDOWN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
-MATERIAL_COURSES = PERSONAL_CTE + """,
-    personal_material_courses AS (
-        SELECT course_id, course FROM personal
-        UNION
-        SELECT u.course_id, substr(u.course_id, 10)
-        FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
-        WHERE left(u.course_id, 9)='personal:'
-    ),
-    material_courses AS (
-        SELECT id, name FROM visible
-        UNION ALL
-        SELECT course_id, min(course) FROM personal_material_courses
-        WHERE course_id NOT IN (SELECT id FROM visible)
-        GROUP BY course_id
-        UNION ALL
-        SELECT 'subject:' || s.id::text, s.name FROM subjects s JOIN viewer v ON v.owner=s.owner
-    )
-"""
+MATERIAL_COURSES = COURSE_DIRECTORY + ", material_courses AS (SELECT id, name FROM course_directory)"
 MATERIAL_UPLOADS = MATERIAL_COURSES + """,
     visible_uploads AS (
-        SELECT u.id, u.course_id, u.filename, u.fragments
+        SELECT u.id, c.id AS course_id, u.filename, u.fragments, u.created_at, u.digest
         FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
-        JOIN material_courses c ON c.id=u.course_id
+        LEFT JOIN personal_course_aliases a ON a.owner=u.owner AND a.legacy_id=u.course_id
+        JOIN material_courses c ON c.id=COALESCE('subject:' || a.subject_id::text, u.course_id)
     ),
     current_uploads AS (
         SELECT u.id, u.course_id, u.filename, COALESCE(r.version, 1) AS version, COALESCE(r.fragments, u.fragments) AS fragments
@@ -168,14 +152,13 @@ def _split_text(text):
 
 def _list(db, owner, _data):
     courses = db.execute(ACCOUNT_COURSES + "SELECT id, name FROM material_courses ORDER BY name, id", (owner,)).fetchall()
-    materials = db.execute(ACCOUNT_COURSES + f"""
+    materials = db.execute(ACCOUNT_UPLOADS + f"""
         SELECT * FROM (
             SELECT s.source_id AS id, c.id AS "courseId", d.title AS document, s.heading AS section, NULL::timestamptz AS added
             FROM visible c JOIN catalog_documents d ON d.course_id=c.id JOIN catalog_sections s ON s.document_id=d.id
             UNION ALL
             SELECT {FULL_UPLOAD_ID}, u.course_id, u.filename, NULL, u.created_at
-            FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
-            JOIN material_courses c ON c.id=u.course_id
+            FROM visible_uploads u
         ) listed ORDER BY added DESC NULLS LAST, document, section, id
     """, (owner,)).fetchall()
     return {"courses": courses, "materials": [_summary(row) for row in materials]}
@@ -219,8 +202,11 @@ def _detail(db, owner, data):
 
 
 def require_course(db, owner, course):
-    if not db.execute(ACCOUNT_COURSES + "SELECT 1 FROM material_courses WHERE id=%s", (owner, course)).fetchone():
+    row = db.execute(ACCOUNT_COURSES + "SELECT id FROM material_courses WHERE id=" + COURSE_FOR_VIEWER,
+                     (owner, course, course)).fetchone()
+    if row is None:
         raise AccountError("Курс недоступен.", 404, "material_course_unavailable")
+    return row["id"]
 
 
 def authorize_upload(db, session_key, expected_owner, payload):
@@ -235,8 +221,7 @@ def authorize_upload(db, session_key, expected_owner, payload):
     if profile["login"] is None:
         raise AccountError("Войдите в аккаунт, чтобы открыть материалы курса.", 401, "login_required")
     course = _identifier(payload.get("courseId"), "Курс", 220)
-    require_course(db, profile["owner"], course)
-    return course
+    return require_course(db, profile["owner"], course)
 
 
 @dataclass(frozen=True)
@@ -256,8 +241,14 @@ def prepare_upload(course, payload):
 
 
 def _upload(db, owner, upload):
-    course, filename, digest, text = upload.course, upload.filename, upload.digest, upload.text
-    require_course(db, owner, course)
+    course = require_course(db, owner, upload.course)
+    filename, digest, text = upload.filename, upload.digest, upload.text
+    duplicate = db.execute(ACCOUNT_UPLOADS + f"""
+        SELECT {FULL_UPLOAD_ID} AS id FROM visible_uploads u
+        WHERE course_id=%s AND filename=%s AND digest=%s ORDER BY created_at, id LIMIT 1
+    """, (owner, course, filename, digest)).fetchone()
+    if duplicate:
+        return _detail(db, owner, duplicate)
     row = db.execute(f"""
         INSERT INTO course_material_uploads AS u(id,owner,course_id,filename,digest,fragments)
         VALUES (%s,%s,%s,%s,%s,%s)

@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from base64 import b64encode
 from secrets import token_urlsafe
 from unittest.mock import patch
 from uuid import uuid4
@@ -124,6 +125,44 @@ class PresentationChatFlow(WebWorkflowTestCase):
             conflict = self.post("/api/presentation-chats/turn", self.turn(ready["chat"]["revision"], "Для какой аудитории?"), 409)
         self.assertEqual(conflict["presentation"]["title"], "Исправил преподаватель")
         self.assertEqual(conflict["chat"]["messages"], ready["chat"]["messages"])
+
+    def test_generation_and_edit_use_only_materials_of_saved_course(self):
+        status, account, headers = self.call("/api/account/register", {"login": "course-teacher", "password": token_urlsafe(24),
+                                        "displayName": "Преподаватель"}, self.owner)
+        self.assertEqual(status, 200, account)
+        self.owner["Cookie"] = headers["Set-Cookie"].split(";")[0]
+        other_subject = str(uuid4())
+        self.post("/api/subjects/create", {"id": other_subject, "name": "Теория графов"})
+        for subject, filename, content in ((self.subject, "Нормализация.md", "Нормализация. Результат сдать в PDF."),
+                                           (other_subject, "Другой курс.md", "Нормализация. Результат сдать в CSV.")):
+            self.post("/api/course-materials/upload", {"courseId": "subject:" + subject, "filename": filename,
+                      "content": b64encode(content.encode()).decode()})
+
+        def complete(messages, tools, **options):
+            names = [entry["function"]["name"] for entry in tools]
+            if names == ["search_course"]:
+                return {"tool_calls": [tool("search_course", query="Нормализация")]}
+            content = json.dumps(messages, ensure_ascii=False)
+            if "Результат сдать в PDF" not in content or "Результат сдать в CSV" in content:
+                return {"content": "Нет нужного материала."}
+            if names == ["submit_presentation"]:
+                return {"tool_calls": [tool("submit_presentation", slides=[{"title": "Нормализация", "body": "Разберите схему."},
+                                                                          {"title": "Задание", "body": "Сдайте PDF."}])]}
+            if any(message["role"] == "tool" for message in messages):
+                return {"content": "Готово."}
+            return {"tool_calls": [tool("update_slide", slide=2, body="Сдайте результат в формате PDF.")]}
+
+        path = "/api/presentation-chats/turn"
+        with patch.object(LocalModel, "complete", side_effect=complete):
+            generated = self.post(path, {**self.turn(1, "Подготовь слайды по материалам предмета о нормализации"),
+                                         "subjectId": other_subject})
+            edited = self.post(path, self.turn(generated["chat"]["revision"], "Уточни задание по материалам предмета"))
+            standalone = self.post("/api/presentations/generate", {
+                "brief": "Подготовь слайды по материалам предмета о нормализации", "subjectId": self.subject, "model": "fixture",
+            })
+        self.assertEqual(edited["presentation"]["slides"][1]["body"], "Сдайте результат в формате PDF.")
+        self.assertIn("/api/materials?source=", edited["chat"]["messages"][-1]["text"])
+        self.assertEqual(standalone["slides"][1]["body"], "Сдайте PDF.")
 
 
 class ContestPresentationFlow(WebWorkflowTestCase):

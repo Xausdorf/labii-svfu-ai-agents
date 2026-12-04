@@ -1,10 +1,9 @@
 """Resolve the recipient of an explicit deadline or publication command in an ordinary chat."""
 
 import re
-from datetime import date
-
 from .account_errors import AccountError
-from .schedule_chat import GROUP_CODE, course_filter, named_course_ids, unique_option_labels
+from .schedule_chat import (GROUP_CODE, CourseScopeError, canonical_choice, check_course_scope, course_filter,
+                            named_course_ids, referenced_lesson, subject_scope, unique_option_labels)
 
 
 def _reply(answer, **fields):
@@ -57,16 +56,6 @@ def _named_groups(question):
     return list(dict.fromkeys(code.upper() for code in GROUP_CODE.findall(words)))
 
 
-def _lesson(catalog, reference):
-    if not isinstance(reference, dict) or not all(isinstance(reference.get(k), str) for k in ("day", "id")):
-        raise AccountError("Проверьте выбранное занятие.")
-    try:
-        day = date.fromisoformat(reference["day"])
-    except ValueError:
-        raise AccountError("Проверьте дату выбранного занятия.") from None
-    return next((row for row in catalog.get_schedule(day=day.isoformat()) if row["id"] == reference["id"]), None)
-
-
 def resolve_draft_target(catalog, payload, homework_action, *, kind="assignment"):
     """Return ({id, version}, None) or (None, reply). Only the caller may initiate a write."""
     context = _material_context(payload)
@@ -87,15 +76,27 @@ def resolve_draft_target(catalog, payload, homework_action, *, kind="assignment"
         course_ids = {course_hint}
     if not course_ids and previous:
         course_ids = named_course_ids(previous.casefold(), courses)
-    linked = context.get("course_id")
+    linked = canonical_choice(catalog, context.get("course_id"))
+    if linked:
+        context["course_id"] = linked
+    try:
+        active_course = subject_scope(catalog, payload.get("subjectId"))
+        check_course_scope(active_course, course_ids, linked)
+    except CourseScopeError as error:
+        return None, _reply(str(error))
+    if active_course:
+        course_ids = {active_course}
     if linked:
         if course_ids and linked not in course_ids:
             return None, conflict
         course_ids = {linked}
     lesson = None
     if payload.get("scheduleLesson") is not None:
-        lesson = _lesson(catalog, payload["scheduleLesson"])
-        if (not lesson or (course_ids and lesson["course_id"] not in course_ids)
+        try:
+            lesson = referenced_lesson(catalog, payload["scheduleLesson"])
+        except CourseScopeError as error:
+            return None, _reply(str(error))
+        if ((course_ids and lesson["course_id"] not in course_ids)
                 or (groups and groups != [lesson["group"]])):
             return None, conflict
         course_ids, groups = {lesson["course_id"]}, [lesson["group"]]

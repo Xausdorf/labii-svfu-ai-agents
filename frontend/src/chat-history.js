@@ -260,9 +260,9 @@ export function useChatHistory(request, defaultModel = () => null) {
   async function renameSubject(id, name, expectedName) {
     const owner = profile.value?.id;
     checkOwner(owner);
-    name = checkedName(name, 80);
+    name = checkedName(name, 200);
     const subject = subjects.value.find(item => item.id === id);
-    if (!subject) throw new Error("Предмет недоступен.");
+    if (!subject) throw new Error("Курс недоступен.");
     if (subject.name !== expectedName && subject.name !== name) throw nameConflict("subject_conflict");
     try {
       const result = await request("/api/subjects/rename", { id, name, expectedName }, owner);
@@ -342,7 +342,7 @@ export function useChatHistory(request, defaultModel = () => null) {
     if (!chat) throw new Error("Чат недоступен.");
     if (removing.has(chat)) throw new Error("Дождитесь завершения удаления чата.");
     if (renaming.has(chat)) throw new Error("Дождитесь завершения переименования чата.");
-    if (subjectId !== null && !subjects.value.some(item => item.id === subjectId)) throw new Error("Предмет недоступен.");
+    if (subjectId !== null && !subjects.value.some(item => item.id === subjectId)) throw new Error("Курс недоступен.");
     if (chat.subjectId !== subjectId) {
       if (!chat.dirty && !chat.busy && !saving.has(chat)) chat.moveOnly = true;
       chat.subjectId = subjectId;

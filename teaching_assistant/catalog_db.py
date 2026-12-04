@@ -9,7 +9,7 @@ import psycopg
 
 from .account_errors import AccountError
 from .accounts import session_key
-from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
+from .calendar_queries import COURSE_DIRECTORY, COURSE_FOR_VIEWER, SCHEDULE_ROWS, VISIBLE_COURSES
 from .course_materials import CURRENT_MATERIAL_SOURCES, MATERIAL_SOURCES, label_material_source
 from .courses import (CourseCatalog, YAKUTSK, _lesson_time, fragment_matches, matching_fragments,
                       material_topic_terms, schedule_filters, search_terms)
@@ -21,9 +21,6 @@ from .memory import MAX_SCOPE_NOTES, memory_subject
 _VISIBLE = """WITH viewer AS (
     SELECT owner FROM sessions WHERE token_hash = %s AND expires > CURRENT_TIMESTAMP
 ), """ + VISIBLE_COURSES
-
-_FRAGMENTS = "s.source_id, d.title AS document, s.heading AS section, s.content AS text"
-
 
 class PostgresCatalog(CourseCatalog):
     def __init__(self, dsn: str, token: str | None = None):
@@ -38,12 +35,15 @@ class PostgresCatalog(CourseCatalog):
             raise OSError("Учебные данные сейчас недоступны.") from error
 
     def list_courses(self) -> list[dict[str, str]]:
-        return self._read(PERSONAL_CTE + """
+        return self._read(COURSE_DIRECTORY + """, course_groups AS (
+                SELECT c.id AS course_id, g.group_code FROM visible c
+                    JOIN catalog_course_groups g ON g.course_id = c.id
+                UNION
+                SELECT course_id, group_code FROM personal WHERE group_code <> ''
+            )
             SELECT c.id, c.name, COALESCE(g.group_code, '') AS "group"
-            FROM visible c LEFT JOIN catalog_course_groups g ON g.course_id = c.id
-            UNION
-            SELECT course_id, course, group_code FROM personal
-            ORDER BY id, "group"
+            FROM course_directory c LEFT JOIN course_groups g ON g.course_id = c.id
+            ORDER BY c.id, "group"
         """)
 
     def calendar_display_name(self, expected_owner: str | None) -> str:
@@ -79,11 +79,11 @@ class PostgresCatalog(CourseCatalog):
         return [{key: row[key] for key in ("id", "text", "subjectId")} for row in rows if row["id"] is not None]
 
     def list_materials(self) -> list[dict[str, str]]:
-        return self._read(f"""
-            SELECT {_FRAGMENTS}, c.id AS course_id FROM visible c
-            JOIN catalog_documents d ON d.course_id = c.id JOIN catalog_sections s ON s.document_id = d.id
-            ORDER BY c.id, d.id, s.source_id
+        rows = self._read(CURRENT_MATERIAL_SOURCES + """
+            SELECT source_id, document, section, text, course_id, uploaded, starts_document
+            FROM material_sources ORDER BY course_id, source_id
         """)
+        return [label_material_source(row) for row in rows]
 
     def has_active_session(self) -> bool:
         return bool(self._read("SELECT 1 FROM viewer"))
@@ -101,15 +101,27 @@ class PostgresCatalog(CourseCatalog):
         return {row["source_id"] for row in rows}.issuperset(source_ids)
 
     def subject_material_course(self, subject_id) -> str | None:
+        course = self.subject_course(subject_id)
+        if course is None:
+            return None
+        rows = self._read(CURRENT_MATERIAL_SOURCES + " SELECT course_id FROM material_sources WHERE course_id=%s LIMIT 1",
+                          (course,))
+        return rows[0]["course_id"] if rows else None
+
+    def subject_course(self, subject_id) -> str | None:
         subject = memory_subject(subject_id)
         if subject is None:
             return None
-        rows = self._read("""
-            SELECT u.course_id FROM course_material_uploads u JOIN viewer v ON v.owner=u.owner
-            JOIN subjects s ON s.owner=u.owner AND u.course_id='subject:' || s.id::text
-            WHERE s.id=%s LIMIT 1
-        """, (subject,))
-        return rows[0]["course_id"] if rows else None
+        rows = self._read(" SELECT 'subject:' || s.id::text AS id FROM subjects s JOIN viewer v ON s.owner=v.owner"
+                          " WHERE s.id=%s", (subject,))
+        return rows[0]["id"] if rows else None
+
+    def canonical_course(self, course_id) -> str | None:
+        if not isinstance(course_id, str) or not course_id.strip():
+            return None
+        rows = self._read(COURSE_DIRECTORY + " SELECT id FROM course_directory WHERE id=" + COURSE_FOR_VIEWER,
+                          (course_id, course_id))
+        return rows[0]["id"] if rows else None
 
     def search_course(self, *, course_id: str, query: str) -> list[dict[str, str]]:
         if not isinstance(course_id, str) or not course_id.strip():
@@ -119,8 +131,7 @@ class PostgresCatalog(CourseCatalog):
         rows = self._read(CURRENT_MATERIAL_SOURCES + """
             SELECT f.source_id, f.document, f.section, f.text, f.uploaded, f.starts_document FROM material_courses c
             LEFT JOIN material_sources f ON f.course_id=c.id
-            WHERE c.id=%s ORDER BY f.uploaded, f.source_id
-        """, (course_id,))
+            WHERE c.id=""" + COURSE_FOR_VIEWER + " ORDER BY f.uploaded, f.source_id", (course_id, course_id))
         if not rows:
             raise ValueError("Курс недоступен.")
         found = matching_fragments((row for row in rows if row["source_id"] is not None), terms)
@@ -146,8 +157,8 @@ class PostgresCatalog(CourseCatalog):
     def _lessons(self, condition, params, course_id, group, *, nearest=False):
         course_id, group = schedule_filters(course_id, group)
         if course_id is not None:
-            condition += " AND l.course_id = %s"
-            params.append(course_id)
+            condition += " AND l.course_id = " + COURSE_FOR_VIEWER
+            params.extend((course_id, course_id))
         if group is not None:
             # Use Unicode casing even when the database was initialized with LC_CTYPE=C.
             condition += ' AND lower(l.group_code COLLATE pg_catalog."und-x-icu") = lower(%s COLLATE pg_catalog."und-x-icu")'

@@ -14,12 +14,12 @@ test("форма занятия использует якутские дату �
     .map(match => match[0].match(/\bvalue="([^"]+)"/)[1]);
   assert.deepEqual(dates(await render({ startMinute: 1410 })), ["2026-12-02T23:30", "2026-12-03T01:00"]);
   const withSubjects = await render({
-    courses: [{ name: "ИИ агенты" }, { name: "Физкультура" }],
-    subjects: [{ name: "Физкультура" }, { name: "Алгебра" }],
+    courses: [{ id: "agents", name: "ИИ агенты" }, { id: "subject:pe", name: "Физкультура" }],
+    subjects: [{ id: "pe", name: "Физкультура" }, { id: "algebra", name: "Алгебра" }],
   });
-  assert.match(withSubjects, /<option value="Алгебра"/);
-  assert.match(withSubjects, /<option value="ИИ агенты"/);
-  assert.equal((withSubjects.match(/<option value="Физкультура"/g) || []).length, 1);
+  assert.match(withSubjects, /<option value="subject:algebra"[^>]*>Алгебра/);
+  assert.match(withSubjects, /<option value="agents"[^>]*>ИИ агенты/);
+  assert.equal((withSubjects.match(/<option value="subject:pe"/g) || []).length, 1);
   const lesson = {
     id: "catalog:17", course: "Алгебра", start: "2026-12-02T14:30:00Z", end: "2026-12-02T15:30:00Z",
   };
@@ -29,4 +29,22 @@ test("форма занятия использует якутские дату �
   assert.match(editing, />Удалить</);
   const shortLesson = { ...lesson, start: "2026-12-02T14:30:10Z", end: "2026-12-02T14:30:50Z" };
   assert.doesNotMatch(await render({ lesson: shortLesson }), /aria-invalid="true"/);
+});
+
+test("редактор сохраняет текущий курс среди совпадающих названий", async t => {
+  const vite = await createServer({ appType: "custom", logLevel: "silent", server: { middlewareMode: true, hmr: false } });
+  t.after(() => vite.close());
+  const { default: Editor } = await vite.ssrLoadModule("/src/components/CalendarEventEditor.vue");
+  const lesson = {
+    id: "catalog:17", course_id: "math-a", course: "Алгебра", start: "2026-12-02T00:00:00Z", end: "2026-12-02T01:00:00Z",
+  };
+  const courses = [
+    { id: "math-a", name: "Алгебра", group: "ИС-21" },
+    { id: "math-b", name: "Алгебра", group: "ИС-22" },
+    { id: "subject:math", name: "Алгебра", group: "ИС-21" },
+  ];
+  const html = await renderToString(h(Editor, { day: "2026-12-02", lesson, courses, save() {} }));
+  assert.match(html, /<option value="math-a"[^>]*selected[^>]*>Алгебра · ИС-21 · Общее расписание/);
+  assert.match(html, /<option value="subject:math"[^>]*>Алгебра · ИС-21 · Мой курс/);
+  assert.match(html, /<option value="math-b"[^>]*>Алгебра · ИС-22/);
 });

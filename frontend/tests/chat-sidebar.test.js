@@ -40,6 +40,7 @@ function renderedText(node) {
 }
 function element(tag) {
   return markRaw({ tag, children: [], attrs: {}, style: {}, text: "",
+    addEventListener() {},
     focus() { document.activeElement = this; },
     closest(tag) { let node = this; while (node && node.tag !== tag) node = node.parent; return node; },
     contains(node) { while (node && node !== this) node = node.parent; return node === this; },
@@ -1235,4 +1236,149 @@ test("преподаватель открывает материалы из ле
   assert.deepEqual(edits, [{ id: "upload/file", version: 1, text: "## Новая версия\n\n- Пункт" }]);
   assert.ok(find(host, node => node.tag === "li" && renderedText(node) === "Пункт"));
   assert.equal(by("id", "materials-markdown"), undefined);
+});
+
+test("материалы связывают прежний курс с явно выбранным курсом после повторной попытки", async t => {
+  const App = await sidebarApp();
+  const host = element("root");
+  const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  globalThis.window = browserWindow();
+  globalThis.window.history.replaceState(null, "", "https://teacher.example/?view=materials");
+  globalThis.localStorage = storage();
+  globalThis.sessionStorage = storage();
+  globalThis.document = { activeElement: null, querySelector: () => null };
+  const oldId = "retired:physics-archive", subject = { id: crypto.randomUUID(), name: "Физика" };
+  const subjectId = "subject:" + subject.id, owner = "test-teacher";
+  let linked = false, settingsReads = 0;
+  const attempts = [];
+  function courses() {
+    return [...(linked ? [] : [{ id: oldId, name: "Физика из архива" }]), { id: subjectId, name: subject.name }];
+  }
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    if (url === "/api/account") return Response.json({ profile: { id: owner, guest: false }, chats: [], subjects: [subject] });
+    if (url === "/api/workspace") {
+      settingsReads++;
+      return Response.json({ courses: courses(), mode: "demo", day: "2026-12-02", now: "2026-12-02T09:00:00+09:00" });
+    }
+    if (url.startsWith("/api/calendar?")) return Response.json({ lessons: [] });
+    if (url === "/api/course-materials/list") return Response.json({
+      courses: courses(), materials: [{ id: "upload/file", courseId: linked ? subjectId : oldId, document: "Практикум" }],
+    });
+    assert.equal(url, "/api/subjects/link-calendar");
+    assert.equal(options.headers["X-Account-Id"], owner);
+    attempts.push(JSON.parse(options.body));
+    if (attempts.length === 1) return Response.json({ error: "Сбой. Повторите попытку." }, { status: 503 });
+    linked = true;
+    return Response.json({ courseId: subjectId });
+  });
+  const app = renderer.createApp(App);
+  t.after(() => {
+    app.unmount();
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  });
+  const byId = id => find(host, node => node.attrs.id === id);
+  const button = name => find(host, node => node.tag === "button" && renderedText(node) === name);
+  app.mount(host);
+  await settle();
+  byId("materials-course").attrs.onChange({ target: { value: oldId } });
+  await settle();
+  await button("Связать с моим курсом").attrs.onClick();
+  assert.ok(button("Связать курсы").attrs.disabled);
+  byId("materials-link-target").attrs.onChange({ target: { value: subjectId } });
+  await settle();
+  assert.match(renderedText(host), /курса «Физика из архива · Из прежнего каталога» появятся в курсе «Физика»/);
+  const form = find(host, node => node.tag === "form" && node.attrs.class === "material-link-form");
+  const event = { preventDefault() {} };
+  await form.attrs.onSubmit(event);
+  await settle();
+  assert.match(renderedText(host), /Сбой\. Повторите попытку\./);
+  assert.equal(byId("materials-course").attrs.value, oldId);
+  await form.attrs.onSubmit(event);
+  await settle();
+  assert.deepEqual(attempts, Array(2).fill({ courseId: oldId, subjectId: subject.id }));
+  assert.equal(byId("materials-course").attrs.value, subjectId);
+  assert.equal(button("Связать с моим курсом"), undefined);
+  assert.ok(renderedText(host).includes("Практикум"));
+  assert.equal(settingsReads, 2);
+});
+
+test("предпросмотр расписания блокирует сохранение, пока не выбран одноимённый курс", async t => {
+  const Dialog = await sidebarApp("src/components/CalendarProposalDialog.vue");
+  const previous = globalThis.document;
+  globalThis.document = { activeElement: null };
+  const host = element("root");
+  const lesson = { course: "Алгебра", start: "2026-12-02T09:00:00+09:00", end: "2026-12-02T10:00:00+09:00" };
+  const courses = [
+    { id: "algebra", name: "Алгебра", group: "ИС-21" },
+    { id: "subject:algebra", name: "Алгебра", group: "ИС-22" },
+  ];
+  const writes = [];
+  const app = renderer.createApp(Dialog, { changes: [{ action: "create", lesson }], courses,
+    profile: { id: "teacher" }, request: () => assert.fail("Открыт готовый предпросмотр"),
+    async apply(changes, owner) { writes.push({ owner, changes }); return { applied: 1 }; },
+  });
+  t.after(() => {
+    app.unmount();
+    if (previous === undefined) delete globalThis.document; else globalThis.document = previous;
+  });
+  app.mount(host);
+  const event = { preventDefault() {} };
+  const form = find(host, node => node.tag === "form");
+  const submit = () => find(host, node => node.tag === "button" && node.attrs.type === "submit");
+  assert.ok(submit().attrs.disabled);
+  await form.attrs.onSubmit(event);
+  assert.deepEqual(writes, []);
+  const select = find(host, node => node.tag === "select");
+  assert.match(renderedText(select), /ИС-21 · Общее расписание.*ИС-22 · Мой курс/);
+  select.attrs.onChange({ target: { value: "subject:algebra" } });
+  await nextTick();
+  assert.ok(!submit().attrs.disabled);
+  await form.attrs.onSubmit(event);
+  assert.deepEqual(writes, [{ owner: "teacher", changes: [{ action: "create", lesson: { ...lesson, courseId: "subject:algebra" } }] }]);
+});
+
+test("новое задание внутри курса предлагает только группы этого курса и не скрывает чужое открытое задание", async t => {
+  const Workspace = await sidebarApp("src/components/HomeworkWorkspace.vue");
+  const previous = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = browserWindow();
+  globalThis.document = { activeElement: null };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  });
+  const courses = [
+    { id: "subject:physics", name: "Физика", group: "Х-21" },
+    { id: "subject:algebra", name: "Алгебра", group: "А-21" },
+  ];
+  const rendered = async (selected, subject) => {
+    const host = element("root");
+    const app = renderer.createApp(Workspace, { courses, models: [], selected, subject, async call(action) {
+      assert.equal(action, "detail");
+      return { assignment: { id: "existing", version: 1, title: "Квадратные уравнения", course: "Алгебра",
+        courseId: "subject:algebra", group: "А-20", sourceIds: [], criteria: [] }, sources: [], reviews: [] };
+    } });
+    app.mount(host);
+    try {
+      await settle();
+      const choice = find(host, node => node.tag === "select");
+      return { selected: choice.attrs.value, options: renderedText(choice), text: renderedText(host) };
+    } finally { app.unmount(); }
+  };
+  const scoped = await rendered("new", { id: "physics" });
+  assert.equal(scoped.selected, JSON.stringify(["subject:physics", "Х-21"]));
+  assert.match(scoped.options, /Физика · Х-21/);
+  assert.doesNotMatch(scoped.options, /Алгебра/);
+  const noGroups = await rendered("new", { id: "chemistry" });
+  assert.equal(noGroups.selected, "");
+  assert.doesNotMatch(noGroups.options, /Алгебра|Физика/);
+  assert.match(noGroups.text, /Добавьте в календарь занятие с группой для этого курса/);
+  const general = await rendered("new");
+  assert.match(general.options, /Физика · Х-21/);
+  assert.match(general.options, /Алгебра · А-21/);
+  const existing = await rendered("existing", { id: "physics" });
+  assert.equal(existing.selected, JSON.stringify(["subject:algebra", "А-20"]));
+  assert.match(existing.options, /Алгебра · А-20/);
 });

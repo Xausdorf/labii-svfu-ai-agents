@@ -16,12 +16,12 @@ const input = ref(null);
 const list = ref(null);
 const query = ref("");
 const directory = computed(() => props.mode === "subjects");
-const title = computed(() => directory.value ? "Все предметы" : "Найти чат");
+const title = computed(() => directory.value ? "Все курсы" : "Найти чат");
 const subjectNames = computed(() => new Map(props.subjects.map(s => [s.id, s.name])));
 const entries = computed(() => {
   if (directory.value) return props.subjects.map(s => ({ id: s.id, title: s.name }));
   return props.chats.map(chat => {
-    const subject = chat.subjectId == null ? "Общие чаты" : subjectNames.value.get(chat.subjectId) || "Предмет недоступен";
+    const subject = chat.subjectId == null ? "Общие чаты" : subjectNames.value.get(chat.subjectId) || "Курс недоступен";
     return { id: chat.id, title: chat.title || "Новый чат",
       context: chat.type === "presentation" ? `Презентация · ${subject}` : subject };
   });
@@ -67,11 +67,11 @@ function moveFocus(event, step) {
       <button type="button" class="close" aria-label="Закрыть" @click="finish('close')"><Icon name="close" /></button>
     </header>
     <input id="sidebar-navigation-query" ref="input" type="text" role="searchbox" autocomplete="off"
-      :aria-label="directory ? 'Поиск по названию предмета' : 'Поиск по названию чата или предмета'"
-      :placeholder="directory ? 'Название предмета' : 'Название чата или предмета'" :value="query"
+      :aria-label="directory ? 'Поиск по названию курса' : 'Поиск по названию чата или курса'"
+      :placeholder="directory ? 'Название курса' : 'Название чата или курса'" :value="query"
       @input="query = $event.target.value" @keydown.down.prevent="moveFocus($event, 1)"
       @keydown.enter.prevent="!$event.isComposing && matches.length && choose(matches[0].id)" />
-    <ul v-if="matches.length" ref="list" :aria-label="directory ? 'Предметы' : 'Найденные чаты'"
+    <ul v-if="matches.length" ref="list" :aria-label="directory ? 'Курсы' : 'Найденные чаты'"
       @keydown.down.prevent="moveFocus($event, 1)" @keydown.up.prevent="moveFocus($event, -1)">
       <li v-for="entry in matches" :key="entry.id">
         <button type="button" :data-navigation-result="entry.id" @click="choose(entry.id)">
@@ -81,9 +81,9 @@ function moveFocus(event, step) {
     </ul>
     <p role="status" :class="{ 'sr-only': matches.length }">
       <template v-if="matches.length">{{ query.trim() ? "Найдено: " + matches.length : "" }}</template>
-      <template v-else>{{ query.trim() ? "Ничего не найдено." : directory ? "Пока нет предметов." : "Пока нет чатов." }}</template>
+      <template v-else>{{ query.trim() ? "Ничего не найдено." : directory ? "Пока нет курсов." : "Пока нет чатов." }}</template>
     </p>
-    <nav v-if="directory && (showMaterials || showHomework)" aria-label="По всем предметам">
+    <nav v-if="directory && (showMaterials || showHomework)" aria-label="По всем курсам">
       <button v-if="showMaterials" type="button" @click="finish('open-materials')"><Icon name="book" />Все материалы</button>
       <button v-if="showHomework" type="button" @click="finish('open-homework')"><Icon name="file" />Все задания</button>
     </nav>

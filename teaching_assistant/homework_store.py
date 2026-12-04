@@ -8,7 +8,8 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .announcement_dates import replace_announcement_date
-from .calendar_queries import PERSONAL_CTE, VISIBLE_COURSES
+from .calendar_queries import COURSE_FOR_VIEWER, PERSONAL_CTE, VISIBLE_COURSES
+from .course_identity import resolve_course_id
 from .course_materials import ACCOUNT_SOURCES, label_material_source
 from .courses import YAKUTSK
 
@@ -25,6 +26,19 @@ RECIPIENTS = OWNER_CATALOG + PERSONAL_CTE + """,
     )
 """
 MAX_SUBMISSION = 16000
+
+ASSIGNMENT_COURSE = "COALESCE(c.id, a.course_id)"
+ASSIGNMENT_SUBJECT = "COALESCE(c.subject_id, a.subject_id)"
+ASSIGNMENT_COURSE_JOINS = """
+    LEFT JOIN personal_course_aliases alias ON (alias.owner, alias.legacy_id)=(a.owner, a.course_id)
+    LEFT JOIN owned_courses c ON c.owner=a.owner
+        AND c.id=COALESCE('subject:' || alias.subject_id::text, a.course_id)
+"""
+# Keep owned records accessible when their calendar group is no longer available.
+RECIPIENT_NAME = """
+    COALESCE(r.name, c.name,
+        CASE WHEN left(a.course_id, 9)='personal:' THEN substr(a.course_id, 10) ELSE a.course_id END)
+"""
 
 
 def key(value):
@@ -106,19 +120,30 @@ def assignment(row):
 
 
 def require_recipient(db, owner, course, group):
-    if not db.execute(RECIPIENTS + "SELECT 1 FROM recipients WHERE id=%s AND group_code=%s",
-                      (owner, course, group)).fetchone():
+    recipient = db.execute(RECIPIENTS + f"""
+        SELECT r.id, c.subject_id FROM recipients r LEFT JOIN owned_courses c ON c.id=r.id
+        WHERE r.id={COURSE_FOR_VIEWER} AND r.group_code=%s
+    """, (owner, course, course, group)).fetchone()
+    if not recipient:
         raise AccountError("Курс или группа недоступны.", 404, "recipient_unavailable")
+    return recipient
 
 
-# Keep owned records accessible when their calendar group is no longer available.
-RECIPIENT_NAME = "COALESCE(r.name, CASE WHEN a.course_id LIKE 'personal:%%' THEN substr(a.course_id, 10) ELSE a.course_id END)"
+def retained_legacy_recipient(db, owner, course, group):
+    """Keep the original recipient check for public links issued before courses were linked."""
+    if not course.startswith("personal:"):
+        return False
+    return db.execute(OWNER_CATALOG + PERSONAL_CTE + """
+        SELECT 1 FROM personal WHERE left(course_id, 8)='retired:' AND course=%s AND group_code=%s LIMIT 1
+    """, (owner, course[9:], group)).fetchone() is not None
 
 
 def current(db, owner, identifier, *, allow_inactive_recipient=False):
     row = db.execute(RECIPIENTS + f"""
-        SELECT a.*, {RECIPIENT_NAME} AS name FROM homework_assignments a
-        LEFT JOIN recipients r ON (r.id, r.group_code) = (a.course_id, a.group_code)
+        SELECT a.id, a.group_code, a.content, a.version, a.confirmation, a.published_at,
+            {ASSIGNMENT_COURSE} AS course_id, {ASSIGNMENT_SUBJECT} AS subject_id, {RECIPIENT_NAME} AS name
+        FROM homework_assignments a {ASSIGNMENT_COURSE_JOINS}
+        LEFT JOIN recipients r ON (r.id, r.group_code) = ({ASSIGNMENT_COURSE}, a.group_code)
         WHERE a.owner=%s AND a.id=%s AND (%s OR r.id IS NOT NULL)
         LIMIT 1 FOR UPDATE OF a
     """, (owner, owner, identifier, allow_inactive_recipient)).fetchone()
@@ -141,16 +166,18 @@ def verify_version(row, data):
 
 
 def list_assignments(db, owner, data):
-    subject = data.get("subjectId")
+    subject = key(data["subjectId"]) if data.get("subjectId") else None
     rows = db.execute(RECIPIENTS + f"""
-        SELECT DISTINCT ON (a.updated_at, a.id) a.id::text, a.subject_id::text AS "subjectId",
+        SELECT DISTINCT ON (a.updated_at, a.id) a.id::text, {ASSIGNMENT_SUBJECT}::text AS "subjectId",
+            {ASSIGNMENT_COURSE} AS "courseId",
             a.content->>'title' AS title, a.content->>'dueAt' AS "dueAt", a.group_code AS "group",
             COALESCE(a.content->>'kind', 'assignment') AS kind, a.content->>'announcementDate' AS "announcementDate",
             {RECIPIENT_NAME} AS course, CASE WHEN a.published_at IS NOT NULL THEN a.id::text END AS "publicationId"
-        FROM homework_assignments a LEFT JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
-        WHERE a.owner=%s AND (%s::uuid IS NULL OR a.subject_id=%s)
+        FROM homework_assignments a {ASSIGNMENT_COURSE_JOINS}
+        LEFT JOIN recipients r ON (r.id,r.group_code)=({ASSIGNMENT_COURSE},a.group_code)
+        WHERE a.owner=%s AND (%s::uuid IS NULL OR {ASSIGNMENT_SUBJECT}=%s)
         ORDER BY a.updated_at DESC, a.id DESC
-    """, (owner, owner, key(subject) if subject else None, subject)).fetchall()
+    """, (owner, owner, subject, subject)).fetchall()
     return {"assignments": rows}
 
 
@@ -160,7 +187,7 @@ def draft_targets(db, owner, data):
     if subject and not db.execute("SELECT 1 FROM subjects WHERE id=%s AND owner=%s", (subject, owner)).fetchone():
         return {"unavailable": True}
     sources = []
-    course_ids = data["courseIds"]
+    course_ids = [resolve_course_id(db, owner, course) for course in data["courseIds"]]
     source_ids = data["sourceIds"]
     if source_ids:
         rows = db.execute(ACCOUNT_SOURCES + """
@@ -174,17 +201,18 @@ def draft_targets(db, owner, data):
         course_ids = sorted(source_courses)
         sources = [label_material_source(row) for row in rows]
     groups, lesson, topic = data["groups"], data["lesson"], data["topicWords"]
-    rows = db.execute(RECIPIENTS + """
+    rows = db.execute(RECIPIENTS + f"""
         SELECT a.id::text, a.version, a.content->>'title' AS title, a.group_code AS "group",
                r.name AS course, a.content->>'dueAt' AS "dueAt", a.published_at IS NOT NULL AS published
-        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+        FROM homework_assignments a {ASSIGNMENT_COURSE_JOINS}
+        JOIN recipients r ON (r.id,r.group_code)=({ASSIGNMENT_COURSE},a.group_code)
         WHERE a.owner=%s AND COALESCE(a.content->>'kind', 'assignment')=%s
-          AND (%s::uuid IS NULL OR a.subject_id=%s)
-          AND (%s::text[]='{}' OR a.course_id=ANY(%s))
-          AND (%s::text[]='{}' OR a.group_code=ANY(%s))
+          AND (%s::uuid IS NULL OR {ASSIGNMENT_SUBJECT}=%s)
+          AND (cardinality(%s::text[])=0 OR {ASSIGNMENT_COURSE}=ANY(%s))
+          AND (cardinality(%s::text[])=0 OR a.group_code=ANY(%s))
           AND (%s='' OR a.content->>'lessonId'=%s)
           AND ((a.content->'sourceIds') ?| %s OR (
-                   (%s::text[]='{}' OR (%s::text[] <> '{}' AND a.content->'sourceIds'='[]'::jsonb))
+                   (cardinality(%s::text[])=0 OR (cardinality(%s::text[])>0 AND a.content->'sourceIds'='[]'::jsonb))
                    AND regexp_split_to_array(translate(lower(a.content->>'title'),
                         'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё', 'абвгдеежзийклмнопрстуфхцчшщъыьэюяе'),
                         '[^[:alnum:]а-я_]+') @> %s::text[]))
@@ -216,7 +244,10 @@ def review_context(db, owner, data):
 
 
 def chat_review_assignment(db, owner, data):
-    return {"assignment": assignment(current_homework(db, owner, key(data.get("id"))))}
+    result = assignment(current_homework(db, owner, key(data.get("id"))))
+    if data.get("courseId") is not None and result["courseId"] != resolve_course_id(db, owner, data["courseId"]):
+        raise AccountError("Задание недоступно в этом курсе.", 404, "homework_unavailable")
+    return {"assignment": result}
 
 
 def chat_review_candidates(db, owner, data):
@@ -230,16 +261,19 @@ def chat_review_candidates(db, owner, data):
     group = normalized.format("a.group_code")
     query = re.sub(r"[^\w]+", " ", search_term("query")).strip()
     group_term = search_term("group")
+    scope = resolve_course_id(db, owner, data["courseId"]) if data.get("courseId") is not None else None
     rows = db.execute(RECIPIENTS + f"""
         SELECT a.id::text, a.content->>'title' AS title, a.group_code AS "group", r.name AS course,
             a.content->>'dueAt' AS "dueAt", left(a.content->>'body', 140) AS excerpt
-        FROM homework_assignments a JOIN recipients r ON (r.id,r.group_code)=(a.course_id,a.group_code)
+        FROM homework_assignments a {ASSIGNMENT_COURSE_JOINS}
+        JOIN recipients r ON (r.id,r.group_code)=({ASSIGNMENT_COURSE},a.group_code)
         WHERE a.owner=%s AND COALESCE(a.content->>'kind', 'assignment')='assignment'
+          AND (%s::text IS NULL OR r.id=%s)
           AND (%s='' OR strpos(' ' || regexp_replace({task}, '[^[:alnum:]а-я_]+', ' ', 'g') || ' ', ' ' || %s || ' ') > 0)
           AND strpos({course}, %s) > 0
           AND (%s='' OR {group}=%s)
         ORDER BY a.updated_at DESC, a.id DESC LIMIT 6
-    """, (owner, owner, query, query, search_term("course"), group_term, group_term)).fetchall()
+    """, (owner, owner, scope, scope, query, query, search_term("course"), group_term, group_term)).fetchall()
     return {"assignments": rows}
 
 
@@ -270,11 +304,14 @@ def save(db, owner, data, *, generated=False):
         if "requestedDueDate" not in data:
             data = {**data, "requestedDueDate": original["content"].get("requestedDueDate")}
     content = normalized_content(data)
-    subject = key(data["subjectId"]) if data.get("subjectId") else None
-    if subject and not db.execute("SELECT 1 FROM subjects WHERE owner=%s AND id=%s", (owner, subject)).fetchone():
-        raise AccountError("Предмет недоступен.", 404, "subject_unavailable")
     course = text(data.get("courseId"), "Курс", 180, required=True)
     group = text(data.get("group"), "Группа", 80, required=True)
+    recipient = require_recipient(db, owner, course, group)
+    course, subject = recipient["id"], recipient["subject_id"]
+    if subject is None and data.get("subjectId"):
+        subject = key(data["subjectId"])
+        if not db.execute("SELECT 1 FROM subjects WHERE owner=%s AND id=%s", (owner, subject)).fetchone():
+            raise AccountError("Предмет недоступен.", 404, "subject_unavailable")
     if generated:
         if data.get("plan"):
             content["plan"] = data["plan"]
@@ -286,7 +323,6 @@ def save(db, owner, data, *, generated=False):
                 content["plan"] = previous["plan"]
                 if previous.get("learningOutcomes"):
                     content["learningOutcomes"] = previous["learningOutcomes"]
-    require_recipient(db, owner, course, group)
     actual = db.execute(ACCOUNT_SOURCES + """
         SELECT source_id FROM material_sources WHERE course_id=%s AND source_id=ANY(%s)
     """, (owner, course, content["sourceIds"])).fetchall()

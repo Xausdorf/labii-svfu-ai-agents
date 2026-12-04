@@ -131,20 +131,20 @@ watch([subjectId, () => props.collapsed], () => { actionsId.value = null; resetD
       </header>
       <div class="sidebar-compose">
         <button class="sidebar-row new-chat" type="button" :data-new-subject-chat="subject?.id"
-          :aria-label="subject ? 'Новый чат в предмете «' + subject.name + '»' : 'Новый чат'"
-          :title="collapsed ? (subject ? 'Новый чат в предмете «' + subject.name + '»' : 'Новый чат') : undefined"
+          :aria-label="subject ? 'Новый чат в курсе «' + subject.name + '»' : 'Новый чат'"
+          :title="collapsed ? (subject ? 'Новый чат в курсе «' + subject.name + '»' : 'Новый чат') : undefined"
           @click="newChat">
           <span class="sidebar-icon"><Icon name="compose" /></span>
           <span class="rail-label">Новый чат</span>
         </button>
         <button v-if="collapsed" class="sidebar-row subjects-jump" type="button" data-subjects-shortcut
-          aria-label="Предметы" title="Предметы" aria-haspopup="dialog" @click="picker = 'subjects'">
+          aria-label="Курсы" title="Курсы" aria-haspopup="dialog" @click="picker = 'subjects'">
           <span class="sidebar-icon"><Icon name="folder" /></span>
         </button>
       </div>
     </div>
 
-    <nav v-if="subject && (showMaterials || showHomework)" class="subject-tools" aria-label="Разделы предмета">
+    <nav v-if="subject && (showMaterials || showHomework)" class="subject-tools" aria-label="Разделы курса">
       <button v-if="showMaterials" class="sidebar-row workspace-link" type="button" aria-label="Материалы курса"
         :aria-current="isMaterials ? 'page' : undefined" :title="collapsed ? 'Материалы курса' : undefined" @click="emit('open-materials')">
         <span class="sidebar-icon"><Icon name="book" /></span><span class="rail-label">Материалы</span>
@@ -159,15 +159,15 @@ watch([subjectId, () => props.collapsed], () => { actionsId.value = null; resetD
       <span>{{ moveError }}</span>
       <button type="button" aria-label="Закрыть сообщение" @click="$emit('dismiss-move-error')"><Icon name="close" /></button>
     </div>
-    <nav id="sidebar-history" class="sidebar-history" aria-label="Предметы и история чатов"
+    <nav id="sidebar-history" class="sidebar-history" aria-label="Курсы и история чатов"
       :aria-hidden="collapsed || undefined" :inert="collapsed">
       <section v-if="!subject" id="sidebar-subjects" aria-labelledby="subjects-heading">
         <div class="section-heading">
-          <h3 id="subjects-heading">Предметы</h3>
+          <h3 id="subjects-heading">Курсы</h3>
           <button v-if="!collapsed" class="all-subjects"
-            type="button" data-all-subjects aria-label="Все предметы" aria-haspopup="dialog" @click="picker = 'subjects'">Все</button>
+            type="button" data-all-subjects aria-label="Все курсы" aria-haspopup="dialog" @click="picker = 'subjects'">Все</button>
           <button v-if="!collapsed" type="button" class="create-subject" data-create-subject
-            aria-label="Создать предмет" title="Создать предмет" @click="$emit('create-subject')"><Icon name="plus" /></button>
+            aria-label="Создать курс" title="Создать курс" @click="$emit('create-subject')"><Icon name="plus" /></button>
         </div>
         <ul class="subject-list">
           <li v-for="item in subjects.slice(0, 3)" :key="item.id" class="subject-row"
@@ -180,26 +180,26 @@ watch([subjectId, () => props.collapsed], () => { actionsId.value = null; resetD
               <Icon name="folder" /><span>{{ item.name }}</span><i class="disclosure" aria-hidden="true"></i>
             </button>
             <button v-if="!collapsed" type="button" class="rename-subject" :data-rename-subject="item.id"
-              :aria-label="'Переименовать предмет «' + item.name + '»'" title="Переименовать предмет"
+              :aria-label="'Переименовать курс «' + item.name + '»'" title="Переименовать курс"
               @click="renameSubject(item.id, $event)"><Icon name="pencil" /></button>
           </li>
         </ul>
       </section>
-      <section class="general-history" :aria-label="subject ? 'Чаты предмета' : 'История чатов'"
+      <section class="general-history" :aria-label="subject ? 'Чаты курса' : 'История чатов'"
         :data-drop-history="!subject && !dragId ? '' : undefined"
         @dragenter="hoverTarget(subject?.id ?? null, $event)" @dragover="hoverTarget(subject?.id ?? null, $event)"
         @dragleave="leaveTarget(subject?.id ?? null, $event)" @drop="dropChat(subject?.id ?? null, $event)">
         <div class="section-heading">
-          <h3 v-if="subject && mobile" class="drawer-subject"><span class="sr-only">Чаты предмета — </span>{{ subject.name }}</h3>
-          <h3 v-else>{{ subject ? 'Чаты предмета' : 'Недавние чаты' }}</h3>
+          <h3 v-if="subject && mobile" class="drawer-subject"><span class="sr-only">Чаты курса — </span>{{ subject.name }}</h3>
+          <h3 v-else>{{ subject ? 'Чаты курса' : 'Недавние чаты' }}</h3>
           <button v-if="subject && !collapsed" type="button" class="rename-subject" :data-rename-subject="subject.id"
-            :aria-label="'Переименовать предмет «' + subject.name + '»'" title="Переименовать предмет"
+            :aria-label="'Переименовать курс «' + subject.name + '»'" title="Переименовать курс"
             @click="renameSubject(subject.id, $event)"><Icon name="pencil" /></button>
         </div>
         <div :key="subject?.id ?? ''" class="general-chat-list">
           <HistoryChatList v-if="visibleChats.length" :chats="visibleChats" :active-id="selectedChat" :actions-id="actionsId"
             :collapsed="collapsed" :can-move="subjects.length > 0" v-on="rowActions" />
-          <p v-else class="empty-history">{{ subject ? 'У предмета пока нет чатов.' : 'Здесь появятся чаты без предмета.' }}</p>
+          <p v-else class="empty-history">{{ subject ? 'В курсе пока нет чатов.' : 'Здесь появятся чаты без курса.' }}</p>
         </div>
       </section>
 

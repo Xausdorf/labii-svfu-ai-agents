@@ -1,28 +1,12 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { rangeLength, shiftDay, weekStart } from "../calendar.js";
+import { courseOptions } from "../course-options.js";
 
 const props = defineProps({ courses: Array, courseId: String, range: Object, day: String, today: String });
 const emit = defineEmits(["course", "period"]);
 const draft = ref(null), error = ref("");
-const options = computed(() => {
-  const byId = new Map(), nameCounts = new Map();
-  for (const { id, name, group } of props.courses) {
-    if (!id || !name) continue;
-    if (!byId.has(id)) {
-      byId.set(id, { id, name, groups: new Set() });
-      nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-    }
-    if (group) byId.get(id).groups.add(group);
-  }
-  const rows = [...byId.values()].map(({ id, name, groups }) => ({
-    id, label: nameCounts.get(name) > 1 && groups.size ? name + " · " + [...groups].join(", ") : name,
-  }));
-  const labelCounts = new Map();
-  for (const { label } of rows) labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
-  for (const row of rows) if (labelCounts.get(row.label) > 1) row.label += " · " + row.id;
-  return rows.sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true }));
-});
+const options = computed(() => courseOptions(props.courses));
 const mode = computed(() => {
   if (draft.value) return "dates";
   if (!props.range) return "week";

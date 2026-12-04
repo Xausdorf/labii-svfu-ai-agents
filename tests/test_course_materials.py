@@ -131,9 +131,6 @@ class CourseMaterialsTests(WebWorkflowTestCase):
 
     def test_material_followup_uses_new_group_and_fresh_evidence_after_clarification(self):
         teacher = self.profile()
-        subject = str(uuid4())
-        self.assertEqual(self.call("/api/subjects/create", {"id": subject, "name": "Открытый предмет"}, teacher)[0], 200)
-        self.upload(teacher, course="subject:" + subject, content="По теме JOIN сдайте отчёт в формате PDF.")
         history = [{"role": "user", "content": "Что сдавать по JOIN для ПИ-22?"},
                    {"role": "assistant", "content": "Для ПИ-22 сдайте CSV."}]
         previous = {"question": history[0]["content"], "topic": "JOIN", "course_id": "analytics"}
@@ -148,17 +145,32 @@ class CourseMaterialsTests(WebWorkflowTestCase):
             with self.subTest(question=question):
                 decision["course_id"] = inferred_course
                 status, reply, _ = self.call("/api/ask", {"question": question, "model": "demo",
-                                             "history": history, "subjectId": subject, "materialContext": previous}, teacher)
+                                             "history": history, "materialContext": previous}, teacher)
                 self.assertEqual(status, 200, reply)
                 self.assertEqual(reply["materialContext"]["course_id"], "db")
                 self.assertEqual([s["source_id"] for s in reply["sources"]], ["db/practicum#practice-4"])
 
         decision["course_id"] = None
         status, reply, _ = self.call("/api/ask", {"question": "А если рассматривать ИС-21 и ПИ-22?",
-                                     "model": "demo", "history": history, "subjectId": subject,
+                                     "model": "demo", "history": history,
                                      "materialContext": previous}, teacher)
         self.assertEqual(status, 200, reply)
         self.assertEqual({o["id"] for o in reply.get("materialOptions", [])}, {"db", "analytics"})
+
+    def test_material_followup_in_subject_cannot_switch_to_an_unrelated_group_course(self):
+        teacher = self.profile()
+        subject = str(uuid4())
+        self.assertEqual(self.call("/api/subjects/create", {"id": subject, "name": "Открытый предмет"}, teacher)[0], 200)
+        self.upload(teacher, course="subject:" + subject, content="По теме JOIN сдайте отчёт в формате PDF.")
+        self.followup_model({"status": "continue", "question": "Что сдавать по JOIN для ИС-21?", "course_id": "db"})
+        status, reply, _ = self.call("/api/ask", {
+            "question": "Я перепутал группу: интересует ИС-21.", "model": "demo", "subjectId": subject,
+            "history": [{"role": "assistant", "content": "Для ПИ-22 сдайте CSV."}],
+            "materialContext": {"question": "Что сдавать по JOIN для ПИ-22?", "topic": "JOIN", "course_id": "analytics"},
+        }, teacher)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply["sources"], [])
+        self.assertIn("Уточните курс и группу", reply["answer"])
 
     def test_calendar_question_after_material_answer_uses_calendar(self):
         teacher = self.profile()
@@ -388,8 +400,9 @@ class CourseMaterialsTests(WebWorkflowTestCase):
         material = self.upload(teacher, course=course)
         self.assertEqual(self.call("/api/calendar/delete", saved, teacher)[0], 200)
         result = self.request(teacher, "list", {})
-        self.assertIn({"id": course, "name": "Алгоритмы"}, result["courses"])
-        self.assertEqual(self.request(teacher, "detail", {"id": material["id"]})["material"]["courseId"], course)
+        self.assertIn({"id": material["courseId"], "name": "Алгоритмы"}, result["courses"])
+        self.assertEqual(self.request(teacher, "detail", {"id": material["id"]})["material"]["courseId"],
+                         material["courseId"])
 
     def test_subject_chat_can_search_materials_without_a_calendar_lesson(self):
         teacher = self.profile()

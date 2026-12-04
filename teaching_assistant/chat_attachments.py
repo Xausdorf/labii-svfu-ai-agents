@@ -23,6 +23,19 @@ class ChatAttachment:
     homework_condition: str = ""
     homework_choices: list = field(default_factory=list)
     homework_filters: dict = field(default_factory=dict)
+    homework_scope: str | None = None
+
+    def reset_homework_scope(self, course_id):
+        if self.homework_scope == course_id:
+            return
+        if self.reviewing:
+            self.dialogue.clear()
+        self.homework_scope = course_id
+        self.reviewed_homework = None
+        self.homework_id = None
+        self.homework_condition = ""
+        self.homework_choices.clear()
+        self.homework_filters.clear()
 
     def remember(self, question, answer):
         if question:

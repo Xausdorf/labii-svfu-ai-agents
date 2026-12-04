@@ -56,7 +56,7 @@ const empty = computed(() => days.value.length ? layout.value.columns.every(colu
 function groupNames(courseId) {
   const catalog = props.courses.filter(course => !courseId || course.id === courseId);
   const lessons = props.lessons.filter(lesson => !courseId || lesson.course_id === courseId);
-  return [...new Set([...catalog.map(course => course.group).filter(group => typeof group === "string"),
+  return [...new Set([...catalog.map(course => course.group).filter(Boolean),
     ...lessons.map(lesson => lesson.group || "")])].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
 }
 const groups = computed(() => groupNames(props.courseId));
@@ -289,8 +289,9 @@ watch([() => props.day, () => marker.value !== null], scrollToDay, { immediate: 
     </div>
     </div>
     <CalendarProposalDialog v-if="importing" :profile="profile" :model-id="modelId" :request="request" :apply="applyCalendar"
+      :courses="courses" :subjects="subjects"
       @close="importing = false" @applied="imported" />
-    <CalendarEventEditor v-if="editor" :lesson="editor.lesson" :day="editor.day" :start-minute="editor.startMinute"
+    <CalendarEventEditor v-if="editor" :lesson="editor.lesson" :day="editor.day" :start-minute="editor.startMinute" :course-id="courseId"
       :courses="courses" :subjects="subjects" :groups="groups" :save="save" :remove="editor.lesson && deleteLesson ? remove : undefined"
       @close="editor = null" @saved="finishEdit" />
   </div>

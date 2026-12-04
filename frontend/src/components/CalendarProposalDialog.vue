@@ -1,11 +1,14 @@
 <script setup>
 import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
-import { attachmentTypes, encodeFile, fileError, lessonTime, validChanges } from "../calendar-proposal.js";
+import { attachmentTypes, encodeFile, fileError, importCourseMappings, lessonTime, mapImportedCourses, validChanges } from "../calendar-proposal.js";
+import { courseNameKey, courseOptions } from "../course-options.js";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
   changes: Array,
+  courses: { type: Array, default: () => [] },
+  subjects: { type: Array, default: () => [] },
   profile: { type: Object, required: true },
   modelId: String,
   request: { type: Function, required: true },
@@ -19,6 +22,15 @@ const changes = ref(props.changes || []), selected = ref(new Set(changes.value.m
 const review = ref(Boolean(props.changes)), pending = ref(""), error = ref(""), warnings = ref([]);
 const stale = ref(false);
 const chosen = computed(() => changes.value.filter((_, index) => selected.value.has(index)));
+const courseChoices = ref(new Map());
+const availableCourses = computed(() => courseOptions(props.courses, props.subjects));
+const courseMappings = computed(() => importCourseMappings(chosen.value, availableCourses.value, courseChoices.value));
+const mappedChanges = computed(() => mapImportedCourses(chosen.value, courseMappings.value));
+const sharedNewCourse = computed(() => {
+  const names = courseMappings.value.filter(mapping => mapping.value === null).map(mapping => courseNameKey(mapping.name));
+  return new Set(names).size < names.length;
+});
+const createCourse = "calendar:new-course";
 const verbs = { create: "Добавить", update: "Изменить", delete: "Удалить" };
 const commonAction = computed(() => {
   const actions = new Set(changes.value.map(change => change.action));
@@ -73,6 +85,7 @@ async function preview() {
     if (!validChanges(result.calendarChanges)) throw new Error("Проверьте формат занятий в исходном файле.");
     changes.value = result.calendarChanges;
     selected.value = new Set(changes.value.map((_, i) => i));
+    courseChoices.value.clear();
     review.value = true;
     stale.value = false;
     await nextTick();
@@ -90,18 +103,23 @@ function choose(index, checked) {
 function toggleAll() {
   selected.value = selected.value.size === changes.value.length ? new Set() : new Set(changes.value.map((_, i) => i));
 }
+function chooseCourse(key, value) {
+  courseChoices.value.set(key, value === createCourse ? null : value);
+  error.value = "";
+}
 async function commit() {
-  if (pending.value || !chosen.value.length || stale.value) return;
+  if (pending.value || !mappedChanges.value?.length || stale.value) return;
   pending.value = "apply";
   error.value = "";
   try {
-    const result = await props.apply(chosen.value, owner);
+    const result = await props.apply(mappedChanges.value, owner);
     if (!current) return;
     emit("applied", result);
   } catch (cause) {
     if (!current) return;
-    error.value = cause.message;
-    stale.value = cause.status === 409 || ["calendar_conflict", "calendar_deleted", "lesson_unavailable"].includes(cause.code);
+    error.value = cause.message || "Не удалось сохранить занятия. Попробуйте ещё раз.";
+    stale.value = (cause.status === 409 && cause.code !== "course_choice_required")
+      || ["calendar_conflict", "calendar_deleted", "lesson_unavailable"].includes(cause.code);
   } finally {
     pending.value = "";
   }
@@ -139,6 +157,19 @@ function details(lesson) {
         </template>
         <template v-else>
           <p class="subheading">{{ file ? teacher + " · " : "" }}Время по Якутску</p>
+          <fieldset v-if="courseMappings.length" class="import-courses" :disabled="!!pending || stale">
+            <legend>Курсы для новых занятий</legend>
+            <label v-for="mapping in courseMappings" :key="mapping.key">{{ [mapping.name, mapping.group].filter(Boolean).join(" · ") }}
+              <select :value="mapping.value ?? createCourse" @change="chooseCourse(mapping.key, $event.target.value)">
+                <option v-if="mapping.value === ''" value="" disabled selected>Выберите курс</option>
+                <option v-if="mapping.canCreate" :value="createCourse" :selected="mapping.value === null">Создать курс</option>
+                <option v-for="course in mapping.options" :key="course.id" :value="course.id" :selected="mapping.value === course.id">
+                  {{ course.label }}
+                </option>
+              </select>
+            </label>
+            <p v-if="sharedNewCourse" class="muted">Строки с одинаковым новым названием будут добавлены в один курс.</p>
+          </fieldset>
           <div v-if="changes.length > 1" class="batch-selection">
             <span role="status">Выбрано {{ selected.size }} из {{ changes.length }}</span>
             <button type="button" :disabled="!!pending || stale" @click="toggleAll">{{ selected.size === changes.length ? "Снять все" : "Выбрать все" }}</button>
@@ -175,7 +206,7 @@ function details(lesson) {
       <footer>
         <button v-if="review && file" type="button" :disabled="!!pending" @click="back">Назад</button>
         <button v-else type="button" :disabled="pending === 'apply'" @click="close">Отмена</button>
-        <button v-if="review" type="submit" class="primary" :disabled="!!pending || !chosen.length || stale">
+        <button v-if="review" type="submit" class="primary" :disabled="!!pending || !mappedChanges?.length || stale">
           {{ pending === "apply" ? "Сохраняем…" : verbs[commonAction] || "Применить" }}
         </button>
         <button v-else type="submit" class="primary" :disabled="!!pending || !file || !teacher.trim()">
@@ -209,8 +240,12 @@ button:hover:enabled { background: var(--control-hover); }
 .file-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .file-picker span, .change > span { display: grid; gap: .22rem; min-width: 0; overflow-wrap: anywhere; }
 small, .muted, .subheading, details { color: var(--secondary); font-size: .94rem; }
-.teacher-label { display: grid; gap: .35rem; font-weight: 580; }
-.teacher-label input { width: 100%; min-width: 0; border: 1px solid var(--control-border); color: var(--ink); background: var(--control-surface); box-shadow: var(--control-light); caret-color: var(--accent); font-weight: 400; }
+.teacher-label, .import-courses label { display: grid; min-width: 0; gap: .35rem; font-weight: 580; overflow-wrap: anywhere; }
+.teacher-label input, .import-courses select { width: 100%; min-width: 0; border: 1px solid var(--control-border); color: var(--ink); background: var(--control-surface); box-shadow: var(--control-light); caret-color: var(--accent); font-weight: 400; }
+.import-courses { display: grid; gap: .65rem; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.import-courses legend { padding: 0; margin-bottom: .45rem; color: var(--secondary); font-size: .94rem; font-weight: 600; }
+.import-courses select { min-height: 2.75rem; padding: .45rem .65rem; border-radius: var(--control-radius); font: inherit; }
+.import-courses option { background: var(--surface); color: var(--ink); }
 .change-list { list-style: none; padding: 0; }
 .batch-selection { display: flex; align-items: center; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
 .batch-selection button { text-decoration: underline; text-underline-offset: .16em; }

@@ -59,9 +59,9 @@ async function submit() {
     <form :aria-busy="busy" @submit.prevent="submit">
       <h2 :id="headingId" class="deck-dialog-title">Новая презентация</h2>
       <label v-if="subjects.length" class="select-field">
-        Предмет
+        Курс
         <select v-model="selectedSubject" class="choice-select" data-presentation-subject :disabled="busy" @change="error = ''">
-          <option :value="null">Без предмета</option>
+          <option :value="null">Без курса</option>
           <option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option>
         </select>
       </label>
