@@ -1,8 +1,9 @@
 <script setup>
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import CalendarShortcut from "./CalendarShortcut.vue";
 import HistoryChatList from "./HistoryChatList.vue";
 import Icon from "./Icon.vue";
+import SidebarNavigationDialog from "./SidebarNavigationDialog.vue";
 
 const props = defineProps({
   chats: { type: Array, required: true },
@@ -24,7 +25,7 @@ const props = defineProps({
   collapsed: Boolean,
   mobile: Boolean,
 });
-const emit = defineEmits(["new-chat", "open-chat", "open-subject", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle", "open-homework", "open-materials"]);
+const emit = defineEmits(["new-chat", "open-chat", "open-subject", "leave-subject", "delete-chat", "move-chat", "drop-chat", "dismiss-move-error", "rename-chat", "create-subject", "rename-subject", "open-calendar", "retry-calendar", "account", "toggle", "open-homework", "open-materials", "open-all-homework", "open-all-materials"]);
 const actionsId = ref(null);
 const dragType = "application/x-teaching-assistant-chat";
 const dragId = ref(null);
@@ -69,7 +70,6 @@ function dropChat(subjectId, event) {
   resetDrag();
   if (!accepted) return;
   event.preventDefault();
-  openSubject(subjectId);
   emit("drop-chat", id, subjectId);
 }
 
@@ -83,58 +83,33 @@ const rowActions = {
   "end-drag": resetDrag,
 };
 const selectedChat = computed(() => props.isAccount || props.isHomework || props.isMaterials ? undefined : props.activeId);
-const subjectHeading = ref(null);
-const expanded = ref(new Set());
-const currentSubject = computed(() => props.activeSubjectId ?? props.chats.find(chat => chat.id === props.activeId)?.subjectId);
-function openSubject(id) { if (id) expanded.value.add(id); }
-function toggleSubject(id) {
-  if (expanded.value.has(id)) expanded.value.delete(id);
-  else openSubject(id);
+const picker = ref(null);
+const subjectId = computed(() => props.activeSubjectId ?? props.chats.find(chat => chat.id === props.activeId)?.subjectId);
+const subject = computed(() => props.subjects.find(item => item.id === subjectId.value));
+const visibleChats = computed(() => props.chats.filter(chat => (chat.subjectId ?? null) === (subject.value?.id ?? null)));
+const toggleLabel = computed(() => {
+  if (props.mobile) return "Закрыть боковую панель";
+  return props.collapsed ? "Развернуть историю чатов" : "Свернуть боковую панель";
+});
+
+function newChat() {
+  if (subject.value) emit("new-chat", subject.value.id);
+  else emit("new-chat");
 }
 function renameSubject(id, event) {
   event.currentTarget.focus({ preventScroll: true });
   emit("rename-subject", id);
 }
-async function revealSubjects() {
-  emit("toggle");
-  await nextTick();
-  if (!props.collapsed) subjectHeading.value?.focus();
+function pickSubject(id) {
+  picker.value = null;
+  if (props.collapsed) emit("toggle");
+  emit("open-subject", id);
 }
-watch([currentSubject, () => props.activeId], ([id], [previous]) => {
-  if (previous && id && previous !== id) expanded.value.delete(previous);
-  openSubject(id);
-}, { immediate: true });
-watch(() => props.collapsed, () => { actionsId.value = null; resetDrag(); });
-
-const subjectChats = computed(() => {
-  const result = new Map();
-  for (const chat of props.chats) {
-    if (chat.subjectId == null) continue;
-    if (!result.has(chat.subjectId)) result.set(chat.subjectId, []);
-    result.get(chat.subjectId).push(chat);
-  }
-  return result;
-});
-
-const toggleLabel = computed(() => {
-  if (props.mobile) return "Закрыть боковую панель";
-  return props.collapsed ? "Развернуть историю чатов" : "Свернуть боковую панель";
-});
-const groups = computed(() => {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  const result = new Map();
-  for (const chat of props.chats) {
-    if (chat.subjectId != null) continue;
-    const date = new Date(chat.updatedAt);
-    const label = date >= today ? "Сегодня" : date >= yesterday ? "Вчера" : "Ранее";
-    if (!result.has(label)) result.set(label, []);
-    result.get(label).push(chat);
-  }
-  return [...result];
-});
+function pickChat(id) {
+  picker.value = null;
+  emit("open-chat", id);
+}
+watch([subjectId, () => props.collapsed], () => { actionsId.value = null; resetDrag(); });
 </script>
 
 <template>
@@ -144,32 +119,41 @@ const groups = computed(() => {
         <button class="sidebar-icon sidebar-toggle" type="button" data-sidebar-toggle data-close-sidebar
           :aria-expanded="!collapsed" aria-controls="sidebar-history" :aria-label="toggleLabel" :title="toggleLabel"
           @click="$emit('toggle')"><Icon :name="mobile ? 'close' : 'panel'" /></button>
-        <h2 class="rail-label" :aria-hidden="collapsed">Чаты</h2>
+        <template v-if="!collapsed">
+          <button v-if="subject" type="button" class="back-to-subjects" data-leave-subject
+            @click="$emit('leave-subject')"><i class="back-arrow" aria-hidden="true"></i>Назад к списку</button>
+          <template v-else>
+            <h2>Чаты</h2>
+            <button type="button" class="search-chats" data-search-chats aria-label="Найти чат" title="Найти чат"
+              aria-haspopup="dialog" @click="picker = 'search'"><Icon name="search" /></button>
+          </template>
+        </template>
       </header>
       <div class="sidebar-compose">
-        <button class="sidebar-row new-chat" type="button" aria-label="Новый чат"
-          :title="collapsed ? 'Новый чат' : undefined" @click="$emit('new-chat')">
+        <button class="sidebar-row new-chat" type="button" :data-new-subject-chat="subject?.id"
+          :aria-label="subject ? 'Новый чат в предмете «' + subject.name + '»' : 'Новый чат'"
+          :title="collapsed ? (subject ? 'Новый чат в предмете «' + subject.name + '»' : 'Новый чат') : undefined"
+          @click="newChat">
           <span class="sidebar-icon"><Icon name="compose" /></span>
           <span class="rail-label">Новый чат</span>
         </button>
         <button v-if="collapsed" class="sidebar-row subjects-jump" type="button" data-subjects-shortcut
-          aria-label="Предметы" title="Предметы" aria-controls="sidebar-subjects" @click="revealSubjects">
+          aria-label="Предметы" title="Предметы" aria-haspopup="dialog" @click="picker = 'subjects'">
           <span class="sidebar-icon"><Icon name="folder" /></span>
         </button>
       </div>
     </div>
 
-    <button v-if="showHomework" class="sidebar-row workspace-link homework-link" type="button" aria-label="Задания и объявления"
-      :aria-current="isHomework ? 'page' : undefined" :title="collapsed ? 'Задания и объявления' : undefined" @click="emit('open-homework')">
-      <span class="sidebar-icon"><Icon name="file" /></span>
-      <span class="rail-label">Задания и объявления</span>
-    </button>
-
-    <button v-if="showMaterials" class="sidebar-row workspace-link" type="button" aria-label="Материалы курса"
-      :aria-current="isMaterials ? 'page' : undefined" :title="collapsed ? 'Материалы курса' : undefined" @click="emit('open-materials')">
-      <span class="sidebar-icon"><Icon name="book" /></span>
-      <span class="rail-label">Материалы курса</span>
-    </button>
+    <nav v-if="subject && (showMaterials || showHomework)" class="subject-tools" aria-label="Разделы предмета">
+      <button v-if="showMaterials" class="sidebar-row workspace-link" type="button" aria-label="Материалы курса"
+        :aria-current="isMaterials ? 'page' : undefined" :title="collapsed ? 'Материалы курса' : undefined" @click="emit('open-materials')">
+        <span class="sidebar-icon"><Icon name="book" /></span><span class="rail-label">Материалы</span>
+      </button>
+      <button v-if="showHomework" class="sidebar-row workspace-link homework-link" type="button" aria-label="Задания и объявления"
+        :aria-current="isHomework ? 'page' : undefined" :title="collapsed ? 'Задания и объявления' : undefined" @click="emit('open-homework')">
+        <span class="sidebar-icon"><Icon name="file" /></span><span class="rail-label">Задания</span>
+      </button>
+    </nav>
 
     <div v-if="moveError && !collapsed" class="move-error" role="alert">
       <span>{{ moveError }}</span>
@@ -177,61 +161,69 @@ const groups = computed(() => {
     </div>
     <nav id="sidebar-history" class="sidebar-history" aria-label="Предметы и история чатов"
       :aria-hidden="collapsed || undefined" :inert="collapsed">
-      <section id="sidebar-subjects" aria-labelledby="subjects-heading">
+      <section v-if="!subject" id="sidebar-subjects" aria-labelledby="subjects-heading">
         <div class="section-heading">
-          <h3 id="subjects-heading" ref="subjectHeading" tabindex="-1">Предметы</h3>
+          <h3 id="subjects-heading">Предметы</h3>
+          <button v-if="!collapsed" class="all-subjects"
+            type="button" data-all-subjects aria-label="Все предметы" aria-haspopup="dialog" @click="picker = 'subjects'">Все</button>
           <button v-if="!collapsed" type="button" class="create-subject" data-create-subject
-            aria-label="Создать предмет" title="Создать предмет" @click="$emit('create-subject')">
-            <Icon name="plus" />
-          </button>
+            aria-label="Создать предмет" title="Создать предмет" @click="$emit('create-subject')"><Icon name="plus" /></button>
         </div>
         <ul class="subject-list">
-          <li v-for="subject in subjects" :key="subject.id" :data-drop-subject="subject.id"
-            :class="{ 'is-drop-target': dropTarget === subject.id }"
-            @dragenter="hoverTarget(subject.id, $event)" @dragover="hoverTarget(subject.id, $event)"
-            @dragleave="leaveTarget(subject.id, $event)" @drop="dropChat(subject.id, $event)">
-            <div class="subject-row">
-              <button type="button" class="subject-open" :class="{ selected: currentSubject === subject.id && !isAccount }"
-                :title="subject.name" :data-open-subject="subject.id" :aria-current="currentSubject === subject.id && !isAccount ? 'location' : undefined"
-                @click="openSubject(subject.id); emit('open-subject', subject.id)">
-                <Icon name="folder" /><span>{{ subject.name }}</span>
-              </button>
-              <button type="button" class="subject-toggle" :data-subject-toggle="subject.id" :aria-expanded="expanded.has(subject.id)"
-                :aria-controls="'subject-' + subject.id" :aria-label="'Чаты предмета «' + subject.name + '»'" @click="toggleSubject(subject.id)">
-                <i class="disclosure" aria-hidden="true"></i>
-              </button>
-              <button v-if="!collapsed" type="button" class="rename-subject" :data-rename-subject="subject.id"
-                :aria-label="'Переименовать предмет «' + subject.name + '»'" title="Переименовать предмет"
-                @click="renameSubject(subject.id, $event)"><Icon name="pencil" /></button>
-            </div>
-            <div :id="'subject-' + subject.id" :hidden="!expanded.has(subject.id)" class="subject-content">
-              <template v-if="expanded.has(subject.id)">
-                <button type="button" class="subject-new-chat" :data-new-subject-chat="subject.id"
-                  :aria-label="'Новый чат в предмете «' + subject.name + '»'" @click="$emit('new-chat', subject.id)">
-                  <Icon name="plus" />Новый чат
-                </button>
-                <HistoryChatList v-if="subjectChats.has(subject.id)" class="subject-chats" :chats="subjectChats.get(subject.id)"
-                  :active-id="selectedChat" :actions-id="actionsId" :collapsed="collapsed" can-move v-on="rowActions" />
-              </template>
-            </div>
+          <li v-for="item in subjects.slice(0, 3)" :key="item.id" class="subject-row"
+            :data-drop-subject="dragId ? undefined : item.id"
+            :class="{ 'is-drop-target': dropTarget === item.id }"
+            @dragenter="hoverTarget(item.id, $event)" @dragover="hoverTarget(item.id, $event)"
+            @dragleave="leaveTarget(item.id, $event)" @drop="dropChat(item.id, $event)">
+            <button type="button" class="subject-open" :title="item.name" :data-open-subject="item.id"
+              @click="$emit('open-subject', item.id)">
+              <Icon name="folder" /><span>{{ item.name }}</span><i class="disclosure" aria-hidden="true"></i>
+            </button>
+            <button v-if="!collapsed" type="button" class="rename-subject" :data-rename-subject="item.id"
+              :aria-label="'Переименовать предмет «' + item.name + '»'" title="Переименовать предмет"
+              @click="renameSubject(item.id, $event)"><Icon name="pencil" /></button>
           </li>
         </ul>
       </section>
-      <section class="general-history" aria-label="История чатов" data-drop-history
-        :class="{ 'is-drop-target': dropTarget === null }"
-        @dragenter="hoverTarget(null, $event)" @dragover="hoverTarget(null, $event)"
-        @dragleave="leaveTarget(null, $event)" @drop="dropChat(null, $event)">
-        <div class="section-heading"><h3>История чатов</h3></div>
-        <div class="general-chat-list">
-          <section v-for="[label, entries] in groups" :key="label" class="history-group">
-            <h4>{{ label }}</h4>
-            <HistoryChatList :chats="entries" :active-id="selectedChat" :actions-id="actionsId" :collapsed="collapsed"
-              :can-move="subjects.length > 0" v-on="rowActions" />
-          </section>
-          <p v-if="!groups.length" class="empty-history">Здесь появятся чаты без предмета.</p>
+      <section class="general-history" :aria-label="subject ? 'Чаты предмета' : 'История чатов'"
+        :data-drop-history="!subject && !dragId ? '' : undefined"
+        @dragenter="hoverTarget(subject?.id ?? null, $event)" @dragover="hoverTarget(subject?.id ?? null, $event)"
+        @dragleave="leaveTarget(subject?.id ?? null, $event)" @drop="dropChat(subject?.id ?? null, $event)">
+        <div class="section-heading">
+          <h3 v-if="subject && mobile" class="drawer-subject"><span class="sr-only">Чаты предмета — </span>{{ subject.name }}</h3>
+          <h3 v-else>{{ subject ? 'Чаты предмета' : 'Недавние чаты' }}</h3>
+          <button v-if="subject && !collapsed" type="button" class="rename-subject" :data-rename-subject="subject.id"
+            :aria-label="'Переименовать предмет «' + subject.name + '»'" title="Переименовать предмет"
+            @click="renameSubject(subject.id, $event)"><Icon name="pencil" /></button>
+        </div>
+        <div :key="subject?.id ?? ''" class="general-chat-list">
+          <HistoryChatList v-if="visibleChats.length" :chats="visibleChats" :active-id="selectedChat" :actions-id="actionsId"
+            :collapsed="collapsed" :can-move="subjects.length > 0" v-on="rowActions" />
+          <p v-else class="empty-history">{{ subject ? 'У предмета пока нет чатов.' : 'Здесь появятся чаты без предмета.' }}</p>
         </div>
       </section>
+
+      <section v-if="draggedChat" class="drag-destinations" aria-label="Куда переместить чат">
+        <h3>Переместить чат</h3>
+        <ul>
+          <li v-if="draggedChat.subjectId" data-drop-history :class="{ 'is-drop-target': dropTarget === null }"
+            @dragenter="hoverTarget(null, $event)" @dragover="hoverTarget(null, $event)"
+            @dragleave="leaveTarget(null, $event)" @drop="dropChat(null, $event)">
+            <Icon name="folder-move" />Общие чаты
+          </li>
+          <li v-for="item in subjects.filter(item => item.id !== draggedChat.subjectId)" :key="item.id"
+            :data-drop-subject="item.id" :class="{ 'is-drop-target': dropTarget === item.id }"
+            @dragenter="hoverTarget(item.id, $event)" @dragover="hoverTarget(item.id, $event)"
+            @dragleave="leaveTarget(item.id, $event)" @drop="dropChat(item.id, $event)">
+            <Icon name="folder" /><span>{{ item.name }}</span>
+          </li>
+        </ul>
+      </section>
     </nav>
+    <SidebarNavigationDialog v-if="picker" :mode="picker" :subjects="subjects" :chats="chats"
+      :show-materials="showMaterials" :show-homework="showHomework"
+      @close="picker = null" @open-subject="pickSubject" @open-chat="pickChat"
+      @open-materials="picker = null; emit('open-all-materials')" @open-homework="picker = null; emit('open-all-homework')" />
 
     <footer class="sidebar-footer">
       <CalendarShortcut :today="calendarToday" :now="calendarNow" :lessons="calendarLessons" :collapsed="collapsed"
@@ -273,7 +265,7 @@ const groups = computed(() => {
   display: grid; place-items: center; padding: 0;
 }
 .sidebar-toggle { color: var(--secondary); }
-.sidebar-head h2 { margin: 0; font-size: 1.13rem; line-height: 1.25; font-weight: 650; letter-spacing: -.035em; }
+.sidebar-head h2 { flex: 1; margin: 0; font-size: 1.13rem; line-height: 1.25; font-weight: 650; letter-spacing: -.035em; }
 .rail-label { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-row { padding: 0; text-align: start; }
 .sidebar-compose { margin-block: .55rem .9rem; }
@@ -282,35 +274,43 @@ const groups = computed(() => {
   color: var(--accent); box-shadow: var(--control-light); font-weight: 580;
 }
 .chat-sidebar .new-chat:hover { background: var(--control-hover); border-color: var(--control-border); }
-.chat-sidebar .workspace-link {
-  flex: none; min-height: 2.75rem; margin-block-end: .25rem; border-radius: var(--control-radius);
+.chat-sidebar :is(.search-chats, .rename-subject, .create-subject) {
+  flex: none; display: grid; place-items: center; padding: 0; color: var(--secondary); width: 2rem; height: 2rem;
 }
+.chat-sidebar .search-chats { width: var(--icon-target); height: var(--icon-target); }
+.chat-sidebar .search-chats .icon { width: 1.05rem; }
+.chat-sidebar .back-to-subjects {
+  display: flex; align-items: center; gap: .55rem; min-height: var(--icon-target); padding: 0 .45rem;
+  font-size: .92rem; color: var(--secondary); text-align: start;
+}
+.back-arrow, .disclosure { display: block; width: .43rem; height: .43rem; border: solid var(--secondary); border-width: 1.5px 1.5px 0 0; }
+.back-arrow { transform: rotate(-135deg); }
+.disclosure { margin-inline-start: auto; transform: rotate(45deg); }
+.subject-tools { flex: none; margin-block-end: .7rem; }
+.subject-tools .workspace-link { min-height: 2.5rem; }
+.workspace-link .sidebar-icon { height: 2.5rem; }
+.is-collapsed .workspace-link .sidebar-icon { height: var(--icon-target); }
 .chat-sidebar .workspace-link[aria-current] { color: var(--accent); background: var(--user-fill); font-weight: 580; }
-.sidebar-history {
-  display: flex; flex-direction: column; gap: clamp(.3rem, 1.7dvh, 1rem);
-  flex: 1; min-height: 0; overflow: clip;
+.sidebar-history { position: relative; display: flex; flex-direction: column; gap: .85rem; flex: 1; min-height: 0; overflow: clip; }
+#sidebar-subjects { flex: none; }
+.general-history { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.general-chat-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--stroke) transparent; }
+:global([data-low-vision] .chat-sidebar .general-chat-list) { scrollbar-width: auto; }
+.section-heading { flex: none; display: flex; align-items: center; gap: .15rem; min-height: 2rem; padding-inline-start: .8rem; }
+.section-heading h3, .drag-destinations h3 { margin: 0; color: var(--secondary); font-size: .85rem; font-weight: 600; }
+.section-heading h3 { flex: 1; }
+.section-heading .drawer-subject { min-width: 0; overflow-wrap: anywhere; }
+.section-heading .all-subjects { padding: .3rem .5rem; min-height: 2rem; font-size: .82rem; color: var(--secondary); }
+.create-subject .icon, .rename-subject .icon { width: 1rem; height: 1rem; }
+.subject-list, .drag-destinations ul { margin: 0; padding: 0; list-style: none; }
+.drag-destinations {
+  position: absolute; z-index: 1; inset: 0; display: flex; flex-direction: column;
+  padding: .45rem; border: 1px solid var(--glass-divider); border-radius: var(--control-radius); background: var(--surface);
 }
-#sidebar-subjects, .general-history, .subject-list, .subject-list > li, .subject-content:not([hidden]) {
-  display: flex; flex-direction: column; min-height: 0;
-}
-#sidebar-subjects { max-height: 55%; }
-.general-history { flex: 1; }
-.section-heading, .subject-row, .subject-new-chat { flex: none; }
-.subject-list, .general-chat-list, .subject-chats {
-  min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--stroke) transparent;
-}
-:global([data-low-vision] .chat-sidebar :is(.subject-list, .general-chat-list, .subject-chats)) { scrollbar-width: auto; }
-.subject-list > li { flex: none; }
-/* A folder keeps its title, new-chat action and at least one chat reachable. */
-.subject-list > li:has(.subject-chats) { flex: 0 1 auto; min-height: calc(3 * var(--icon-target)); }
-.general-chat-list { flex: 1; }
-.section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; padding-inline-start: .8rem; }
-.section-heading h3 { margin: 0; color: var(--secondary); font-size: .85rem; font-weight: 600; }
-.section-heading .create-subject { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; color: var(--secondary); }
-.create-subject .icon, .subject-new-chat .icon { width: 1.05rem; height: 1.05rem; }
-.subject-list { margin: 0; padding: 0; list-style: none; }
+.drag-destinations h3 { padding: .25rem .4rem .5rem; }
+.drag-destinations ul { min-height: 0; overflow: auto; }
+.drag-destinations li { display: flex; align-items: center; gap: .6rem; padding: .55rem; min-height: 2.5rem; overflow-wrap: anywhere; }
+.drag-destinations .icon { width: 1rem; height: 1rem; flex: none; }
 .is-drop-target {
   outline: 2px dashed var(--focus); outline-offset: -2px; border-radius: .6rem;
   background: color-mix(in srgb, var(--accent) 9%, transparent);
@@ -319,49 +319,33 @@ const groups = computed(() => {
 .move-error span { flex: 1; align-self: center; font-size: .9rem; overflow-wrap: anywhere; }
 .move-error button { display: grid; flex: none; place-items: center; width: var(--icon-target); height: var(--icon-target); padding: 0; }
 .move-error .icon { width: 1rem; height: 1rem; }
-.subject-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
-.subject-row .rename-subject {
-  display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0;
-  opacity: 0; pointer-events: none; color: var(--secondary);
-}
-.rename-subject .icon { width: 1rem; height: 1rem; }
+.subject-row { position: relative; }
+.subject-row .rename-subject { position: absolute; inset-inline-end: 1.65rem; inset-block: 0; margin-block: auto; opacity: 0; pointer-events: none; }
 .subject-row:is(:hover, :focus-within) .rename-subject { opacity: 1; pointer-events: auto; }
-.subject-open, .subject-new-chat {
-  display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 2.5rem; padding: .4rem .8rem; text-align: start;
-}
+.subject-open { display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 2.45rem; padding: .4rem .8rem; text-align: start; }
 .subject-open .icon { flex: none; width: 1.1rem; height: 1.1rem; color: var(--secondary); }
-.subject-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-sidebar .subject-open.selected { color: var(--accent); background: var(--user-fill); font-weight: 580; }
-.subject-row .subject-toggle { display: grid; place-items: center; width: 2rem; min-height: 2.5rem; }
-.disclosure { flex: none; width: .42rem; height: .42rem;
-  border: solid var(--secondary); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
-.subject-toggle[aria-expanded="true"] .disclosure { transform: rotate(135deg); }
-.subject-content { margin-inline-start: 1.28rem; border-inline-start: 1px solid color-mix(in srgb, var(--stroke) 48%, transparent); padding-inline-start: .2rem; }
-.chat-sidebar .subject-new-chat { min-height: 2.25rem; color: var(--secondary); font-size: .9rem; }
-.history-group + .history-group { margin-top: .8rem; }
-.history-group h4 { margin: .55rem .8rem .2rem; font-size: .78rem; font-weight: 500; color: var(--secondary); }
+.subject-open span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disclosure { flex: none; }
+.subject-row:is(:hover, :focus-within) .disclosure { margin-inline-start: 2rem; }
 .chat-sidebar button[aria-current="page"] { background: var(--user-fill); font-weight: 580; }
 .empty-history { margin: .3rem .8rem; color: var(--secondary); font-size: .9rem; }
-.sidebar-footer { display: grid; gap: .875rem; padding-top: .5rem; margin-top: .5rem; border-top: 1px solid color-mix(in srgb, var(--stroke) 27%, transparent); }
+.sidebar-footer { flex: none; display: grid; gap: .875rem; padding-top: .5rem; margin-top: .5rem; border-top: 1px solid color-mix(in srgb, var(--stroke) 27%, transparent); }
 .is-collapsed .sidebar-footer { gap: .25rem; }
 .short-account-label { display: none; }
 @media (max-height: 46rem) {
-  .chat-sidebar:not(.is-collapsed) .sidebar-tools { display: flex; align-items: center; gap: .25rem; margin-bottom: .25rem; }
-  .chat-sidebar:not(.is-collapsed) .sidebar-head { width: auto; }
-  .chat-sidebar:not(.is-collapsed) .sidebar-head h2 { display: none; }
-  .chat-sidebar:not(.is-collapsed) .sidebar-compose { flex: 1; margin: 0; }
-  .sidebar-history { overflow: hidden auto; gap: .25rem; overscroll-behavior: contain; }
-  #sidebar-subjects { flex: none; max-height: max(calc(var(--icon-target) + 2.4rem), 40%); }
-  .general-history { flex: 1 0 calc(var(--icon-target) + 3.3rem); }
+  .sidebar-history { gap: .3rem; }
+  .sidebar-compose { margin-block: .2rem .4rem; }
+  .subject-tools { margin-block-end: .25rem; }
   .sidebar-footer { flex: none; gap: .25rem; margin-top: .25rem; padding-top: .25rem; }
+}
+@media (max-height: 38rem) {
+  .subject-row:nth-child(n+2) { display: none; }
 }
 @media (max-height: 27rem) {
   .chat-sidebar:not(.is-collapsed) .sidebar-footer { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
   .chat-sidebar:not(.is-collapsed) .account-link { grid-area: 1 / 2; }
   .sidebar-footer :deep(.mini-retry) { grid-column: 1 / -1; margin: 0; }
-  #sidebar-subjects { max-height: max(calc(var(--icon-target) + 2.4rem), 38%); }
-  .general-history { flex-basis: calc(var(--icon-target) + 2.4rem); }
-  .history-group h4 { position: absolute; width: 1px; height: 1px; margin: 0; clip-path: inset(50%); overflow: hidden; }
+  .subject-list { display: none; }
   .chat-sidebar:not(.is-collapsed) .account-label { display: none; }
   .chat-sidebar:not(.is-collapsed) .short-account-label { display: inline; }
 }
@@ -382,9 +366,9 @@ const groups = computed(() => {
   .chat-sidebar button { transition: background-color 120ms ease-out; }
 }
 @media (hover: none), (any-pointer: coarse) {
-  .subject-open, .subject-row .subject-toggle, .chat-sidebar .subject-new-chat { min-height: max(44px, 2.75rem); }
-  .subject-row .subject-toggle { width: max(44px, 2.75rem); }
-  .section-heading .create-subject, .subject-row .rename-subject { width: max(44px, 2.75rem); height: max(44px, 2.75rem); }
+  .subject-open, .section-heading .all-subjects, .workspace-link .sidebar-icon { min-height: var(--icon-target); }
+  .subject-row .disclosure, .subject-row:is(:hover, :focus-within) .disclosure { margin-inline-start: var(--icon-target); }
+  .section-heading .create-subject, .chat-sidebar .rename-subject { width: var(--icon-target); height: var(--icon-target); }
   .subject-row .rename-subject { opacity: 1; pointer-events: auto; }
 }
 @media (forced-colors: active) { .chat-sidebar button[aria-current="page"] { outline: 1px solid Highlight; outline-offset: -2px; } }
