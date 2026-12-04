@@ -24,19 +24,22 @@
 @media (forced-colors: active) { .deck-action { border-color: ButtonText; } }
 
 [data-deck-theme="cobalt"] {
-  --deck-paper: #283fab;
-  --deck-ink: #fbfbff;
-  --deck-mark: #bed5ff;
+  --deck-paper: #203d8e;
+  --deck-ink: #fff;
+  --deck-mark: #acc5ff;
+  --deck-subtitle: #d7e2ff;
 }
 [data-deck-theme="vermilion"] {
-  --deck-paper: #ffe8da;
-  --deck-ink: #422319;
-  --deck-mark: #bd4428;
+  --deck-paper: #8b3e2c;
+  --deck-ink: #fff;
+  --deck-mark: #ffc9b2;
+  --deck-subtitle: #ffe7db;
 }
 [data-deck-theme="meadow"] {
   --deck-paper: #204c42;
-  --deck-ink: #faf8e5;
+  --deck-ink: #fff;
   --deck-mark: #cddf84;
+  --deck-subtitle: #e4efdc;
 }
 
 .deck-cover-art {
