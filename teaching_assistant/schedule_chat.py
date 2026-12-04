@@ -18,6 +18,11 @@ GROUP_LIST = re.compile(
 )
 NEAREST = re.compile(r"(?:ближайш|следующ)\w*\s+(?:у меня\s+)?(?:пар|заняти|лекци)|"
                      r"(?:пара|занятие|лекция)\s+(?:будет\s+)?(?:ближайш|следующ)|\bдальше\b")
+LESSON_REFERENCE = re.compile(
+    r"\b(?:(?:к|по|для|из|на основе)\s+(?:ней|не[её]|нему|него)\b|"
+    r"(?:эт\w*|тому|той|сохран[её]нн\w*|составленн\w*)\s+(?:же\s+)?(?:пар|практик|план|заняти|задани|урок)\w*)",
+    re.I,
+)
 CUTOFF = re.compile(
     r"\b(?P<bound>после|позже|начиная\s+с|не\s+(?:раньше|ранее)|с)\s+(?P<hour>\d+)"
     rf"(?::(?P<minute>\d+)|\s+час(?:а|ов)?\b|(?=\s+{CLOCK_ZONE}\b|\s+{RELATIVE.pattern}"
@@ -125,9 +130,9 @@ def _unknown_course(question):
     # Явный, но неизвестный курс должен дать пустую выборку, в том числе после «по физике».
     requested = re.search(r"\b(?:курсу|курса|дисциплине|предмету)\s+[«\"]?([\w-]+)", question)
     if requested:
-        return requested[1]
+        return requested[1] if requested[1] not in {"на", "в", "за", "по", "до", "и", "для", "сегодня", "завтра"} else None
     requested = re.search(r"\b(?:расписание|пары|пара|занятия|занятие|неделю|дней|завтра|сегодня)\s+по\s+[«\"]?([\w-]+)", question)
-    if requested and not requested[1].startswith(("расписани", "групп", "дням", "времени")):
+    if requested and not requested[1].startswith(("расписани", "групп", "дням", "времени", "курс", "предмет", "дисциплин")):
         return requested[1]
     return None
 
@@ -139,10 +144,51 @@ def course_filter(question: str, courses) -> str | None:
     return None if found else _unknown_course(question)
 
 
+class CourseScopeError(ValueError):
+    pass
+
+
+def subject_scope(catalog, subject_id):
+    if subject_id is None:
+        return None
+    course_id = catalog.subject_course(subject_id)
+    if not course_id:
+        raise CourseScopeError("Этот предмет недоступен. Выберите актуальный предмет в боковой панели.")
+    return course_id
+
+
+def canonical_choice(catalog, course_id):
+    if isinstance(course_id, str) and course_id.startswith("personal:"):
+        resolve = getattr(catalog, "canonical_course", None)
+        if resolve is not None:
+            return resolve(course_id) or course_id
+    return course_id
+
+
+def check_course_scope(active_course, named_courses, *selected_courses):
+    if active_course and ((named_courses and active_course not in named_courses)
+                          or any(course != active_course for course in selected_courses if course is not None)):
+        raise CourseScopeError("Запрос относится к другому курсу. Выберите нужный предмет или откройте общий чат.")
+
+
+def referenced_lesson(catalog, reference):
+    message = "Выбранное занятие недоступно. Уточните занятие в расписании."
+    if not isinstance(reference, dict) or not all(isinstance(reference.get(key), str) for key in ("day", "id")):
+        raise CourseScopeError(message)
+    try:
+        day = date.fromisoformat(reference["day"])
+    except ValueError:
+        raise CourseScopeError(message) from None
+    lesson = next((row for row in catalog.get_schedule(day=day.isoformat()) if row.get("id") == reference["id"]), None)
+    if not lesson:
+        raise CourseScopeError(message)
+    return lesson
+
+
 class ScheduleChoiceRequired(ValueError):
-    def __init__(self, options):
+    def __init__(self, options, question="Для какого курса показать расписание?"):
         self.options = options
-        super().__init__("Для какого курса показать расписание?\n\n" + "\n".join("- " + o["label"] for o in options))
+        super().__init__(question + "\n\n" + "\n".join("- " + o["label"] for o in options))
 
 
 def course_options(courses, ids):
@@ -177,7 +223,7 @@ def lesson_options(lessons):
 
 def schedule_call(
     question: str, day: date, group: str | None, catalog: CourseCatalog, *, now: datetime | None = None, history=(),
-    choice=None,
+    choice=None, active_course=None,
 ) -> Call | None:
     words = cutoff_followup(question.casefold(), history)
     period_words = words
@@ -210,16 +256,20 @@ def schedule_call(
     course_words = period_words if window else words
     courses = catalog.list_courses()
     matches = named_course_ids(course_words, courses)
+    unknown = _unknown_course(course_words) if not matches else None
+    selected = choice and choice["courseId"]
+    check_course_scope(active_course, matches or ({unknown} if unknown else set()), selected)
+    if active_course:
+        matches = {active_course}
     if len(matches) > 1 and group:
         compatible = {c["id"] for c in courses if c["id"] in matches and (c.get("group") or "").casefold() == group.casefold()}
         if compatible:
             matches = compatible
-    selected = choice and choice["courseId"]
     if len(matches) > 1 and selected not in matches:
         raise ScheduleChoiceRequired(course_options(courses, matches))
     if selected and (matches and selected not in matches or not matches and not choice.get("lessonId")):
         raise ValueError("Этот вариант не относится к запросу. Повторите поиск расписания.")
-    course_id = (selected or next(iter(matches))) if matches else _unknown_course(course_words)
+    course_id = (selected or next(iter(matches))) if matches else unknown
     if course_id:
         filters["course_id"] = course_id
     try:

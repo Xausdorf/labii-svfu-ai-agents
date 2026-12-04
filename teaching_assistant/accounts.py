@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 
 from .account_errors import AccountError
 from .calendar_edits import apply_calendar_changes, delete_lesson, save_lesson
+from .course_identity import link_calendar_course
 from .chat_records import CHAT_ROWS, chat_record as _chat, owned_chat as _owned_chat, presentation_record
 from .course_materials import MATERIAL_ACTIONS, authorize_upload, prepare_upload
 from .db import connect
@@ -136,10 +137,10 @@ def _create_subject(db, owner, data):
 def _rename_subject(db, owner, data):
     subject_id = _subject_id(data.get("id"))
     name = _title(data.get("name"), 80)
-    expected = _title(data.get("expectedName"), 80)
     current = db.execute("SELECT id::text, name FROM subjects WHERE id=%s AND owner=%s", (subject_id, owner)).fetchone()
     if current is None:
         raise AccountError("Предмет недоступен.", 404, "subject_unavailable")
+    expected = _title(data.get("expectedName"), max(80, len(current["name"])))
     if current["name"] == name:
         return {"subject": dict(current)}
     if current["name"] != expected:
@@ -263,6 +264,7 @@ _OWNED_ACTIONS = {
     "observe_memories": observe_memories,
     "save": _save_chat, "delete": _delete_chat, "rename_chat": _rename_chat,
     "create_subject": _create_subject, "rename_subject": _rename_subject,
+    "link_calendar_course": link_calendar_course,
     "save_lesson": save_lesson, "delete_lesson": delete_lesson, "apply_calendar": apply_calendar_changes,
 }
 

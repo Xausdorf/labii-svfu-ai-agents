@@ -44,19 +44,27 @@ class HomeworkTargetTests(unittest.TestCase):
         return resolve_draft_target(self.catalog, {"question": "Поставь срок на завтра", **payload}, action)
 
     def test_scope_and_current_permissions_select_one_owned_draft(self):
-        mine = self.draft(subjectId=self.subject)
+        legacy = self.draft(subjectId=self.subject)
         foreign = self.draft(owner="bob")
         self.draft(kind="announcement", subjectId=self.subject)
-        self.draft(sourceIds=[], subjectId=self.subject)
         self.draft()
-        payload = {"subjectId": self.subject, "materialContext": self.context}
+        _, denied = self.resolve(subjectId=self.subject, materialContext=self.context)
+        self.assertNotIn(legacy["id"], str(denied))
+
+        course = "subject:" + self.subject
+        with connect(self.dsn) as db:
+            db.execute("""INSERT INTO calendar_edits (owner, id, revision, course_name, group_code, starts_at, ends_at, subject_id)
+                         VALUES ('alice', %s, 1, 'Практикум', 'ИС-21', now(), now()+interval '1 hour', %s)""",
+                       (f"personal:{uuid4()}", self.subject))
+        mine = self.draft(courseId=course, sourceIds=[])
+        payload = {"subjectId": self.subject}
         self.assertEqual(self.resolve(**payload), ({"id": mine["id"], "version": 1}, None))
         target, denied = self.resolve(**payload, homeworkChoice={"id": foreign["id"], "version": 1})
         self.assertIsNone(target)
         self.assertNotIn(foreign["id"], str(denied))
         self.assertNotIn("newDraftContext", denied)
         with connect(self.dsn) as db:
-            db.execute("DELETE FROM catalog_course_access WHERE profile_id='alice' AND course_id='db'")
+            db.execute("UPDATE calendar_edits SET deleted=true WHERE owner='alice'")
         target, denied = self.resolve(**payload, homeworkChoice={"id": mine["id"], "version": 1})
         self.assertIsNone(target)
         self.assertNotIn(mine["id"], str(denied))

@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from uuid import uuid4
 
 from .account_errors import AccountError
-from .homework_store import current_homework, key, require_recipient, submission_text, text
+from .homework_store import current_homework, key, require_recipient, retained_legacy_recipient, submission_text, text
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -99,7 +99,7 @@ def _resolve(db, data, *, lock):
     # Published assignments are immutable. Lock only the link for submit/revoke ordering.
     row = db.execute("""
         SELECT l.id, l.submitted_at, l.expires_at, l.submission, l.filename,
-            a.content, a.owner, a.course_id, a.group_code
+            a.content, a.owner, a.course_id, a.group_code, l.legacy_course_link
         FROM homework_submission_links l JOIN homework_assignments a ON a.id=l.assignment_id
         WHERE l.token_hash=%s AND l.revoked_at IS NULL AND a.published_at IS NOT NULL
     """ + (" FOR UPDATE OF l" if lock else ""), (_digest(token),)).fetchone()
@@ -111,7 +111,10 @@ def _resolve(db, data, *, lock):
     try:
         require_recipient(db, row["owner"], row["course_id"], row["group_code"])
     except AccountError:
-        raise _missing_link() from None
+        if not row["legacy_course_link"] or not retained_legacy_recipient(
+            db, row["owner"], row["course_id"], row["group_code"],
+        ):
+            raise _missing_link() from None
     return row, now
 
 

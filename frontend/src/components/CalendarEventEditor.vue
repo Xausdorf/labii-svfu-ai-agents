@@ -1,6 +1,7 @@
 <script setup>
 import { dialogBackdrop } from "../dialog-backdrop.js";
 import { computed, nextTick, onMounted, reactive, ref } from "vue";
+import { courseNameKey, courseOptions } from "../course-options.js";
 import Icon from "./Icon.vue";
 
 const props = defineProps({
@@ -8,13 +9,14 @@ const props = defineProps({
   day: { type: String, required: true },
   startMinute: { type: Number, default: 540 },
   courses: { type: Array, default: () => [] },
+  courseId: { type: String, default: "" },
   subjects: { type: Array, default: () => [] },
   groups: { type: Array, default: () => [] },
   save: { type: Function, required: true },
   remove: Function,
 });
 const emit = defineEmits(["close", "saved"]);
-const dialog = ref(null), heading = ref(null), titleInput = ref(null), backButton = ref(null), deleteButton = ref(null);
+const dialog = ref(null), heading = ref(null), courseSelect = ref(null), titleInput = ref(null), backButton = ref(null), deleteButton = ref(null);
 const busy = ref(false), stale = ref(false), confirmDelete = ref(false), confirmDiscard = ref(false), error = ref("");
 const continueButton = ref(null);
 const minute = 60_000;
@@ -25,25 +27,39 @@ const wallTime = ms => new Date(ms + 9 * 60 * minute).toISOString().slice(0, 16)
 const asStamp = value => Date.parse(value + zone);
 const defaultStart = Date.parse(props.day + "T00:00" + zone) + (props.startMinute ?? 540) * minute;
 const lesson = props.lesson;
+const options = computed(() => {
+  const rows = [...props.courses];
+  if (lesson?.course_id && !rows.some(course => course.id === lesson.course_id)) {
+    rows.push({ id: lesson.course_id, name: lesson.course, group: lesson.group });
+  }
+  return courseOptions(rows, props.subjects);
+});
+const previousMatches = lesson ? options.value.filter(course => courseNameKey(course.name) === courseNameKey(lesson.course)) : [];
+const initialCourseId = lesson
+  ? lesson.course_id || (previousMatches.length === 1 ? previousMatches[0].id : previousMatches.length ? "" : null)
+  : props.courseId || (options.value.length ? "" : null);
 const initialStart = wallTime(lesson ? Date.parse(lesson.start) : defaultStart);
 const initialEnd = wallTime(lesson ? Date.parse(lesson.end) : defaultStart + 90 * minute);
 const draft = reactive({
-  course: lesson?.course ?? "", group: lesson?.group ?? "", topic: lesson?.topic ?? "",
+  courseId: initialCourseId, course: lesson?.course ?? "", group: lesson?.group ?? "", topic: lesson?.topic ?? "",
   kind: lesson?.kind ?? "", room: lesson?.room ?? "", start: initialStart, end: initialEnd,
 });
 const original = { ...draft };
 const dirty = computed(() => Object.keys(original).some(key => draft[key] !== original[key]));
-const subjectOptions = computed(() => [...new Set([...props.courses, ...props.subjects].map(item => item.name).filter(Boolean))]
-  .sort((a, b) => a.localeCompare(b, "ru")));
+const chosenCourse = computed(() => options.value.find(course => course.id === draft.courseId));
+const takenName = computed(() => draft.courseId === null && draft.course.trim() && options.value.some(
+  course => courseNameKey(course.name) === courseNameKey(draft.course)));
+const courseName = computed(() => chosenCourse.value?.name || (draft.courseId === null ? draft.course.trim() : ""));
 const groupOptions = computed(() => [...new Set([...props.groups, ...props.courses.map(c => c.group)].filter(Boolean))].sort());
 const start = computed(() => lesson && draft.start === initialStart ? lesson.start : draft.start + zone);
 const end = computed(() => lesson && draft.end === initialEnd ? lesson.end : draft.end + zone);
 const invalidRange = computed(() => draft.start && draft.end && Date.parse(end.value) <= Date.parse(start.value));
-const canSave = computed(() => !busy.value && !stale.value && draft.course.trim() && draft.start && draft.end && !invalidRange.value);
+const canSave = computed(() => !busy.value && !stale.value && courseName.value && !takenName.value
+  && draft.start && draft.end && !invalidRange.value);
 
 onMounted(() => {
   dialog.value.showModal();
-  (lesson ? heading.value : titleInput.value).focus();
+  (lesson ? heading.value : titleInput.value || courseSelect.value).focus();
 });
 
 function close() {
@@ -61,6 +77,12 @@ async function requestClose() {
 }
 async function resumeEdit() {
   confirmDiscard.value = false;
+  await nextTick();
+  (titleInput.value || courseSelect.value)?.focus();
+}
+async function chooseCourse() {
+  error.value = "";
+  if (draft.courseId !== null) return;
   await nextTick();
   titleInput.value?.focus();
 }
@@ -93,7 +115,8 @@ async function submit() {
       await props.remove();
     } else {
       await props.save({
-        course: draft.course.trim(), group: draft.group.trim(), topic: draft.topic.trim(),
+        course: courseName.value, ...(chosenCourse.value ? { courseId: chosenCourse.value.id } : {}),
+        group: draft.group.trim(), topic: draft.topic.trim(),
         kind: draft.kind.trim(), room: draft.room.trim(),
         start: start.value, end: end.value,
       });
@@ -130,10 +153,18 @@ async function submit() {
         <p v-if="confirmDiscard" class="delete-question">Правки занятия будут потеряны.</p>
         <p v-else-if="confirmDelete" class="delete-question">«{{ lesson.course }}» исчезнет из вашего календаря.</p>
         <fieldset v-else class="fields" :disabled="busy">
-          <label class="wide">Предмет или событие
-            <input ref="titleInput" v-model="draft.course" type="text" list="event-subjects" required maxlength="200" autocomplete="off">
+          <label v-if="options.length" class="wide">Курс или событие
+            <select ref="courseSelect" v-model="draft.courseId" @change="chooseCourse">
+              <option value="" disabled>Выберите курс</option>
+              <option v-for="course in options" :key="course.id" :value="course.id">{{ course.label }}</option>
+              <option :value="null">Новый курс или событие</option>
+            </select>
           </label>
-          <datalist id="event-subjects"><option v-for="subject in subjectOptions" :key="subject" :value="subject" /></datalist>
+          <label v-if="draft.courseId === null" class="wide">Название курса или события
+            <input ref="titleInput" v-model="draft.course" type="text" required maxlength="200" autocomplete="off"
+              :aria-invalid="takenName ? 'true' : undefined" :aria-describedby="takenName ? 'event-course-error' : undefined">
+            <span v-if="takenName" id="event-course-error" class="error" role="status">Такое название уже есть. Выберите нужный курс выше.</span>
+          </label>
 
           <fieldset class="time-range wide">
             <legend>Время по Якутску</legend>
@@ -199,13 +230,14 @@ fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 .fields, .time-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: .8rem; row-gap: .9rem; }
 .wide { grid-column: 1 / -1; }
 label { display: grid; gap: .28rem; min-width: 0; color: var(--secondary); font-size: .91rem; font-weight: 550; }
-input {
+input, select {
   display: block; width: 100%; min-width: 0; min-height: 2.65rem; padding: .4rem .65rem; font: inherit;
   font-size: 1rem; font-weight: 450; color: var(--ink); background: var(--control-surface, var(--surface));
   border: 1px solid var(--control-border, var(--stroke)); border-radius: var(--control-radius, .55rem);
   caret-color: var(--accent); box-shadow: var(--control-light);
 }
-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+:is(input, select):focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+select option { background: var(--surface); color: var(--ink); }
 input[aria-invalid="true"] { border-color: var(--error); }
 .time-range { row-gap: .4rem; }
 legend { padding: 0; margin-bottom: .3rem; color: var(--ink); font-size: .95rem; font-weight: 580; }

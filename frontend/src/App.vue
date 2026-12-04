@@ -15,6 +15,7 @@ import { usePresentationChats } from "./presentation-chats.js";
 import Icon from "./components/Icon.vue";
 import { selectedModel } from "./chat-models.js";
 import { connectionError } from "./chat-messages.js";
+import { ownedCourseOptions } from "./course-options.js";
 import { useChatHistory } from "./chat-history.js";
 import { useCalendar } from "./use-calendar.js";
 import { useWorkspaceClock } from "./use-workspace-clock.js";
@@ -90,6 +91,12 @@ const calendar = useCalendar(request, calendarToday);
 const { opened: calendarOpen, day: calendarDay, courseId: calendarCourse, range: calendarRange,
   hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
+const labelledSubjects = computed(() => {
+  const labels = new Map(ownedCourseOptions(workspace.value?.courses ?? [], subjects.value)
+    .map(course => [course.id.slice("subject:".length), course.label]));
+  return subjects.value.map(subject => ({ ...subject, name: labels.get(subject.id) || subject.name }));
+});
+const activeSubjectLabel = computed(() => labelledSubjects.value.find(course => course.id === activeSubject.value?.id)?.name);
 const subjectHeader = computed(() => ["chat", "homework", "materials"].includes(screen.value) && activeSubject.value);
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
@@ -215,6 +222,15 @@ async function openCalendar() {
   calendarDialog.value.querySelector("[data-close-calendar]")?.focus({ preventScroll: true });
 }
 
+async function refreshCourses(owner, version, refreshSubjects = false) {
+  const settingsReady = request("/api/workspace").catch(() => null);
+  const accountReady = refreshSubjects ? request("/api/account").catch(() => null) : null;
+  const [settings, account] = await Promise.all([settingsReady, accountReady]);
+  if (version !== sessionVersion || owner !== profile.value?.id) return;
+  if (settings && workspace.value) workspace.value.courses = settings.courses;
+  if (account?.profile?.id === owner && Array.isArray(account.subjects)) subjects.value = account.subjects;
+}
+
 async function changeCalendar(action, fields, owner = profile.value?.id) {
   const version = sessionVersion;
   if (!owner || owner !== profile.value?.id || changingAccount.value) throw new Error("Откройте календарь в текущем профиле.");
@@ -224,18 +240,31 @@ async function changeCalendar(action, fields, owner = profile.value?.id) {
   } catch (error) {
     if (version === sessionVersion && ["calendar_conflict", "calendar_deleted", "lesson_unavailable"].includes(error.code))
       calendar.refresh();
+    if (["course_choice_required", "course_unavailable"].includes(error.code) && version === sessionVersion)
+      await refreshCourses(owner, version, true);
     throw error;
   }
   if (version !== sessionVersion || profile.value?.id !== owner) return;
   calendar.refresh();
-  // Update suggestions across weeks, including groups created or removed by this edit.
-  const settings = await request("/api/workspace").catch(() => null);
-  if (settings && version === sessionVersion && workspace.value) workspace.value.courses = settings.courses;
+  const createsCourses = action === "save" && !fields.courseId
+    || action === "apply" && fields.changes.some(change => change.action === "create" && !change.lesson.courseId);
+  await refreshCourses(owner, version, createsCourses);
   return result;
 }
 const saveCalendarLesson = fields => changeCalendar("save", fields);
 const deleteCalendarLesson = fields => changeCalendar("delete", fields);
 const applyCalendarChanges = (changes, owner) => changeCalendar("apply", { changes }, owner);
+
+async function linkCalendarCourse(data) {
+  const owner = profile.value?.id, version = sessionVersion;
+  if (!owner || profile.value.guest || changingAccount.value) throw new Error("Войдите в аккаунт, чтобы связать курсы.");
+  const result = await post("/api/subjects/link-calendar", data, owner);
+  if (version !== sessionVersion || profile.value?.id !== owner) return result;
+  if (calendarCourse.value === data.courseId) calendarCourse.value = result.courseId;
+  calendar.refresh();
+  await refreshCourses(owner, version, data.subjectId === null);
+  return result;
+}
 
 async function closeCalendar() {
   calendarDialog.value?.close();
@@ -410,11 +439,21 @@ const sidebarActions = {
 
 async function submitHistoryAction(action, value) {
   if (action.owner !== profile.value?.id) throw new Error("Профиль изменился. Откройте историю ещё раз.");
-  if (action.kind === "create") return history.createSubject(value, action.id);
+  const version = sessionVersion;
+  if (action.kind === "create") {
+    const subject = await history.createSubject(value, action.id);
+    await refreshCourses(action.owner, version);
+    return subject;
+  }
   if (action.kind === "move") return moveChat(action.id, value);
   try {
     if (action.kind === "rename-chat") return await history.renameChat(action.id, value, action.expectedName);
-    if (action.kind === "rename-subject") return await history.renameSubject(action.id, value, action.expectedName);
+    if (action.kind === "rename-subject") {
+      await history.renameSubject(action.id, value, action.expectedName);
+      calendar.refresh();
+      await refreshCourses(action.owner, version);
+      return;
+    }
     if (action.kind === "delete") return action.linkedChat ? await presentations.remove(action.id) : await history.remove(action.id);
     throw new Error("Действие с историей недоступно.");
   } catch (error) {
@@ -427,7 +466,7 @@ async function submitHistoryAction(action, value) {
 }
 
 const actionAnnouncements = {
-  move: "Чат перемещён.", delete: "Чат удалён.", "rename-subject": "Предмет переименован.", "rename-chat": "Чат переименован.",
+  move: "Чат перемещён.", delete: "Чат удалён.", "rename-subject": "Курс переименован.", "rename-chat": "Чат переименован.",
 };
 
 async function finishHistoryAction(done, result) {
@@ -473,7 +512,7 @@ onUnmounted(() => {
     <div class="opal-field" aria-hidden="true"><i></i><i></i><i></i></div>
     <a v-if="screen === 'chat' && workspace && active && hasComposer" class="skip-composer" href="#chat-question" @click.prevent="focusComposer">К сообщению</a>
     <div v-if="!narrow && profile" id="chat-sidebar" class="sidebar-column">
-      <ChatSidebar :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
+      <ChatSidebar :chats="recent" :subjects="labelledSubjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
@@ -484,7 +523,7 @@ onUnmounted(() => {
     </div>
     <dialog v-if="narrow && profile" id="chat-sidebar" ref="drawer" class="mobile-drawer" aria-label="История и личный кабинет"
       v-on="dialogBackdrop" @cancel.prevent="closeDrawer" @close="drawerOpen = false">
-      <ChatSidebar mobile :chats="recent" :subjects="subjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
+      <ChatSidebar mobile :chats="recent" :subjects="labelledSubjects" :active-id="active?.id" :active-subject-id="active?.subjectId"
         :move-error="dropError"
         :calendar-today="calendarToday" :calendar-now="workspaceNow" :calendar-lessons="previewLessons"
         :calendar-loading="previewState.loading" :calendar-error="previewState.error"
@@ -500,9 +539,9 @@ onUnmounted(() => {
           <Icon name="panel" />
         </button>
         <div v-if="subjectHeader" class="current-subject subject-identity glass-surface">
-          <button type="button" class="leave-subject" title="Выйти из предмета" aria-label="Выйти из предмета"
+          <button type="button" class="leave-subject" title="Выйти из курса" aria-label="Выйти из курса"
             @click="navigate('new')"><i aria-hidden="true"></i></button>
-          <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
+          <span :title="activeSubjectLabel"><span class="sr-only">Курс — </span>{{ activeSubjectLabel }}</span>
         </div>
         <div v-else-if="headerChat" class="current-subject current-chat" :title="chatTitle"><span>{{ chatTitle }}</span></div>
         <div class="appearance-control glass-surface" role="group" aria-label="Оформление чата"
@@ -513,7 +552,7 @@ onUnmounted(() => {
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :registration-open="registrationOpen" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
       <CourseMaterials v-else-if="screen === 'materials' && profile" ref="materialsView" :key="profile.id + '/' + (activeSubject?.id ?? '')" :guest="profile.guest"
-        :subjects="subjects" :subject-id="activeSubject?.id"
+        :subjects="subjects" :subject-id="activeSubject?.id" :workspace-courses="workspace?.courses" :link-course="linkCalendarCourse"
         :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
         :selected="homeworkId" :review-on-open="homeworkReviewOpen" :subject="activeSubject" :courses="workspace.courses"
@@ -529,7 +568,7 @@ onUnmounted(() => {
         @review-homework="navigate('homework', $event, true)">
         <template #presentations="{ compact: compactLibrary }">
           <PresentationLibrary :guest="profile.guest" :key="profile.id" :owner="profile.id" :compact="compactLibrary"
-            :models="directory?.models" :model-id="modelId" :subjects="subjects" :subject-id="active.subjectId"
+            :models="directory?.models" :model-id="modelId" :subjects="labelledSubjects" :subject-id="active.subjectId"
             :server-decks="serverDecks" @login="navigate('account')" :create-chat="createPresentation" :remove-chat="presentations.remove" @open-chat="navigate('chat', $event)" />
         </template>
       </ChatPanel>
@@ -545,7 +584,7 @@ onUnmounted(() => {
         :profile="profile" :model-id="modelId" :request="request" :apply-calendar="applyCalendarChanges"
         @retry="calendar.retry" @close="closeCalendar" />
     </dialog>
-    <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="subjects" :submit="submitHistoryAction"
+    <HistoryActionDialog v-if="historyAction" :action="historyAction" :subjects="labelledSubjects" :submit="submitHistoryAction"
       @cancel="finishHistoryAction(false)" @done="finishHistoryAction(true, $event)" />
   </div>
 </template>

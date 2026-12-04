@@ -6,6 +6,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON profiles, sessions, subjects, chats, del
 GRANT SELECT ON demo_accounts TO ta_app;
 GRANT USAGE ON SEQUENCE subjects_position_seq TO ta_app;
 GRANT SELECT, INSERT, UPDATE ON calendar_edits TO ta_app;
+GRANT SELECT, INSERT ON personal_course_aliases TO ta_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON teacher_memories TO ta_app;
 GRANT SELECT, INSERT, UPDATE ON presentation_chats TO ta_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON homework_assignments TO ta_app;

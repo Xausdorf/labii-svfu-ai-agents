@@ -137,7 +137,7 @@ async function save(deck) {
           <button type="button" class="deck-action deck-action--icon" aria-label="Закрыть библиотеку" @click="closeLibrary"><Icon name="close" /></button>
         </header>
         <button type="button" class="library-create deck-action deck-action--primary" data-library-create @click="open()"><Icon name="plus" />Создать презентацию</button>
-        <p v-if="!visibleDecks.length">{{ subjectId ? "В этом предмете пока нет презентаций." : "Здесь появятся сохранённые презентации." }}</p>
+        <p v-if="!visibleDecks.length">{{ subjectId ? "В этом курсе пока нет презентаций." : "Здесь появятся сохранённые презентации." }}</p>
         <ul v-else>
           <li v-for="deck in visibleDecks" :key="deck.id">
             <button type="button" data-library-card @click="open(deck)">

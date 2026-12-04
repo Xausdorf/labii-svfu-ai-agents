@@ -397,8 +397,9 @@ class PresentationTests(unittest.TestCase):
         stored = {"courseId": "db", "group": "ИС-21", "lessonId": "old-lesson", "body": "Правка преподавателя"}
         model = Mock()
         model.ask.return_value = {"answer": "Уточните тему.", "sources": []}
+        lesson = CATALOG.get_schedule(day="2026-12-02", course_id="db")[0]
         for shown, expected in (("current-lesson", None), ("old-lesson", stored["body"])):
-            with self.subTest(shown=shown):
+            with self.subTest(shown=shown), patch.object(CATALOG, "_load", return_value=[{**lesson, "id": shown}]):
                 ask(CATALOG, {"question": "Сделай слайды к ней", "homeworkId": "draft",
                               "scheduleLesson": {"id": shown, "day": "2026-12-02"}},
                     model, load_assignment=Mock(return_value=stored), save_presentation=Mock())

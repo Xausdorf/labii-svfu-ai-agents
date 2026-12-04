@@ -408,7 +408,7 @@ async function send(chat, payload, replaceAt = chat.messages.length) {
         :attachment="chat.draftFile" @update:attachment="chat.draftFile = $event"
         @send="ask" @stop="stop" />
     </div>
-    <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges"
+    <CalendarProposalDialog v-if="proposal && profile" :profile="profile" :changes="proposal.message?.calendarChanges" :courses="courses"
       :model-id="modelId" :apply="applyCalendar" :request="request" @close="closeProposal" @applied="applied" />
     <HomeworkPublication v-if="publication" :preview="publication.preview" :call="homeworkCall"
       cancel-label="Вернуться к чату" @cancelled="cancelHomeworkPreview" @published="published" />

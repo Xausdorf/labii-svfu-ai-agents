@@ -1,3 +1,5 @@
+import { courseNameKey } from "./course-options.js";
+
 const yakutsk = { timeZone: "Asia/Yakutsk" };
 const dateLabel = new Intl.DateTimeFormat("ru-RU", { ...yakutsk, day: "numeric", month: "long", year: "numeric" });
 const timeLabel = new Intl.DateTimeFormat("ru-RU", { ...yakutsk, hour: "2-digit", minute: "2-digit" });
@@ -17,6 +19,48 @@ export function validChanges(changes) {
     return ["create", "update", "delete"].includes(change?.action)
       && isLesson(lesson) && (!change.before || isLesson(change.before))
       && (change.action === "create" || (typeof lesson.id === "string" && Number.isInteger(lesson.revision)));
+  });
+}
+
+function lessonGroup(lesson) {
+  return typeof lesson.group === "string" ? lesson.group.trim() : "";
+}
+
+function importMappingKey(lesson) {
+  return JSON.stringify([courseNameKey(lesson.course), courseNameKey(lessonGroup(lesson))]);
+}
+
+export function importCourseMappings(changes, options, choices) {
+  const mappings = new Map();
+  const ids = new Set(options.map(course => course.id));
+  for (const { action, lesson } of changes) {
+    if (action !== "create" || lesson.courseId || lesson.course_id) continue;
+    const name = lesson.course.trim(), group = lessonGroup(lesson), key = importMappingKey(lesson);
+    if (mappings.has(key)) continue;
+    const nameKey = courseNameKey(name), groupKey = courseNameKey(group);
+    const matches = options.filter(course => courseNameKey(course.name) === nameKey);
+    const groupMatches = group ? matches.filter(course => course.groups.some(item => courseNameKey(item) === groupKey)) : matches;
+    const canCreate = !matches.length;
+    const defaultCourse = groupMatches.length === 1 ? groupMatches[0]
+      : matches.length === 1 && !matches[0].groups.length ? matches[0] : null;
+    const choice = choices.get(key);
+    let value = canCreate ? null : defaultCourse?.id || "";
+    if (choice !== undefined) value = ids.has(choice) || (choice === null && canCreate) ? choice : "";
+    mappings.set(key, { key, name, group, value, canCreate, options });
+  }
+  return [...mappings.values()];
+}
+
+export function mapImportedCourses(changes, mappings) {
+  if (mappings.some(mapping => mapping.value === "")) return null;
+  const byLesson = new Map(mappings.map(mapping => [mapping.key, mapping]));
+  return changes.map(change => {
+    if (change.action !== "create" || change.lesson.courseId) return change;
+    if (change.lesson.course_id) return { ...change, lesson: { ...change.lesson, courseId: change.lesson.course_id } };
+    const mapping = byLesson.get(importMappingKey(change.lesson));
+    if (!mapping?.value) return change;
+    const course = mapping.options.find(option => option.id === mapping.value);
+    return { ...change, lesson: { ...change.lesson, course: course.name, courseId: course.id } };
   });
 }
 

@@ -8,7 +8,8 @@ from .announcement_dates import CLOCK, DATE, announcement_date, stable_announcem
 from .homework_agent import _structured
 from .local_model import LocalModelError
 from .tool_journal import ToolTrace
-from .schedule_chat import course_filter, named_groups
+from .schedule_chat import (LESSON_REFERENCE, CourseScopeError, canonical_choice, check_course_scope, course_filter,
+                            named_course_ids, named_groups, referenced_lesson, subject_scope, unique_option_labels)
 from .source_links import material_citation
 
 
@@ -42,31 +43,51 @@ def _recipients(catalog, payload, question):
     selected_group, selected_course = payload.get("group"), payload.get("announcementCourse")
     if any(value is not None and not isinstance(value, str) for value in (selected_group, selected_course)):
         raise AccountError("Проверьте выбранные курс и группу.")
+    selected_course = canonical_choice(catalog, selected_course)
+    active_course = subject_scope(catalog, payload.get("subjectId"))
     courses = catalog.list_courses()
-    named_course = course_filter(question.casefold(), courses)
-    if named_course not in {course["id"] for course in courses} and not re.search(
-        r"\b(?:курсу|курса|дисциплине|предмету)\s+", question, re.I
-    ):
-        named_course = None
+    words = question.casefold()
+    named_courses = named_course_ids(words, courses)
+    if not named_courses and re.search(r"\b(?:курсу|курса|дисциплине|предмету)\s+", words):
+        if unknown := course_filter(words, courses):
+            named_courses = {unknown}
+    check_course_scope(active_course, named_courses, selected_course)
+    selected_course = active_course or selected_course
+    if LESSON_REFERENCE.search(question) and payload.get("scheduleLesson") is not None:
+        lesson = referenced_lesson(catalog, payload["scheduleLesson"])
+        check_course_scope(active_course, named_courses, lesson["course_id"])
+        if ((named_courses and lesson["course_id"] not in named_courses)
+                or (selected_course and selected_course != lesson["course_id"])
+                or (groups and lesson["group"].upper() not in groups)
+                or (selected_group and lesson["group"].casefold() != selected_group.casefold())):
+            raise CourseScopeError("Выбранное занятие не совпадает с запросом. Уточните курс и группу для объявления.")
+        selected_course, selected_group = lesson["course_id"], lesson["group"]
+        if not selected_group:
+            raise CourseScopeError("У выбранного занятия нет группы. Уточните курс и группу для объявления.")
     return [course for course in courses if course["group"]
             and (not groups or course["group"].upper() in groups)
             and (not selected_group or course["group"].casefold() == selected_group.casefold())
-            and (not named_course or course["id"] == named_course)
+            and (not named_courses or course["id"] in named_courses)
             and (not selected_course or course["id"] == selected_course)]
 
 
 def announcement_reply(catalog, payload, select_model, save, *, today, preview=None):
     question = payload["question"].strip()
-    recipients = _recipients(catalog, payload, question)
+    try:
+        recipients = _recipients(catalog, payload, question)
+    except CourseScopeError as error:
+        return {"answer": str(error), "sources": [], "trace": []}
     trace = ToolTrace()
     trace.append({"tool": "list_courses", "status": "ok"})
     if not recipients:
         return {"answer": "В доступных курсах такой группы нет. Уточните курс и группу для объявления.", "trace": trace}
     if len(recipients) > 1:
-        return {"answer": "Для какого курса и группы подготовить объявление?", "trace": trace, "announcementOptions": [
+        options = [
             {"courseId": course["id"], "group": course["group"], "label": f"{course['name']} · {course['group']}"}
             for course in recipients
-        ]}
+        ]
+        return {"answer": "Для какого курса и группы подготовить объявление?", "trace": trace,
+                "announcementOptions": unique_option_labels(options, "courseId")}
     recipient, = recipients
     sources = []
     if material := MATERIAL.search(question):

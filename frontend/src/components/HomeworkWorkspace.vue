@@ -6,6 +6,7 @@ import Icon from "./Icon.vue";
 import HomeworkReview from "./HomeworkReview.vue";
 import HomeworkPublication from "./HomeworkPublication.vue";
 import { dueLabel } from "../homework.js";
+import { courseOptions } from "../course-options.js";
 import HomeworkSubmissions from "./HomeworkSubmissions.vue";
 import { readSubmissionFile } from "../submission-file.js";
 import "./homework.css";
@@ -52,6 +53,17 @@ const recipients = computed(() => {
   for (const course of props.courses) if (course.group) index.set(recipient(course), course);
   return [...index.values()];
 });
+const activeCourseId = computed(() => props.subject?.id ? "subject:" + props.subject.id : "");
+const newRecipients = computed(() => activeCourseId.value
+  ? recipients.value.filter(course => course.id === activeCourseId.value) : recipients.value);
+const noCourseGroups = computed(() => activeCourseId.value && !newRecipients.value.length);
+const editorRecipients = computed(() => props.selected === "new" ? newRecipients.value : recipients.value);
+const currentRecipient = computed(() => draft.value?.courseId && draft.value.group
+  ? recipient({ id: draft.value.courseId, group: draft.value.group }) : "");
+const previousRecipient = computed(() => props.selected !== "new" && currentRecipient.value
+  && !editorRecipients.value.some(course => recipient(course) === currentRecipient.value));
+const recipientNames = computed(() => new Map(courseOptions(props.courses.map(({ id, name }) => ({ id, name })))
+  .map(course => [course.id, course.label])));
 const announcement = computed(() => draft.value?.kind === "announcement");
 const filteredRows = computed(() => rows.value.filter(row => (!filter.value || row.group === filter.value)
   && (!publishedOnly.value || row.publicationId) && (!choosingReview.value || row.kind !== "announcement")));
@@ -90,9 +102,9 @@ function readAssignment(assignment) {
 }
 
 function blank() {
-  const [single] = recipients.value;
+  const [single] = newRecipients.value.length === 1 ? newRecipients.value : [];
   return { id: crypto.randomUUID(), version: 0, title: "", body: "", format: "",
-    courseId: recipients.value.length === 1 ? single.id : "", group: recipients.value.length === 1 ? single.group : "",
+    courseId: single?.id || activeCourseId.value, group: single?.group || "",
     subjectId: props.subject?.id || null, dueAt: "", lessonId: null, sourceIds: [],
     criteria: [], publicationId: null };
 }
@@ -179,14 +191,19 @@ function openList() {
 
 function startNew(copy = false, kind = "assignment") {
   if (copy && draft.value) {
-    seed = { assignment: { ...draft.value, id: crypto.randomUUID(), version: 0, publicationId: null, dueAt: "" },
-      sources: [...sources.value] };
+    const defaults = blank();
+    const keepRecipient = newRecipients.value.some(course => recipient(course) === currentRecipient.value);
+    const { courseId, group } = keepRecipient ? draft.value : defaults;
+    const keepSources = courseId === draft.value.courseId;
+    seed = { assignment: { ...draft.value, id: defaults.id, version: 0, publicationId: null, dueAt: "",
+      courseId, group, subjectId: defaults.subjectId, lessonId: keepRecipient ? draft.value.lessonId : null,
+      sourceIds: keepSources ? draft.value.sourceIds : [] }, sources: keepSources ? [...sources.value] : [] };
   } else if (kind === "announcement") seed = { assignment: { ...blank(), kind }, sources: [] };
   emit("open", "new");
 }
 
 async function persist() {
-  if (!editor.value?.reportValidity()) return null;
+  if ((props.selected === "new" && !currentRecipient.value) || !editor.value?.reportValidity()) return null;
   if (draft.value.version > 0 && !changed.value) return draft.value;
   const data = { ...draft.value, dueAt: draft.value.dueAt ? draft.value.dueAt + ":00+09:00" : null };
   const result = await props.call("save", data);
@@ -344,6 +361,8 @@ async function refreshReviews() {
         <button v-else-if="!draft && !loading" class="hw-text-action" type="button" @click="load">Повторить</button>
       </div>
       <p v-if="notice" class="hw-notice" role="status">{{ notice }}</p>
+      <p v-if="noCourseGroups && (!selected || selected === 'new')"
+        id="hw-course-groups" class="hw-notice">Добавьте в календарь занятие с группой для этого курса.</p>
 
       <template v-if="!selected && !loading && !error">
         <section v-if="choosingReview && rows.length" class="hw-panel hw-review-pick" aria-labelledby="hw-review-pick">
@@ -357,7 +376,7 @@ async function refreshReviews() {
         <div v-if="subject || rows.length" class="hw-filters">
           <label v-if="rows.length" class="hw-filter"><input v-model="publishedOnly" type="checkbox" /> Только опубликованные</label>
           <div v-if="subject" class="hw-segment" role="group" aria-label="Область списка">
-            <button type="button" :aria-pressed="!allSubjects" @click="allSubjects = false">Этот предмет</button>
+            <button type="button" :aria-pressed="!allSubjects" @click="allSubjects = false">Этот курс</button>
             <button type="button" :aria-pressed="allSubjects" @click="allSubjects = true">Все задания</button>
           </div>
           <label v-if="groups.length > 1" class="hw-field hw-filter">
@@ -438,9 +457,12 @@ async function refreshReviews() {
                 <p v-if="draft.aiDraft && !announcement" class="hw-muted">Предложение ассистента. Сверьте условие с источниками перед публикацией.</p>
                 <label class="hw-field">{{ announcement ? "Тема" : "Название" }} <input v-model="draft.title" maxlength="180" required :placeholder="announcement ? 'Например, Консультация перед зачётом' : 'Например, Практика 4. SQL JOIN'" /></label>
                 <label class="hw-field">Курс и группа
-                  <select :value="draft.courseId ? recipient({ id: draft.courseId, group: draft.group }) : ''" required @change="chooseRecipient($event.target.value)">
+                  <select :value="currentRecipient" required :disabled="selected === 'new' && noCourseGroups"
+                    :aria-describedby="selected === 'new' && noCourseGroups ? 'hw-course-groups' : undefined"
+                    @change="chooseRecipient($event.target.value)">
                     <option value="" disabled>Выберите получателя</option>
-                    <option v-for="item in recipients" :key="recipient(item)" :value="recipient(item)">{{ item.name }} · {{ item.group }}</option>
+                    <option v-if="previousRecipient" :value="currentRecipient">{{ draft.course }} · {{ draft.group }}</option>
+                    <option v-for="item in editorRecipients" :key="recipient(item)" :value="recipient(item)">{{ recipientNames.get(item.id) || item.name }} · {{ item.group }}</option>
                   </select>
                 </label>
                 <label class="hw-field">{{ announcement ? "Текст объявления" : "Условие задания" }}
@@ -482,8 +504,9 @@ async function refreshReviews() {
               </section>
             </div>
             <div class="hw-actions hw-editor-actions">
-              <button type="submit" class="hw-button">{{ pending === "save" ? "Сохраняем…" : "Сохранить черновик" }}</button>
-              <button type="button" class="hw-button hw-primary" @click="openPreview">{{ pending === "preview" ? "Готовим…" : "Предпросмотр публикации" }}</button>
+              <button type="submit" class="hw-button" :disabled="selected === 'new' && noCourseGroups">{{ pending === "save" ? "Сохраняем…" : "Сохранить черновик" }}</button>
+              <button type="button" class="hw-button hw-primary" :disabled="selected === 'new' && noCourseGroups"
+                @click="openPreview">{{ pending === "preview" ? "Готовим…" : "Предпросмотр публикации" }}</button>
             </div>
           </fieldset>
         </form>

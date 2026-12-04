@@ -19,6 +19,7 @@ ACTIONS = {
     "/api/account/logout": "logout", "/api/account/profile": "profile",
     "/api/chats/save": "save", "/api/chats/delete": "delete", "/api/chats/rename": "rename_chat",
     "/api/subjects/create": "create_subject", "/api/subjects/rename": "rename_subject",
+    "/api/subjects/link-calendar": "link_calendar_course",
     "/api/calendar/save": "save_lesson", "/api/calendar/delete": "delete_lesson",
     "/api/calendar/apply": "apply_calendar",
     "/api/presentation-chats/create": "create_presentation_chat",

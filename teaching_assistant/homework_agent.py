@@ -14,7 +14,8 @@ from .homework_tools import run_draft_tools
 from .homework_store import criteria, review_items, submission_text, text
 from .local_model import LocalModelError, is_presentation_request
 from .tool_journal import ToolTrace
-from .schedule_chat import GROUP_LIST, ROLLING_WEEK, course_filter, named_groups
+from .schedule_chat import (GROUP_LIST, LESSON_REFERENCE, ROLLING_WEEK, CourseScopeError, check_course_scope, course_filter,
+                            named_course_ids, named_groups, subject_scope, unique_option_labels)
 from .source_links import material_citation
 
 
@@ -317,6 +318,8 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
     groups = named_groups(question)
     if len(groups) > 1:
         return _reply("Укажите одну группу для черновика задания.")
+    if groups and payload.get("group") and groups[0].casefold() != payload["group"].casefold():
+        return _reply("Названная группа отличается от выбранной. Уточните группу для задания.")
     group = groups[0] if groups else payload.get("group")
     anchor = date.fromisoformat(day)
     now = (now or datetime.now(YAKUTSK)).astimezone(YAKUTSK)
@@ -325,6 +328,18 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
     lesson_question = question
     if due_clause:
         lesson_question = question[:due_clause.start()] + " " + question[due_clause.end():]
+    try:
+        active_course = subject_scope(catalog, payload.get("subjectId"))
+        courses = catalog.list_courses()
+        words = lesson_question.casefold()
+        course_ids = named_course_ids(words, courses)
+        if not course_ids and COURSE_REQUEST.search(words) and (requested := course_filter(words, courses)):
+            course_ids = {requested}
+        check_course_scope(active_course, course_ids)
+        if active_course:
+            course_ids = {active_course}
+    except CourseScopeError as error:
+        return _reply(str(error))
     try:
         explicit_dates = " или ".join(match["date"] for match in LESSON_DATE.finditer(lesson_question))
         requested_day = calendar_date(explicit_dates, anchor, allow_day_of_month=True)
@@ -337,7 +352,7 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
     trace = ToolTrace()
 
     def find_lesson(use_previous):
-        if use_previous:
+        if reference is not None and (use_previous or LESSON_REFERENCE.search(words)):
             try:
                 previous_day = date.fromisoformat(reference["day"])
                 lesson_id = reference["id"]
@@ -345,9 +360,9 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
                     raise ValueError
             except (KeyError, TypeError, ValueError):
                 raise AccountError("Проверьте выбранное занятие.") from None
-            return _find_lesson(catalog, payload, group, lesson_question.casefold(), previous_day, previous_day, trace,
+            return _find_lesson(catalog, payload, group, course_ids, words, previous_day, previous_day, trace,
                                 previous_id=lesson_id)
-        return _find_lesson(catalog, payload, group, lesson_question.casefold(), lesson_day, requested_day, trace)
+        return _find_lesson(catalog, payload, group, course_ids, words, lesson_day, requested_day, trace)
 
     def find_sources(lesson):
         return _requirements(catalog, lesson, payload, date.fromisoformat(lesson["start"][:10]), due_clause is not None, trace)
@@ -362,14 +377,13 @@ def draft_reply(catalog, payload, model, day, save, *, now=None, preview=None, d
                            previous_lesson=isinstance(reference, dict), dialogue=dialogue)
 
 
-def _find_lesson(catalog, payload, group, words, lesson_day, requested_day, trace, *, previous_id=None):
-    course_id = course_filter(words, catalog.list_courses()) if COURSE_REQUEST.search(words) else None
-    filters = {"group": group, "course_id": course_id}
+def _find_lesson(catalog, payload, group, course_ids, words, lesson_day, requested_day, trace, *, previous_id=None):
+    filters = {"group": group, "course_id": next(iter(course_ids)) if len(course_ids) == 1 else None}
     lessons = catalog.get_schedule(day=lesson_day.isoformat(), **filters)
     trace.append({"tool": "get_schedule", "status": "ok", "day": lesson_day.isoformat()})
-    candidates = lessons
+    candidates = [row for row in lessons if not course_ids or row["course_id"] in course_ids]
     if previous_id is None:
-        topical = _topic_lessons(lessons, words)
+        topical = _topic_lessons(candidates, words)
         if topical or TOPIC_REQUEST.search(words):
             candidates = topical
     requested = previous_id or payload.get("homeworkLesson")
@@ -381,23 +395,27 @@ def _find_lesson(catalog, payload, group, words, lesson_day, requested_day, trac
     if outside_day:
         # With no date in the question, only a topic match can justify using another day.
         candidates = [row for row in _topic_lessons(catalog.schedule_between(date.min, date.max, **filters), words)
-                      if row["group"] and (not requested or row["id"] == requested)]
+                      if row["group"] and (not course_ids or row["course_id"] in course_ids)
+                      and (not requested or row["id"] == requested)]
         trace.append({"tool": "get_schedule", "status": "ok", "scope": "available_dates"})
     if not candidates:
         if missing_group:
             return _reply("В расписании не указана группа. Выберите курс и группу в редакторе задания.")
+        if requested:
+            return _reply("Выбранное занятие недоступно для этого курса и группы. Уточните занятие в расписании.")
         if requested_day is not None:
             return _reply(f"На {requested_day:%d.%m.%Y} подходящего занятия нет. Укажите другую дату занятия.")
         group_label = f" для {group}" if group else ""
         return _reply(f"В доступном расписании{group_label} подходящего занятия нет. "
                       "Уточните тему, дату занятия или код группы.")
     if len(candidates) > 1:
-        return _reply("Выберите занятие для задания.", options=[
+        options = [
             {"lesson": row["id"], "group": row["group"],
              "label": f"{row['course']} · {row['group']} · "
                       f"{datetime.fromisoformat(row['start']):%d.%m.%Y %H:%M} · {row['topic']}"}
             for row in candidates
-        ])
+        ]
+        return _reply("Выберите занятие для задания.", options=unique_option_labels(options, "lesson"))
     lesson = candidates[0]
     trace[-1].update(lesson_id=lesson["id"], start=lesson["start"], end=lesson["end"], group=lesson["group"])
     return lesson

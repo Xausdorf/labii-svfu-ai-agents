@@ -12,7 +12,7 @@ from .harness import Call, Tool, ToolSpec, run
 from .homework_agent import material_criteria, material_deadlines
 from .local_model import LocalModelError
 from .tool_journal import ToolTrace
-from .schedule_chat import GROUP_CODE
+from .schedule_chat import GROUP_CODE, canonical_choice, named_course_ids
 from .source_links import material_citation, render_source_links
 
 
@@ -166,7 +166,7 @@ def _answer_from_sources(model, question, sources, day, *, conflicts=None):
         raise LocalModelError("Модель не смогла обосновать ответ выбранными разделами. Повторите запрос.") from None
 
 
-def _material_followup(model, context, question, courses):
+def _material_followup(model, context, question, courses, course_scope):
     """Resolve references in a follow-up without treating the previous answer as evidence."""
     source_instruction = (
         " Ранее преподаватель выбрал конкретный раздел. Добавь поле keep_source (boolean): true, если преподаватель "
@@ -189,28 +189,30 @@ def _material_followup(model, context, question, courses):
             return None
         rewritten, course = result["question"], result["course_id"]
         if (result["status"] != "continue" or not isinstance(rewritten, str) or not 0 < len(rewritten.strip()) <= 2000
-                or (course is not None and not any(course == row["id"] for row in courses))):
+                or (not course_scope and course is not None and not any(course == row["id"] for row in courses))):
             raise ValueError
         keep_source = result.get("keep_source", False)
         if context.get("source_id") and type(result.get("keep_source")) is not bool:
             raise ValueError
-        return rewritten.strip(), course, keep_source
+        return rewritten.strip(), course_scope or course, keep_source
     except (ValueError, KeyError, TypeError, RecursionError):
         raise LocalModelError("Модель не смогла разобрать уточнение о материалах. Повторите вопрос.") from None
 
 
-def submission_requirements(catalog, payload, question, history, day, origin, load_material_course=None, *, select_model=None):
+def submission_requirements(catalog, payload, question, history, day, origin, *, course_scope=None, select_model=None):
     previous = (len(history) >= 2 and history[-1]["role"] == "assistant"
                 and history[-1]["content"].startswith(CHOOSE_COURSE) and history[-2]["role"] == "user")
     original, match, groups = _submission_query(question)
     reply = model = fact = None
-    selected = payload.get("materialCourse")
+    selected = canonical_choice(catalog, payload.get("materialCourse"))
     chosen = payload.get("materialSource")
     context = payload.get("materialContext")
     has_context = (history and history[-1]["role"] == "assistant" and isinstance(context, dict)
                    and all(isinstance(context.get(k), str) and 0 < len(context[k]) <= 2000 for k in ("topic", "question"))
                    and all(context.get(k) is None or isinstance(context[k], str) and len(context[k]) <= 2000
                            for k in ("course_id", "source_id")))
+    if has_context:
+        context = {**context, "course_id": canonical_choice(catalog, context.get("course_id"))}
     if not match and previous and not has_context:
         original, match, groups = _submission_query(history[-2]["content"])
         choice, separator, repeated = question.partition(". ")
@@ -222,21 +224,25 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
         fact = next((name for name in MISSING_FACT if match[name]), None)
         topic = match["topic"].strip(" .«»\"")
         if (has_context and fact and not selected and not groups
-                and name_words(topic) == name_words(context["topic"])):
+                and name_words(topic) == name_words(context["topic"])
+                and (not course_scope or context.get("course_id") == course_scope)):
             selected = context.get("course_id")
             chosen = chosen or context.get("source_id")
     elif has_context:
         model = select_model() if select_model else None
         if model is None:
             raise LocalModelError("Для ответа подключите GigaChat и повторите запрос.")
-        courses = catalog.list_courses()
-        followup = _material_followup(model, {k: context[k] for k in ("topic", "question", "course_id", "source_id") if k in context},
-                                     question, courses)
+        courses = [row for row in catalog.list_courses() if not course_scope or row["id"] == course_scope]
+        context_keys = ["topic", "question"]
+        if not course_scope or context.get("course_id") == course_scope:
+            context_keys.extend(("course_id", "source_id"))
+        followup = _material_followup(model, {k: context[k] for k in context_keys if k in context},
+                                     question, courses, course_scope)
         if not followup:
             return None
         original, selected, keep_source = followup
         topic = context["topic"]
-        if len(groups) == 1:
+        if not course_scope and len(groups) == 1:
             group_courses = {row["id"] for row in courses if row["group"].casefold() in group_names}
             if len(group_courses) == 1:
                 selected = next(iter(group_courses))
@@ -256,11 +262,16 @@ def submission_requirements(catalog, payload, question, history, day, origin, lo
     if not re.search(r"\w", topic):
         return None
     result = {"sources": [], "choices": [], "trace": ToolTrace()}
-    if not selected and not groups and load_material_course and payload.get("subjectId"):
-        selected = load_material_course(payload["subjectId"])
-    if selected and groups and not any(row["id"] == selected and row["group"].casefold() in group_names
-                                      for row in catalog.list_courses()):
-        return {**result, "answer": "Материалы выбранного курса недоступны."}
+    if course_scope and has_context:
+        named_courses = named_course_ids(question.casefold(), catalog.list_courses())
+        if named_courses and course_scope not in named_courses:
+            return {**result, "answer": "Запрос относится к другому курсу. Выберите нужный предмет или откройте общий чат."}
+    selected = course_scope or selected
+    if selected and groups:
+        available_groups = {row["group"].casefold() for row in catalog.list_courses() if row["id"] == selected}
+        compatible = group_names <= available_groups if course_scope else bool(group_names & available_groups)
+        if not compatible:
+            return {**result, "answer": "У выбранного курса нет указанной группы. Уточните курс и группу."}
     model = model or (select_model() if select_model else None)
     if model is None:
         raise LocalModelError("Для ответа подключите GigaChat и повторите запрос.")

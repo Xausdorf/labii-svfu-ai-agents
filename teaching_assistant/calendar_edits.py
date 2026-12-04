@@ -5,7 +5,8 @@ import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .account_errors import AccountError
-from .calendar_queries import SCHEDULE_ROWS, VISIBLE_COURSES
+from .calendar_queries import PERSONAL_CTE, SCHEDULE_ROWS, VISIBLE_COURSES
+from .course_identity import available_course, check_retired_course, course_by_title, courses_by_title
 from .courses import _lesson_time
 
 
@@ -73,6 +74,16 @@ def _conflict():
     return AccountError("Занятие изменилось. Обновите расписание и повторите правку.", 409, "calendar_conflict")
 
 
+def _lesson_course(db, owner, data, name, original=None, previous=None, saved_course=None):
+    if data.get("courseId") is not None:
+        return available_course(db, owner, data["courseId"])
+    if saved_course and name in (saved_course["name"], previous["course_name"]):
+        return saved_course
+    if original and original["name"] == name:
+        return original
+    return course_by_title(db, owner, name)
+
+
 def save_lesson(db, owner, data):
     ident, revision, source, original, previous = _context(db, owner, data)
     fields = _fields(data)
@@ -80,32 +91,33 @@ def save_lesson(db, owner, data):
     if previous:
         if previous["deleted"]:
             raise AccountError("Занятие уже удалено.", 410, "calendar_deleted")
-        prior_fields = tuple(previous[k] for k in
-                             ("course_name", "group_code", "starts_at", "ends_at", "topic", "kind", "room"))
-        if fields == prior_fields and revision in (current, current - 1):
-            return {"id": ident, "revision": current}
     elif revision and not original:
         raise AccountError("Занятие недоступно.", 404, "lesson_unavailable")
+    saved_course = db.execute(_FOR_OWNER + PERSONAL_CTE + """
+        SELECT course_id AS id, course AS name FROM personal WHERE id=%s
+    """, (owner, ident)).fetchone() if previous else None
+    course = _lesson_course(db, owner, data, fields[0], original, previous, saved_course)
+    if saved_course and course["id"] == saved_course["id"]:
+        prior_fields = tuple(previous[k] for k in ("group_code", "starts_at", "ends_at", "topic", "kind", "room"))
+        if fields[1:] == prior_fields and revision in (current, current - 1):
+            return {"id": ident, "revision": current}
     if revision != current:
         raise _conflict()
 
-    # Keep the original course even when two accessible courses have the same title.
-    if original and original["name"] == fields[0]:
-        linked = original["id"]
-    else:
-        matches = db.execute(_FOR_OWNER + " SELECT id FROM visible WHERE name = %s LIMIT 2",
-                             (owner, fields[0])).fetchall()
-        linked = matches[0]["id"] if len(matches) == 1 else None
+    course_id = course["id"]
+    check_retired_course(db, owner, course_id)
+    subject = course_id.removeprefix("subject:") if course_id.startswith("subject:") else None
+    linked = course_id.removeprefix("retired:") if not course_id.startswith(("subject:", "personal:")) else None
     db.execute("""INSERT INTO calendar_edits
-                    (owner, id, source_lesson_id, revision, linked_course_id, course_name, group_code,
+                    (owner, id, source_lesson_id, revision, linked_course_id, subject_id, course_name, group_code,
                      starts_at, ends_at, topic, kind, room)
-                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                   ON CONFLICT (owner, id) DO UPDATE SET
-                    revision=excluded.revision, linked_course_id=excluded.linked_course_id,
+                    revision=excluded.revision, linked_course_id=excluded.linked_course_id, subject_id=excluded.subject_id,
                     course_name=excluded.course_name, group_code=excluded.group_code,
                     starts_at=excluded.starts_at, ends_at=excluded.ends_at, topic=excluded.topic,
                     kind=excluded.kind, room=excluded.room""",
-               (owner, ident, source, current + 1, linked, *fields))
+               (owner, ident, source, current + 1, linked, subject, course["name"], *fields[1:]))
     return {"id": ident, "revision": current + 1}
 
 
@@ -121,7 +133,7 @@ def delete_lesson(db, owner, data):
     db.execute("""INSERT INTO calendar_edits (owner, id, source_lesson_id, revision, deleted)
                   VALUES (%s, %s, %s, %s, true)
                   ON CONFLICT (owner, id) DO UPDATE SET revision=excluded.revision, deleted=true,
-                    linked_course_id=NULL, course_name=NULL, starts_at=NULL, ends_at=NULL,
+                    linked_course_id=NULL, subject_id=NULL, course_name=NULL, starts_at=NULL, ends_at=NULL,
                     group_code='', topic='', kind='', room=''""",
                (owner, ident, source, current + 1))
     return {"id": ident, "revision": current + 1}
@@ -131,24 +143,42 @@ def _fold(text):
     return " ".join(text.casefold().split())
 
 
+def _import_id(owner, course, group, start, version):
+    key = [f"calendar/create/{version}", owner, course, _fold(group), start.isoformat()]
+    return "personal:" + str(uuid5(NAMESPACE_URL, json.dumps(key)))
+
+
 def _create_once(db, owner, lesson):
-    course, group, start, end, topic, kind, room = _fields(lesson)
-    key = [_fold(course), _fold(group), start.isoformat()]
-    ident = "personal:" + str(uuid5(NAMESPACE_URL, json.dumps(["calendar/create/v1", owner, *key])))
+    name, group, start, end, topic, kind, room = _fields(lesson)
+    course = _lesson_course(db, owner, lesson, name)
+    course_id = course["id"]
+    ident = _import_id(owner, course_id, group, start, "v2")
     rows = db.execute(_FOR_OWNER + SCHEDULE_ROWS + " WHERE l.starts_at = %s", (owner, start)).fetchall()
     for row in rows:
-        if (_fold(row["course"]), _fold(row["group"])) != tuple(key[:2]):
+        if row["course_id"] != course_id or _fold(row["group"]) != _fold(group):
             continue
         if end != row["end"] or any(new and old and _fold(new) != _fold(old) for new, old in (
             (topic, row["topic"]), (kind, row["kind"]), (room, row["room"]),
         )):
-            raise AccountError(f"На это время уже есть занятие «{course}» с другими данными. "
+            raise AccountError(f"На это время уже есть занятие «{course['name']}» с другими данными. "
                                "Откройте его в календаре, чтобы внести правку.", 409, "calendar_conflict")
         return False
     # Retrying an import after a teacher moved or deleted its entry must preserve that edit.
-    if db.execute("SELECT 1 FROM calendar_edits WHERE owner=%s AND id=%s", (owner, ident)).fetchone():
+    legacy_names = set()
+    # Older imports used the title in their ID. A tombstone with no course reference can only
+    # match an explicit selection when that title identifies the selected course unambiguously.
+    if lesson.get("courseId") is None or courses_by_title(db, owner, name) == [course]:
+        legacy_names.add(name)
+    ids = [ident]
+    if course_id.startswith("subject:"):
+        aliases = db.execute("""SELECT legacy_id FROM personal_course_aliases
+            WHERE owner=%s AND subject_id=%s""", (owner, course_id[8:])).fetchall()
+        legacy_names.update(alias["legacy_id"][9:] for alias in aliases if alias["legacy_id"].startswith("personal:"))
+        ids.extend(_import_id(owner, alias["legacy_id"], group, start, "v2") for alias in aliases)
+    ids.extend(_import_id(owner, _fold(old), group, start, "v1") for old in legacy_names)
+    if db.execute("SELECT 1 FROM calendar_edits WHERE owner=%s AND id=ANY(%s)", (owner, ids)).fetchone():
         return False
-    save_lesson(db, owner, {**lesson, "id": ident, "revision": 0})
+    save_lesson(db, owner, {**lesson, "id": ident, "revision": 0, "courseId": course_id})
     return True
 
 
@@ -179,5 +209,5 @@ def apply_calendar_changes(db, owner, data):
             result = operation(db, owner, lesson)
             applied += result["revision"] != (previous["revision"] if previous else 0)
         except AccountError as exc:
-            raise AccountError(f"Изменение №{number}. {exc}", exc.status, exc.code) from exc
+            raise AccountError(f"Изменение №{number}. {exc}", exc.status, exc.code, **exc.details) from exc
     return {"applied": applied, "skipped": len(changes) - applied}

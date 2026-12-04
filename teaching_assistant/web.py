@@ -41,13 +41,16 @@ from .homework_submissions import public_submit, public_view
 from .local_model import DEFAULT_URL, LocalConnectionError, LocalModel, LocalModelError, LocalModelTimeout, is_presentation_request
 from .tool_journal import journal_tool_calls
 from .memory_extraction import extract_memories
-from .material_requests import conflict_reply, submission_requirements
-from .presentation import PRESENTATION_INSTRUCTIONS, PRESENTATION_PLAN_REFERENCE, material_url, presentation_tool
+from .material_requests import CHOOSE_COURSE, conflict_reply, submission_requirements
+from .presentation import (PRESENTATION_INSTRUCTIONS, PRESENTATION_MATERIAL_REFERENCE, PRESENTATION_PLAN_REFERENCE,
+                           material_url, presentation_tool)
 from .source_links import render_source_links
-from .presentation_agent import presentation_turn
+from .presentation_agent import presentation_materials, presentation_turn
 from .presentation_store import presentation_uuid
-from .presentations import PresentationFormatError, draft_presentation, generate_presentation
-from .schedule_chat import CalendarDateQuestion, ScheduleChoiceRequired, named_groups, schedule_call, visible_group_codes
+from .presentations import MAX_BRIEF, PresentationFormatError, draft_presentation, generate_presentation, valid_text
+from .schedule_chat import (LESSON_REFERENCE, CalendarDateQuestion, CourseScopeError, ScheduleChoiceRequired, canonical_choice,
+                            check_course_scope, course_filter, course_options, named_course_ids, named_groups,
+                            referenced_lesson, schedule_call, subject_scope, visible_group_codes)
 from .schedule_import import import_schedule, read_attachment
 
 
@@ -61,11 +64,6 @@ SUBMISSION_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; f
                      "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 logger = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-LESSON_REFERENCE = re.compile(
-    r"\b(?:(?:к|по|для|из|на основе)\s+(?:ней|не[её]|нему|него)\b|"
-    r"(?:эт\w*|тому|той|сохран[её]нн\w*|составленн\w*)\s+(?:же\s+)?(?:пар|практик|план|заняти|задани|урок)\w*)",
-    re.I,
-)
 PRESENTATION_COURSE_REFERENCE = re.compile(
     r"\b(?:к|для|по|из|на основе)\s+"
     r"(?:(?:ближайш|следующ|сегодняшн|завтрашн|моей|моему|нашей|нашему)\w*\s+)?"
@@ -188,7 +186,7 @@ def chat_history(value: object) -> list[dict[str, str]]:
 
 
 def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, *, clock_mode: str = "demo",
-        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None, load_material_course=None,
+        origin: str = "http://127.0.0.1", save_presentation=None, load_memories=None,
         select_model: Callable[[], LocalModel | None] | None = None, load_assignment=None) -> dict:
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > 2000:
@@ -204,29 +202,83 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         raise ValueError("Выберите вариант расписания из списка.")
     words = question.casefold().replace("‑", "-").replace("–", "-")
     slides = is_presentation_request(words)
+    deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|како[йв] срок|когда сдат", words))
+    material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
     now = server_time(clock_mode)
     day = selected_day(payload.get("day", now.date().isoformat()))
     anchor = reference_time(day, now)
-    mentioned_groups = visible_group_codes(words, catalog) if slides and save_presentation else named_groups(words)
+    mentioned_groups = (visible_group_codes(words, catalog) if slides and save_presentation and not re.search(r"\bгрупп[ыае]\b", words)
+                        else named_groups(words))
     if mentioned_groups:
         group = mentioned_groups[0] if len(mentioned_groups) == 1 else None
     history = chat_history(payload.get("history", []))
+    lesson_reference = bool(LESSON_REFERENCE.search(words))
+    grounded_slides = slides and bool(group or mentioned_groups or choice or lesson_reference
+                                     or (history and PRESENTATION_PLAN_REFERENCE.search(words))
+                                     or NUMBERED_LESSON.search(words) or PRESENTATION_COURSE_REFERENCE.search(words)
+                                     or (payload.get("subjectId") is not None and PRESENTATION_MATERIAL_REFERENCE.search(words)))
     try:
-        requirements = submission_requirements(catalog, payload, question, history, day, origin, load_material_course,
+        active_course = subject_scope(catalog, payload.get("subjectId"))
+        if choice:
+            choice = {**choice, "courseId": canonical_choice(catalog, choice["courseId"])}
+        course_scope = active_course
+        if material or deadline or grounded_slides or payload.get("materialCourse"):
+            courses = catalog.list_courses()
+            course_ids = named_course_ids(words, courses)
+            selected = choice["courseId"] if choice else canonical_choice(catalog, payload.get("materialCourse"))
+            unknown = course_filter(words, courses) if not course_ids else None
+            check_course_scope(active_course, course_ids or ({unknown} if unknown else set()), selected)
+            if unknown and not active_course and re.search(r"\b(?:курсу|курса|дисциплине|предмету)\s+", words):
+                raise CourseScopeError("Указанный курс недоступен. Уточните название курса.")
+            if selected is not None and (not isinstance(selected, str) or not any(row["id"] == selected for row in courses)
+                                         or (course_ids and selected not in course_ids)):
+                raise CourseScopeError("Выбранный курс не относится к запросу. Уточните курс.")
+            if not course_scope:
+                if len(course_ids) > 1 and group:
+                    compatible = {row["id"] for row in courses if row["id"] in course_ids
+                                  and row["group"].casefold() == group.casefold()}
+                    course_ids = compatible or course_ids
+                if len(course_ids) > 1 and not selected:
+                    raise ScheduleChoiceRequired(course_options(courses, course_ids), "Для какого курса выполнить запрос?")
+                textual_choice = history and history[-1]["role"] == "assistant" and history[-1]["content"].startswith(CHOOSE_COURSE)
+                course_scope = selected or (next(iter(course_ids), None) if not textual_choice or grounded_slides else None)
+            scoped_groups = mentioned_groups or ((group,) if group else ())
+            if course_scope and scoped_groups and not all(
+                    any(row["id"] == course_scope and row["group"].casefold() == mentioned.casefold() for row in courses)
+                    for mentioned in scoped_groups):
+                raise CourseScopeError("У выбранного курса нет указанной группы. Уточните курс и группу.")
+        recent_lesson = None
+        if grounded_slides and lesson_reference and payload.get("scheduleLesson") is not None:
+            recent_lesson = referenced_lesson(catalog, payload["scheduleLesson"])
+            check_course_scope(course_scope, set(), recent_lesson["course_id"])
+            if ((group and group.casefold() != recent_lesson["group"].casefold())
+                    or (choice and choice.get("lessonId") not in (None, recent_lesson["id"]))):
+                raise CourseScopeError("Выбранное занятие не совпадает с запросом. Уточните занятие для презентации.")
+            course_scope = recent_lesson["course_id"]
+            group = recent_lesson["group"] or None
+        requirements = submission_requirements(catalog, payload, question, history, day, origin, course_scope=course_scope,
                                                select_model=select_model or (lambda: model))
         if requirements is not None:
             return requirements
         pending = calendar_mutation(question, day, catalog, model, history=history, group=payload.get("group"),
-                                    now=anchor, select_model=select_model)
+                                    now=anchor, select_model=select_model, active_course=active_course)
         if pending is not None:
             return pending
+    except CourseScopeError as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": []}
+    except ScheduleChoiceRequired as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "scheduleOptions": exc.options}
     except CalendarDateQuestion as exc:
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "calendarClarification": True}
-    deadline = bool(re.search(r"дедлайн|срок.{0,15}(сдач|практик|задан|работ)|когда сдат", words))
-    material = bool(re.search(r"сда[втью]|материал|требован|критери|задани", words))
+    except OSError:
+        return {"answer": "Источники расписания и материалов сейчас недоступны. Повторите запрос позже.",
+                "sources": [], "trace": [], "choices": []}
     try:
         schedule = None if material or deadline or slides else schedule_call(words, day, group, catalog, now=anchor,
-                                                                             history=history, choice=choice)
+                                                                             history=history, choice=choice,
+                                                                             active_course=active_course)
+    except CourseScopeError as exc:
+        return {"answer": str(exc), "sources": [], "trace": [], "choices": []}
     except ScheduleChoiceRequired as exc:
         return {"answer": str(exc), "sources": [], "trace": [], "choices": [], "scheduleOptions": exc.options}
     except CalendarDateQuestion as exc:
@@ -243,10 +295,8 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
         context = {}
         if schedule and choice and choice.get("lessonId"):
             context["schedule_choice"] = choice
-        if load_material_course and (material or deadline) and not group and not schedule and payload.get("subjectId"):
-            material_course = load_material_course(payload["subjectId"])
-            if material_course:
-                context["material_course"] = material_course
+        if course_scope:
+            context["material_course"] = course_scope
         result = model.ask(catalog, question, day.isoformat(), group, history, schedule=schedule, now=anchor,
                            memories=memories, **context)
         if not slides and schedule is None:
@@ -254,9 +304,7 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
             conflict = conflict_reply(result, question, sources, day, model=model, origin=origin) if material or deadline else None
             result["answer"] = conflict or render_source_links(result["answer"], sources, origin=origin)
         return result
-    if not (group or mentioned_groups or choice or LESSON_REFERENCE.search(words)
-            or (history and PRESENTATION_PLAN_REFERENCE.search(words))
-            or NUMBERED_LESSON.search(words) or PRESENTATION_COURSE_REFERENCE.search(words)):
+    if not grounded_slides:
         draft = draft_presentation(model, question, memories=memories, history=history)
         content = build_edited_presentation({"theme": "cobalt", "slides": draft["slides"]})
         return {"answer": f"Готова презентация «{draft['title']}».", "sources": [], "trace": [], "choices": [],
@@ -267,12 +315,23 @@ def ask(catalog: CourseCatalog, payload: dict, model: LocalModel | None = None, 
     def capture_sources(sources):
         found.update((item["source_id"], item) for item in sources)
 
-    context = {}
-    if load_assignment and payload.get("homeworkId") and LESSON_REFERENCE.search(words):
+    context = {"material_course": course_scope} if course_scope else {}
+    if course_scope and not (group or lesson_reference or NUMBERED_LESSON.search(words)
+                             or (choice and choice.get("lessonId"))) and PRESENTATION_MATERIAL_REFERENCE.search(words):
+        context["presentation_material"] = True
+    if choice and choice.get("lessonId"):
+        context["schedule_choice"] = choice
+    if recent_lesson:
+        context["schedule_choice"] = {"lessonId": recent_lesson["id"], "courseId": recent_lesson["course_id"],
+                                      "day": recent_lesson["start"][:10]}
+    if load_assignment and payload.get("homeworkId") and lesson_reference:
         draft = load_assignment(payload["homeworkId"])
-        recent_lesson = payload.get("scheduleLesson")
+        if draft and course_scope and draft["courseId"] != course_scope and not recent_lesson:
+            return {"answer": "Выбранное задание относится к другому курсу. Уточните предмет и задание для презентации.",
+                    "sources": [], "trace": [], "choices": []}
         if (draft and (not group or group.casefold() == draft["group"].casefold())
-                and (not isinstance(recent_lesson, dict) or recent_lesson.get("id") == draft.get("lessonId"))):
+                and (not recent_lesson or (recent_lesson["id"] == draft.get("lessonId")
+                                           and recent_lesson["course_id"] == draft["courseId"]))):
             context["lesson_draft"] = {key: draft[key] for key in ("courseId", "group", "title", "body", "format", "criteria",
                                                                    "plan", "learningOutcomes", "sourceIds") if key in draft}
     tool = presentation_tool(lambda: found.values(), origin,
@@ -337,7 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             if use_saved_model and isinstance(self.models, AccountModels) and not self.jury_request:
                 payload["model"] = self.models.user_choice(state["chat"].get("modelId"))
             notes = self.read_memory(state["chat"]["subjectId"])
-            slides, answer = presentation_turn(state, payload["question"].strip(), payload["model"], self.models, notes)
+            slides, answer = presentation_turn(state, payload["question"].strip(), payload["model"], self.models, notes,
+                                               catalog=self.catalog())
             result, _ = store.request("finish_presentation_turn", token, {**payload, "slides": slides, "answer": answer}, owner)
             return result
         finally:
@@ -403,6 +463,20 @@ class Handler(BaseHTTPRequestHandler):
                 identifier, version = review["homeworkId"], review["homeworkVersion"]
         if payload.get("homeworkReviewUnbound") is True:
             identifier = version = None
+        draft = None
+        if identifier and payload.get("homeworkChoice") is None and payload.get("subjectId") is not None:
+            try:
+                active_course = subject_scope(catalog, payload["subjectId"])
+                courses = catalog.list_courses()
+                words = question.casefold()
+                course_ids = named_course_ids(words, courses)
+                if not course_ids and (unknown := course_filter(words, courses)):
+                    course_ids = {unknown}
+                check_course_scope(active_course, course_ids)
+                draft = self.homework_action("detail", {"id": identifier})["assignment"]
+                check_course_scope(active_course, course_ids, draft["courseId"])
+            except CourseScopeError as error:
+                return {"answer": str(error), "sources": [], "choices": []}
         creating = None
         if not identifier or payload.get("homeworkChoice") is not None:
             target, result = resolve_draft_target(catalog, payload, self.homework_action,
@@ -416,7 +490,8 @@ class Handler(BaseHTTPRequestHandler):
         prompt = payload.get("homeworkDeadlinePrompt")
         pending_date = None
         if identifier and command and prompt in ("save", "preview"):
-            pending_date = self.homework_action("detail", {"id": identifier})["assignment"].get("requestedDueDate")
+            draft = draft or self.homework_action("detail", {"id": identifier})["assignment"]
+            pending_date = draft.get("requestedDueDate")
         due = command.parse(now, pending_date=pending_date) if command else requested_due(question, now)
         preview = command is None or command.preview
         if creating is None:
@@ -501,9 +576,9 @@ class Handler(BaseHTTPRequestHandler):
             raise AccountError("Для отправки в конкурсный API подтвердите, что работа синтетическая "
                                "и не содержит персональных данных.", 422, "synthetic_work_required")
 
-    def attachment_review_assignment(self, identifier):
+    def attachment_review_assignment(self, identifier, scope=None):
         try:
-            return self.homework_action("chat_review_assignment", {"id": identifier})["assignment"]
+            return self.homework_action("chat_review_assignment", {"id": identifier, **(scope or {})})["assignment"]
         except AccountError as error:
             if error.code in {"homework_unavailable", "announcement_no_submissions"}:
                 return None
@@ -577,10 +652,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not doc.dialogue:
                     doc.dialogue.extend(history)
                 if review and question:
+                    try:
+                        course_id = subject_scope(catalog, payload.get("subjectId"))
+                    except CourseScopeError as error:
+                        raise AccountError(str(error), 409, "course_scope_mismatch") from None
+                    doc.reset_homework_scope(course_id)
+                    lookup_scope = {"courseId": course_id} if course_id else {}
                     statements = [item["content"] for item in doc.dialogue if item["role"] == "user"] + [question]
                     homework = HomeworkLookup(doc, question, statements, payload.get("attachmentHomeworkId"),
-                                              lambda filters: self.homework_action("chat_review_candidates", filters)["assignments"],
-                                              self.attachment_review_assignment)
+                                              lambda filters: self.homework_action(
+                                                  "chat_review_candidates", {**filters, **lookup_scope},
+                                              )["assignments"],
+                                              lambda identifier: self.attachment_review_assignment(identifier, lookup_scope))
                 day = server_time(self.request_clock()).date().isoformat()
                 response = discuss_attachment(doc, question, display_name, model, day, review=review, homework=homework)
                 if response is not None:
@@ -819,7 +902,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/presentations/generate":
                 subject_id = payload.pop("subjectId", None)
                 memories = load_memories(subject_id) if load_memories else ()
-                self.json_reply(200, generate_presentation(payload, self.models, memories=memories))
+                brief, materials = payload.get("brief"), ""
+                if set(payload) == {"brief", "model"} and valid_text(brief, MAX_BRIEF) and PRESENTATION_MATERIAL_REFERENCE.search(brief):
+                    try:
+                        materials, _ = presentation_materials(self.catalog(), subject_id, brief,
+                                                              lambda: self.models.select(payload["model"]))
+                    except CourseScopeError as error:
+                        raise AccountError(str(error), 422, "presentation_materials") from None
+                self.json_reply(200, generate_presentation(payload, self.models, memories=memories, material_context=materials))
                 return
             received_at = datetime.now(timezone.utc)
             model = None
@@ -880,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             result = ask(catalog, payload, model, clock_mode=self.request_clock(), origin=origin,
                          load_assignment=lambda key: self.homework_action("detail", {"id": key})["assignment"],
                          select_model=None if has_attachment or pasted is not None else select_model,
-                         load_memories=load_memories, load_material_course=getattr(catalog, "subject_material_course", None),
+                         load_memories=load_memories,
                          save_presentation=lambda content, ids: self.presentations.save(
                              catalog.token_hash, content, ids))
             if load_memories and not (result.get("calendarChanges") or result.get("calendarClarification")):
