@@ -633,15 +633,18 @@ REVIEW_INSTRUCTIONS = (
     "учти все требования из условия, относящиеся к нему. Не добавляй требований сверх задания. "
     "Сопоставь каждый требуемый шаг и результат с ответом студента. Отличай примеры в условии от его ответа. "
     "Для SQL проверь синтаксис, ключи соединения, какую таблицу сохраняет LEFT JOIN, и соответствие результата условию. "
+    "При неверном результате не засчитывай запрос за одно лишь наличие нужного оператора. "
     "Если переданы наблюдения sql_syntax, используй их как сведения о наличии операторов в тексте. "
     "В замечаниях прямо укажи ошибки, невыполненные требования и их влияние на оценку. "
     "Если шаг пропущен, назови его точно. Не включай необязательные советы и не пиши решение за студента. "
     "Верни JSON с массивом items по одному объекту на каждый критерий в исходном порядке. "
     "Поля объекта: criterion (номер с 1), strengths (массив объектов finding, quote и line), "
-    "shortcomings (ошибки и пропуски, за которые сняты баллы, либо пустая строка при максимальном балле), "
-    "issue (объект с quote и line для фрагмента с ошибкой, null при пропуске или отсутствии ошибки), score. "
+    "shortcomings (массив коротких замечаний, за которые сняты баллы, или [] при максимуме), "
+    "issue (объект с quote и line для ошибки в конкретном фрагменте работы, иначе null), score. "
+    "Пропуск описывай в shortcomings, для него не заполняй issue. В issue цитируй только текст работы. "
     "В finding назови действие студента и почему оно правильно, например какие ключи или величины он связал. "
-    "В quote скопируй точный фрагмент ИЗ РАБОТЫ без номеров, сохрани все строки законченного выражения. "
+    "В quote скопируй один непрерывный фрагмент работы без номеров строк. Для отдельных фрагментов "
+    "приведи отдельные цитаты. "
     "В line укажи номер начала именно этого вхождения в numbered_text, особенно когда строки повторяются. "
     "Не включай ошибку или пропуск в strengths. При отсутствии доказательств верни пустой массив. "
     f"{GRADING_POLICY} "
@@ -698,6 +701,8 @@ def _feedback(report, rubric, submission, *, incomplete=None):
         if not isinstance(item, dict) or type(item.get("criterion")) is not int or item["criterion"] != index:
             raise ValueError("Пронумеруй критерии по порядку с единицы.")
         strengths, shortcomings = item.get("strengths"), item.get("shortcomings")
+        if isinstance(shortcomings, list) and all(isinstance(note, str) for note in shortcomings):
+            shortcomings = "\n".join(note.strip() for note in shortcomings if note.strip())
         if not isinstance(strengths, list) or len(strengths) > 5 or not isinstance(shortcomings, str):
             raise ValueError("Проверь поля strengths и shortcomings.")
         shortcomings = shortcomings.strip()
@@ -729,13 +734,17 @@ def _feedback(report, rubric, submission, *, incomplete=None):
             raise ValueError(f"Критерий {index}: для положительного балла приведи подтверждённое достоинство.")
         sections = ["Выполнено\n" + "\n".join(notes)] if notes else []
         issue = item.get("issue")
-        if issue is not None:
-            if not isinstance(issue, dict) or not shortcomings:
-                raise ValueError("Для цитаты с ошибкой объясни, что в ней неверно.")
-            match, lines = _review_quote(issue, submission)
-            quote = match.group()
-            line_numbers.update(lines)
-            shortcomings += f"\n«{quote}»"
+        if issue is not None and not shortcomings:
+            raise ValueError("Для цитаты с ошибкой объясни, что в ней неверно.")
+        if isinstance(issue, dict):
+            try:
+                match, lines = _review_quote(issue, submission)
+            except ValueError:
+                # A misquoted optional excerpt does not invalidate the score or grounded strengths.
+                pass
+            else:
+                line_numbers.update(lines)
+                shortcomings += f"\n«{match.group()}»"
         if shortcomings:
             sections.append(f"Недочёты\n{shortcomings}")
         rendered.append({"comment": "\n\n".join(sections), "score": score, "lines": sorted(line_numbers)})

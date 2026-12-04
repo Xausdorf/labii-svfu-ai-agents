@@ -49,16 +49,20 @@ class HomeworkFeedback(unittest.TestCase):
         self.assertEqual(result["lines"], [1, 2, 4, 5])
         self.assertIn("Недочёты\nВо втором ответе повторено первое вычисление.\n«v = 6 / 2\n  = 3»", result["comment"])
         for invalid_line in (None, 2, 0, "4", True, 6):
-            with self.subTest(line=invalid_line), self.assertRaises(ValueError):
-                _feedback({"items": [{**item, "issue": {**item["issue"], "line": invalid_line}}]}, self.task["criteria"], work)
+            with self.subTest(line=invalid_line):
+                unverified = {**item, "issue": {**item["issue"], "line": invalid_line}}
+                result, = _feedback({"items": [unverified]}, self.task["criteria"], work)
+                self.assertEqual(result["lines"], [1, 2])
+                self.assertTrue(result["comment"].endswith(item["shortcomings"]))
 
     def test_erroneous_fragment_can_have_line_evidence_without_receiving_points(self):
         item = {"criterion": 1, "strengths": [], "score": 0, "shortcomings": "Расстояние умножено на время.",
                 "issue": {"quote": "6 * 2", "line": 2}}
         result, = _feedback({"items": [item]}, self.task["criteria"], "Вычисление:\n6 * 2 = 12")
         self.assertEqual(result, {"score": 0, "lines": [2], "comment": "Недочёты\nРасстояние умножено на время.\n«6 * 2»"})
-        with self.assertRaises(ValueError):
-            _feedback({"items": [{**item, "issue": {"quote": "6 / 2", "line": 2}}]}, self.task["criteria"], "6 * 2 = 12\n")
+        unverified = {**item, "issue": {"quote": "6 / 2", "line": 2}}
+        result, = _feedback({"items": [unverified]}, self.task["criteria"], "6 * 2 = 12\n")
+        self.assertEqual(result, {"score": 0, "lines": [], "comment": "Недочёты\nРасстояние умножено на время."})
 
     def test_fully_satisfied_criterion_earns_maximum_without_shortcomings(self):
         work = "v = 6 / 2 = 3 м/с"
@@ -73,6 +77,33 @@ class HomeworkFeedback(unittest.TestCase):
         for score, shortcomings in ((None, "Нет единицы измерения."), (8, "Нет единицы измерения."), (6, "")):
             with self.subTest(score=score, shortcomings=shortcomings), self.assertRaises(ValueError):
                 _feedback({"items": [{**row, "score": score, "shortcomings": shortcomings}]}, self.task["criteria"], work)
+
+    def test_partial_score_survives_shortcomings_returned_as_a_list(self):
+        work = "v = 6 / 2 = 3"
+        assignment = {**self.task, "body": self.task["body"] + " Объясните вычисление."}
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work, "line": 1}],
+                "shortcomings": ["Единица измерения отсутствует.", "Вычисление не объяснено."], "score": 5}
+        model = Mock()
+        model.complete.return_value = {"content": json.dumps({"items": [item]})}
+        review = analyze(assignment, {"text": work}, model)
+        result, = review["items"]
+        self.assertEqual(result["score"], 5)
+        self.assertIn("Недочёты\nЕдиница измерения отсутствует.\nВычисление не объяснено.", result["comment"])
+        self.assertEqual(review["summary"], "")
+
+    def test_omission_does_not_need_a_quote_in_the_submission(self):
+        work = "v = 6 / 2 = 3"
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work, "line": 1}],
+                "shortcomings": "Единица измерения отсутствует.",
+                "issue": {"quote": "укажите единицу измерения", "line": 0}, "score": 6}
+        model = Mock()
+        model.complete.return_value = {"content": json.dumps({"items": [item]})}
+        review = analyze(self.task, {"text": work}, model)
+        result, = review["items"]
+        self.assertEqual(result["score"], 6)
+        self.assertEqual(result["lines"], [1])
+        self.assertEqual(result["comment"], f"Выполнено\nВычисление верно.\n«{work}»\n\nНедочёты\nЕдиница измерения отсутствует.")
+        self.assertEqual(review["summary"], "")
 
     def test_teacher_can_explicitly_require_zero_for_a_partly_correct_answer(self):
         work = "v = 6 / 2 = 3"
