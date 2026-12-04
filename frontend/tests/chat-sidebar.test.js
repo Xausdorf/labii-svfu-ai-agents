@@ -61,7 +61,10 @@ const renderer = createRenderer({
   createElement: element, createText: text => ({ ...element("#text"), text }), createComment: () => element("#comment"),
   insert, remove(node) { node.parent.children.splice(node.parent.children.indexOf(node), 1); },
   parentNode: node => node.parent, nextSibling: node => node.parent.children[node.parent.children.indexOf(node) + 1],
-  patchProp(node, key, _, value) { node.attrs[key] = value; },
+  patchProp(node, key, _, value) {
+    if (value == null) delete node.attrs[key];
+    else node.attrs[key] = value;
+  },
   setText(node, text) { node.text = text; }, setElementText(node, text) { node.text = text; node.children = []; }, setScopeId() {},
   insertStaticContent(_, parent, anchor) { const node = element("#static"); insert(node, parent, anchor); return [node, node]; },
 });
@@ -333,7 +336,7 @@ test("предметы и удаление работают из боковой 
     globalThis.sessionStorage = storage();
     globalThis.localStorage = storage();
     const attr = (key, value) => find(host, n => value === undefined ? key in n.attrs : n.attrs[key] === value);
-    globalThis.document = { activeElement: null, querySelector: selector => selector === "#chat-sidebar"
+    globalThis.document = { activeElement: null, getElementById: id => attr("id", id), querySelector: selector => selector === "#chat-sidebar"
       ? attr("id", "chat-sidebar") : find(host, n => n.tag === "h1") };
     const oldChat = { id: "lecture", title: "План лекции", subjectId: null, revision: 1,
       updatedAt: "2026-11-27T09:00:00Z", messages: [{ role: "user", text: "План лекции" }] };
@@ -401,14 +404,17 @@ test("предметы и удаление работают из боковой 
       assert.equal(subjectName.attrs.value.trim(), "Математика");
       await submit();
       assert.deepEqual(writes.at(-1), ["/api/subjects/rename", { id: subject.id, name: "Математика", expectedName: "Линейная алгебра" }]);
-      assert.equal(attr("data-open-subject", subject.id).attrs.title, "Математика");
+      assert.match(renderedText(find(host, n => n.attrs.class?.includes("subject-identity"))), /Математика/);
       assert.equal(dialog(), undefined);
-      await click(attr("aria-label", "Выйти из предмета и показать все презентации"));
+      await click(attr("data-leave-subject"));
       assert.equal(JSON.parse(sessionStorage.getItem("teaching-assistant.active-chat.v2")).subjectId, null);
       await openDrawer();
       await click(attr("data-open-subject", subject.id));
       assert.equal(window.location.searchParams.get("subject"), subject.id);
       assert.equal(renderedText(find(host, n => n.attrs.class?.includes("subject-identity"))), "Математика");
+      await openDrawer();
+      assert.equal(attr("data-chat-actions", oldChat.id), undefined);
+      await click(attr("data-leave-subject"));
       await openDrawer();
 
       await click(attr("data-chat-actions", oldChat.id));
@@ -424,7 +430,7 @@ test("предметы и удаление работают из боковой 
       await submit();
       assert.deepEqual(writes.at(-1), ["/api/chats/rename", { id: oldChat.id, title: "План семинара", expectedTitle: oldChat.title }]);
       assert.ok(attr("title", "План семинара"));
-      assert.equal(JSON.parse(sessionStorage.getItem("teaching-assistant.active-chat.v2")).subjectId, subject.id);
+      assert.equal(JSON.parse(sessionStorage.getItem("teaching-assistant.active-chat.v2")).subjectId, null);
       await click(attr("data-chat-actions", oldChat.id));
       await click(attr("data-move-chat", oldChat.id));
       const destination = attr("id", "chat-destination");
@@ -432,6 +438,9 @@ test("предметы и удаление работают из боковой 
       await nextTick();
       await submit();
       assert.deepEqual([writes.at(-1)[0], writes.at(-1)[1].subjectId], ["/api/chats/save", subject.id]);
+      assert.equal(attr("data-chat-actions", oldChat.id), undefined);
+      await click(attr("data-open-subject", subject.id));
+      await openDrawer();
       await click(attr("data-chat-actions", oldChat.id));
       await click(attr("data-delete-chat", oldChat.id));
       assert.equal(document.activeElement.text, "Отмена");
@@ -465,7 +474,7 @@ test("перетаскивание в закрытые предметы и об�
   globalThis.window = browserWindow();
   globalThis.sessionStorage = storage();
   globalThis.localStorage = storage();
-  globalThis.document = { activeElement: null, querySelector: () => null };
+  globalThis.document = { activeElement: null, getElementById: () => null, querySelector: () => null };
   const rows = ["stay", "notes"].map(id => ({ id, title: id, subjectId: null, revision: 1, modelId: "demo",
     updatedAt: "2026-12-02T09:00:00Z", messages: [{ role: "user", text: id }] }));
   const subjects = [{ id: "db", name: "Базы данных" }, { id: "math", name: "Алгебра" }];
@@ -492,45 +501,51 @@ test("перетаскивание в закрытые предметы и об�
   const by = (key, value) => find(host, n => value === undefined ? key in n.attrs : n.attrs[key] === value);
   const source = () => by("data-drag-chat", "notes");
   async function openFolder(id) {
-    const toggle = by("data-subject-toggle", id);
-    if (String(toggle.attrs["aria-expanded"]) === "false") toggle.attrs.onClick({ currentTarget: toggle });
-    await nextTick();
+    const button = by("data-open-subject", id);
+    assert.ok(button);
+    button.attrs.onClick({ currentTarget: button });
+    await settle();
   }
-  async function dropOn(target) {
+  async function dropOn(key, id, activeChat) {
     const data = dragData();
     const button = source();
     assert.equal(String(button.attrs.draggable), "true");
     dragEvent(button, "dragstart", data);
+    await nextTick();
     assert.equal(data.getData(chatDragType), "notes");
     assert.equal(data.effectAllowed, "move");
+    const target = by(key, id);
+    assert.ok(target);
     dragEvent(target, "dragenter", data);
     assert.ok(dragEvent(target, "dragover", data).defaultPrevented);
     await nextTick();
     assert.ok(highlighted(target));
     assert.equal(data.dropEffect, "move");
     dragEvent(target, "drop", data);
-    // A moved row is unmounted, so cleanup cannot depend on it receiving dragend.
     await settle();
-    assert.equal(highlighted(target), false);
-    assert.ok(by("data-active-chat", "stay"));
+    assert.ok(!byClass(host, "drag-destinations"));
+    assert.ok(by("data-active-chat", activeChat));
     assert.equal(by("aria-labelledby", "history-action-heading"), undefined);
   }
 
   await mount();
-  for (const id of ["db", "math"]) {
-    assert.equal(String(by("data-subject-toggle", id).attrs["aria-expanded"]), "false");
-    await dropOn(by("data-drop-subject", id));
-    assert.equal(String(by("data-subject-toggle", id).attrs["aria-expanded"]), "true");
-    assert.ok(by("data-drop-subject", id).contains(source()));
-  }
+  await dropOn("data-drop-subject", "db", "stay");
+  assert.equal(source(), undefined);
+  await openFolder("db");
+  const openNotes = by("title", "notes");
+  openNotes.attrs.onClick({ currentTarget: openNotes });
+  await settle();
+  await dropOn("data-drop-subject", "math", "notes");
+  assert.equal(window.location.searchParams.get("subject"), "math");
+  assert.ok(by("data-new-subject-chat", "math"));
   assert.deepEqual(writes, [["notes", "db"], ["notes", "math"]]);
   app.unmount();
   await mount();
-  await openFolder("math");
-  assert.ok(by("data-drop-subject", "math").contains(source()));
-  const general = by("data-drop-history");
-  await dropOn(general);
-  assert.ok(general.contains(source()));
+  assert.ok(by("data-new-subject-chat", "math"));
+  await dropOn("data-drop-history", undefined, "notes");
+  assert.equal(window.location.searchParams.has("subject"), false);
+  assert.ok(source());
+  assert.equal(by("data-leave-subject"), undefined);
   assert.deepEqual(writes, [["notes", "db"], ["notes", "math"], ["notes", null]]);
   const actions = by("data-chat-actions", "notes");
   await actions.attrs.onClick({ currentTarget: actions });
@@ -546,36 +561,44 @@ test("отмена переноса снимает подсветку, сбро�
   app.mount(host);
   t.after(() => app.unmount());
   const by = key => find(host, n => key in n.attrs);
-  const source = by("data-drag-chat"), target = by("data-drop-subject"), general = by("data-drop-history");
-  for (const data of [dragData([["text/plain", chat.id]]), dragData([[chatDragType, chat.id]])]) {
-    assert.equal(dragEvent(target, "dragover", data).defaultPrevented, false);
+  const source = by("data-drag-chat");
+  const movesFor = async data => {
+    dragEvent(source, "dragstart", data);
     await nextTick();
-    assert.equal(highlighted(target), false);
-    dragEvent(target, "drop", data);
+    const target = by("data-drop-subject");
+    assert.ok(target);
+    assert.equal(by("data-drop-history"), undefined, "Общую историю нельзя выбрать для уже общего чата");
+    return target;
+  };
+  assert.equal(byClass(host, "drag-destinations"), undefined);
+  const externalTarget = by("data-drop-subject");
+  for (const external of [dragData([["text/plain", chat.id]]), dragData([[chatDragType, chat.id]])]) {
+    assert.equal(dragEvent(externalTarget, "dragover", external).defaultPrevented, false);
+    dragEvent(externalTarget, "drop", external);
   }
-  const own = dragData();
-  dragEvent(source, "dragstart", own);
-  assert.equal(dragEvent(general, "dragover", own).defaultPrevented, false);
-  dragEvent(general, "drop", own);
-  assert.deepEqual(moves, []);
 
   for (const cancel of ["dragleave", "dragend", "Escape"]) {
     const data = dragData();
-    dragEvent(source, "dragstart", data);
+    const target = await movesFor(data);
+    assert.equal(dragEvent(target, "dragover", dragData([["text/plain", chat.id]])).defaultPrevented, false);
     dragEvent(target, "dragenter", data);
     dragEvent(target, "dragover", data);
     await nextTick();
     assert.ok(highlighted(target));
-    if (cancel === "dragleave") dragEvent(target, "dragleave", data, general);
+    if (cancel === "dragleave") dragEvent(target, "dragleave", data, null);
     else if (cancel === "dragend") dragEvent(source, "dragend", data);
     else find(host, n => n.tag === "aside").attrs.onKeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
     await nextTick();
-    assert.equal(highlighted(target), false, cancel);
-    if (cancel !== "dragleave") dragEvent(target, "drop", data);
+    if (cancel === "dragleave") assert.equal(highlighted(target), false);
+    else {
+      assert.equal(byClass(host, "drag-destinations"), undefined);
+      dragEvent(target, "drop", data);
+    }
     dragEvent(source, "dragend", data);
+    await nextTick();
   }
   const mismatched = dragData();
-  dragEvent(source, "dragstart", mismatched);
+  const target = await movesFor(mismatched);
   mismatched.setData(chatDragType, "different");
   dragEvent(target, "drop", mismatched);
   await nextTick();
@@ -637,7 +660,7 @@ test("переименование сохраняет активный чат, E
   const pencil = by("data-rename-subject", "math");
   await click(pencil);
   assert.equal(document.activeElement, pencil);
-  assert.equal(String(by("data-subject-toggle", "math").attrs["aria-expanded"]), "false");
+  assert.equal(by("data-leave-subject"), undefined);
   const trigger = by("data-chat-actions", "b");
   await click(trigger);
   assert.equal(String(trigger.attrs["aria-expanded"]), "true");
@@ -676,92 +699,99 @@ test("переименование сохраняет активный чат, E
   assert.equal(by("data-rename-subject"), undefined);
 });
 
-test("папки показывают свои чаты, открывают активный предмет и возвращают фокус из узкой панели", async t => {
+test("список предметов, поиск чатов и возврат переключают контекст панели", async t => {
   const Sidebar = await sidebarApp("src/components/ChatSidebar.vue");
-  const subjects = ref([]);
-  const activeId = ref("general");
-  const collapsed = ref(false);
+  const subjects = ["math", "art", "db", "chem"].map((id, i) => ({ id, name: ["Математика", "История искусства", "Базы данных", "Химия"][i] }));
+  const activeSubjectId = ref(null), activeId = ref("general"), collapsed = ref(false);
   const chats = [
     { id: "general", title: "Общий разговор", updatedAt: "2026-11-27" },
     { id: "vectors", title: "Векторы", subjectId: "math", updatedAt: "2026-11-26" },
+    { id: "organic", title: "Векторы", subjectId: "chem", updatedAt: "2026-11-25" },
   ];
-  const events = [];
-  const host = element("root");
-  const previousDocument = globalThis.document;
+  const events = [], host = element("root"), previousDocument = globalThis.document;
   globalThis.document = { activeElement: null };
   const app = renderer.createApp({ render: () => h(Sidebar, {
-    subjects: subjects.value, chats, activeId: activeId.value, collapsed: collapsed.value,
+    subjects, chats, activeId: activeId.value, activeSubjectId: activeSubjectId.value,
+    collapsed: collapsed.value, showMaterials: true, showHomework: true,
+    onOpenSubject: id => { activeSubjectId.value = id; activeId.value = ""; },
+    onLeaveSubject: () => { activeSubjectId.value = null; activeId.value = "general"; },
+    onOpenChat: id => { activeId.value = id; activeSubjectId.value = chats.find(item => item.id === id).subjectId; },
     onCreateSubject: () => events.push(["create"]), onNewChat: (...args) => events.push(["new", ...args]),
-    onOpenChat: id => events.push(["open", id]), onMoveChat: id => events.push(["move", id]),
-    onDeleteChat: id => events.push(["delete", id]), onToggle: () => { collapsed.value = !collapsed.value; },
+    onOpenMaterials: () => events.push(["materials"]), onOpenHomework: () => events.push(["homework"]),
+    onToggle: () => { collapsed.value = !collapsed.value; },
   }) });
   app.mount(host);
   t.after(() => { app.unmount(); if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument; });
   const by = (name, value) => find(host, n => value === undefined ? name in n.attrs : n.attrs[name] === value);
-  const click = async node => { assert.ok(node, "кнопка доступна"); node.attrs.onClick({ currentTarget: node }); await nextTick(); };
-  assert.equal(by("id", "subjects-heading").text, "Предметы");
-  assert.equal(by("data-move-chat"), undefined);
+  const click = async node => { assert.ok(node?.attrs.onClick, "Кнопка доступна"); node.focus(); node.attrs.onClick({ target: node, currentTarget: node }); await settle(); };
+  const filter = async value => {
+    by("id", "sidebar-navigation-query").attrs.onInput({ target: { value } });
+    await settle();
+  };
+  assert.ok(by("data-drag-chat", "general"));
+  for (const id of ["math", "art", "db"]) assert.ok(by("data-open-subject", id));
+  assert.equal(by("data-open-subject", "chem"), undefined);
+  assert.equal(by("aria-label", "Материалы курса"), undefined);
+  assert.equal(by("aria-label", "Задания и объявления"), undefined);
   await click(by("data-create-subject"));
   await click(by("aria-label", "Новый чат"));
-  subjects.value = [{ id: "math", name: "Математика" }, { id: "art", name: "История искусства" }];
-  await nextTick();
-  assert.equal(by("title", "Векторы"), undefined);
-  await click(by("data-subject-toggle", "art"));
-  await click(by("data-new-subject-chat", "art"));
-  const math = by("data-subject-toggle", "math");
-  await click(math);
-  const generalHistory = by("aria-label", "История чатов");
-  assert.equal(find(generalHistory, n => n.attrs.title === "Векторы"), undefined);
-  assert.ok(find(generalHistory, n => n.attrs.title === "Общий разговор"));
-  await click(by("data-chat-actions", "vectors"));
-  await click(by("data-move-chat", "vectors"));
-  await click(by("data-chat-actions", "vectors"));
-  await click(by("data-delete-chat", "vectors"));
-  await click(by("title", "Векторы"));
-  await click(math);
-  assert.equal(by("title", "Векторы"), undefined);
-  activeId.value = "vectors";
-  await nextTick();
-  assert.equal(String(math.attrs["aria-expanded"]), "true");
+  await click(by("data-all-subjects"));
+  await filter("хим");
+  assert.equal(by("data-navigation-result", "math"), undefined);
+  await click(by("data-navigation-result", "chem"));
+  assert.equal(activeSubjectId.value, "chem");
+  assert.ok(by("data-drag-chat", "organic"));
+  const footer = byClass(host, "sidebar-footer");
+  for (const id of ["general", "vectors"]) assert.equal(by("data-drag-chat", id), undefined);
+  assert.equal(by("data-open-subject", "math"), undefined);
+  await click(by("data-new-subject-chat", "chem"));
+  await click(by("aria-label", "Материалы курса"));
+  await click(by("aria-label", "Задания и объявления"));
+  assert.deepEqual(events, [["create"], ["new"], ["new", "chem"], ["materials"], ["homework"]]);
+  await click(by("data-leave-subject"));
+  assert.ok(by("data-drag-chat", "general"));
+  assert.equal(footer, byClass(host, "sidebar-footer"));
+  await click(by("data-search-chats"));
+  await filter("вектор");
+  assert.ok(by("data-navigation-result", "organic"));
+  await click(by("data-navigation-result", "vectors"));
+  assert.equal(activeSubjectId.value, "math");
   assert.equal(by("aria-current", "page").attrs.title, "Векторы");
-  assert.deepEqual(events, [["create"], ["new"], ["new", "art"], ["move", "vectors"], ["delete", "vectors"], ["open", "vectors"]]);
   await click(by("data-sidebar-toggle"));
   assert.ok(by("id", "sidebar-history").attrs.inert);
-  assert.equal(by("data-move-chat"), undefined);
   await click(by("data-subjects-shortcut"));
-  assert.equal(document.activeElement, by("id", "subjects-heading"));
-  assert.ok(by("data-chat-actions", "vectors"));
+  await filter("искусства");
+  await click(by("data-navigation-result", "art"));
+  assert.equal(activeSubjectId.value, "art");
 });
 
-test("списки чатов прокручиваются отдельно от заголовков предметов и навигации", async t => {
+test("в обоих режимах панель прокручивает только чаты, а календарь и управление остаются вне списка", async t => {
   const Sidebar = await sidebarApp("src/components/ChatSidebar.vue");
   const subjects = [{ id: "db", name: "Базы данных" }, { id: "math", name: "Математика" }];
   const chats = [null, "db", "math"].flatMap(subjectId => Array.from({ length: 16 }, (_, i) => ({
     id: (subjectId || "general") + "-" + i, title: "Занятие " + i, subjectId, updatedAt: "2026-12-02",
   })));
-  const host = element("root"), app = renderer.createApp(Sidebar, { chats, subjects });
+  const context = ref(null), host = element("root");
+  const app = renderer.createApp({ render: () => h(Sidebar, {
+    chats, subjects, activeSubjectId: context.value, showMaterials: true, showHomework: true,
+  }) });
   app.mount(host);
   t.after(() => app.unmount());
   const by = (key, value) => find(host, node => value === undefined ? key in node.attrs : node.attrs[key] === value);
-  for (const subject of subjects) by("data-subject-toggle", subject.id).attrs.onClick();
-  await nextTick();
-
-  const areas = new Map([[null, byClass(host, "general-chat-list")]]);
-  for (const subject of subjects) areas.set(subject.id, byClass(by("data-drop-subject", subject.id), "subject-chats"));
-  for (const area of areas.values()) assert.ok(area, "У каждого списка должен быть собственный контейнер");
-  for (const chat of chats) {
-    const row = by("data-chat-actions", chat.id);
-    assert.ok(row);
-    assert.deepEqual([...areas].filter(([, area]) => area.contains(row)).map(([id]) => id), [chat.subjectId]);
-  }
-  const controls = [
-    by("aria-label", "Новый чат"), by("id", "subjects-heading"), by("data-create-subject"),
-    ...subjects.flatMap(({ id }) => [by("data-subject-toggle", id), by("data-new-subject-chat", id)]),
-    find(by("data-drop-history"), node => node.tag === "h3"), by("data-open-calendar"), by("aria-label", "Личный кабинет"),
-  ];
-  for (const control of controls) {
-    assert.ok(control);
-    assert.ok([...areas.values()].every(area => !area.contains(control)), "Навигация и заголовки остаются вне списков чатов");
+  for (const id of [null, "db", "math"]) {
+    context.value = id;
+    await nextTick();
+    const area = byClass(host, "general-chat-list");
+    assert.ok(area);
+    for (const chat of chats) {
+      const row = by("data-chat-actions", chat.id);
+      if (chat.subjectId === id) assert.ok(area.contains(row));
+      else assert.equal(row, undefined);
+    }
+    const actions = [by("data-open-calendar"), by("aria-label", "Личный кабинет"), by("data-sidebar-toggle"),
+      ...(id ? [by("data-new-subject-chat", id), by("data-leave-subject"), by("aria-label", "Материалы курса"), by("aria-label", "Задания и объявления")]
+        : [by("data-create-subject"), by("data-open-subject", "math"), by("data-all-subjects"), by("data-search-chats"), by("aria-label", "Новый чат")])];
+    for (const action of actions) { assert.ok(action); assert.equal(area.contains(action), false); }
   }
 });
 
@@ -1170,12 +1200,16 @@ test("преподаватель открывает материалы из ле
   t.after(() => app.unmount());
   await settle();
   const sidebar = by("aria-label", "Боковая панель");
-  const open = find(sidebar, node => node.attrs["aria-label"] === "Материалы курса");
+  assert.equal(find(sidebar, node => node.attrs["aria-label"] === "Материалы курса"), undefined);
+  const catalog = find(sidebar, node => "data-all-subjects" in node.attrs);
+  catalog.attrs.onClick({ currentTarget: catalog });
+  await settle();
+  const open = find(host, node => node.tag === "button" && renderedText(node) === "Все материалы");
   assert.ok(open);
   open.attrs.onClick();
   await settle();
   assert.equal(window.location.searchParams.get("view"), "materials");
-  assert.equal(open.attrs["aria-current"], "page");
+  assert.equal(window.location.searchParams.has("subject"), false);
   assert.ok(renderedText(host).includes("Практикум"));
   const course = by("id", "materials-course");
   course.attrs.onChange({ target: { value: "analytics" } });

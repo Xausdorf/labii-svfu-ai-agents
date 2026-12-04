@@ -89,7 +89,7 @@ const calendar = useCalendar(request, calendarToday);
 const { opened: calendarOpen, day: calendarDay, courseId: calendarCourse, range: calendarRange,
   hiddenGroups, previewLessons, previewState, result: calendarResult } = calendar;
 const activeSubject = computed(() => subjects.value.find(subject => subject.id === active.value?.subjectId));
-const subjectHeader = computed(() => ["chat", "homework"].includes(screen.value) && activeSubject.value);
+const subjectHeader = computed(() => ["chat", "homework", "materials"].includes(screen.value) && activeSubject.value);
 const activeDeck = computed(() => serverDecks.value.find(deck => deck.chatId === active.value?.id));
 const chatTitle = computed(() => active.value?.title || active.value?.messages.find(message => message.role === "user")?.text || "");
 const headerChat = computed(() => screen.value === "chat" && (narrow.value || !desktopOpen.value) && chatTitle.value);
@@ -308,24 +308,37 @@ function onPopState(event) {
   focusView();
 }
 
-function navigate(target, id, openReview = false) {
+async function navigate(target, id, openReview = false) {
   if (changingAccount.value || !profile.value) return;
   if (!canLeaveView(target)) return;
+  const previousSubjectId = activeSubject.value?.id;
   if (target === "subject") {
-    const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === id && !chat.messages.length && !chat.title);
+    const draft = history.chats.value.find(chat => chat.type !== "presentation" && chat.subjectId === (id ?? null) && !chat.messages.length && !chat.title);
     if (draft) history.select(draft.id);
-    else history.newChat(id);
+    else history.newChat(id ?? null);
+  } else if (target === "all-homework" || target === "all-materials") {
+    if (activeSubject.value) history.newChat();
+    target = target === "all-homework" ? "homework" : "materials";
   } else if (target === "new") history.newChat(id || null);
   else if (target === "chat" && id) history.select(id);
   homeworkId.value = target === "homework" ? id || "" : "";
   homeworkReviewOpen.value = target === "homework" && Boolean(id) && openReview;
   screen.value = ["account", "homework", "materials"].includes(target) ? target : "chat";
   writeRoute("pushState");
+  if (target === "subject") {
+    await nextTick();
+    const sidebar = document.querySelector("#chat-sidebar");
+    const previous = !id && previousSubjectId && sidebar?.querySelector(`[data-open-subject="${previousSubjectId}"]`);
+    const focusTarget = (previous?.getClientRects?.().length ? previous : null) || sidebar?.querySelector(id ? "[data-leave-subject]" : "[data-all-subjects]")
+      || sidebar?.querySelector("[data-subjects-shortcut]");
+    focusTarget?.focus({ preventScroll: true });
+    return;
+  }
   return focusView();
 }
 
-// Deletion or a server-side revision conflict can select another chat without a navigation click.
-watch(() => active.value?.id, () => writeRoute("replaceState"));
+// Moving or deleting a chat can change its route without a navigation click.
+watch([() => active.value?.id, () => active.value?.subjectId], () => writeRoute("replaceState"));
 watch([screen, chatTitle, activeSubject], () => {
   const name = screen.value === "account" ? "Личный кабинет" : screen.value === "homework" ? "Задания"
     : screen.value === "materials" ? "Материалы курса"
@@ -375,6 +388,9 @@ async function dropChat(id, subjectId) {
 
 const sidebarActions = {
   "open-subject": id => navigate("subject", id),
+  "leave-subject": () => navigate("subject"),
+  "open-all-homework": () => navigate("all-homework"),
+  "open-all-materials": () => navigate("all-materials"),
   "open-calendar": openCalendar,
   "retry-calendar": () => calendar.retryPreview(),
   "create-subject": () => openHistoryAction("create"),
@@ -478,7 +494,7 @@ onUnmounted(() => {
           <Icon name="panel" />
         </button>
         <div v-if="subjectHeader" class="current-subject subject-identity glass-surface">
-          <button type="button" class="leave-subject" title="Выйти из предмета" aria-label="Выйти из предмета и показать все презентации"
+          <button type="button" class="leave-subject" title="Выйти из предмета" aria-label="Выйти из предмета"
             @click="navigate('new')"><i aria-hidden="true"></i></button>
           <span :title="subjectHeader.name"><span class="sr-only">Предмет — </span>{{ subjectHeader.name }}</span>
         </div>
@@ -490,7 +506,7 @@ onUnmounted(() => {
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
         :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
-      <CourseMaterials v-else-if="screen === 'materials' && profile" ref="materialsView" :key="profile.id" :guest="profile.guest"
+      <CourseMaterials v-else-if="screen === 'materials' && profile" ref="materialsView" :key="profile.id + '/' + (activeSubject?.id ?? '')" :guest="profile.guest"
         :subjects="subjects" :subject-id="activeSubject?.id"
         :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
       <HomeworkWorkspace v-else-if="screen === 'homework' && profile && !profile.guest && workspace" ref="homeworkView" :key="profile.id"
