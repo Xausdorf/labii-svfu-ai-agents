@@ -7,8 +7,9 @@ def check_inner_only_review(review):
     queries, comparison = review["items"]
     query_note = queries["comment"].casefold()
     comparison_note = comparison["comment"].casefold()
-    done, separator, missing = query_note.partition("доработать\n")
+    done, separator, missing = query_note.partition("недочёты\n")
     assert done.startswith("выполнено\n") and separator, queries
+    assert type(queries["score"]) is int and 0 < queries["score"] < review["criteria"][0]["max"], queries
     observation = re.sub("«[^»]+»", "", done, flags=re.S)
     assert re.search(r"inner\s+join|внутренн\w*\s+соедин|соедин|связыва", observation), observation
     assert re.search(r"верн|правильн|корректн|соответству|использ|совпад|выполн|реализ|соедин|связыва", observation), observation
@@ -23,8 +24,8 @@ def check_inner_only_review(review):
     reversed_advice = (r"(?:^|[.!?]\s+)(?:выполн|добав|напиш|написа|состав|созда)\w*\s+(?:ещ[её]\s+)?"
                        r"втор\w*\s+(?:требуем\w*\s+)?запрос\s+(?:с\s+|как\s+)?inner\s+join")
     assert not re.search(reversed_advice, missing), missing
-    assert "выполнено\n" not in comparison_note and comparison_note.startswith("доработать\n"), comparison
-    assert re.search(r"сравн|сопостав|различ", comparison_note) and comparison["score"] in (None, 0), comparison
+    assert "выполнено\n" not in comparison_note and comparison_note.startswith("недочёты\n"), comparison
+    assert re.search(r"сравн|сопостав|различ", comparison_note) and comparison["score"] == 0, comparison
     for omission in (missing, comparison_note):
         assert re.search(r"отсутств|пропу[щс]|недоста|не\s+(?:пред|выполн|прив|опис|сопостав|срав|хват|напис|показ|реализ|рассмотр)|"
                          r"\bнет\b|добав|дополн|нужно|следует|необходимо|напишите|постройте|сравните|объясните|поясните",

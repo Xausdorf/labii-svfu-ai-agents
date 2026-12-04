@@ -50,8 +50,8 @@ class ClassroomFixtureModel:
             received = "\n".join(line.partition("\t")[2] for line in data["submission"]["numbered_text"].splitlines())
             result = {"items": [{"criterion": i, "strengths": [
                 {"finding": "В работе корректно записан INNER JOIN.", "quote": received}] if i == 1 else [],
-                "improvement": "Добавьте пропущенный LEFT JOIN." if i == 1 else "Сравнение отсутствует. Объясните различия.",
-                "score": None if i == 1 else 0} for i in range(1, len(data["criteria"]) + 1)]}
+                "shortcomings": "Запрос с LEFT JOIN отсутствует." if i == 1 else "Сравнение результатов отсутствует.",
+                "score": criterion["max"] // 2 if i == 1 else 0} for i, criterion in enumerate(data["criteria"], 1)]}
         else:
             result = {"title": "Объявление", "body": data["request"]}
         return {"role": "assistant", "content": json.dumps(result, ensure_ascii=False)}

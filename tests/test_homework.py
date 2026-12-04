@@ -515,10 +515,10 @@ class HomeworkWorkflow(WebWorkflowTestCase):
                                                "model": ClassroomFixtureModel.identifier, "text": source, "filename": "test.sql"})["review"]
         self.assertEqual(review["items"][0]["lines"], [1])
         self.assertIn("LEFT JOIN", review["items"][0]["comment"])
-        self.assertIsNone(review["items"][0]["score"])
-        review["items"][0]["score"] = 3
+        self.assertEqual([item["score"] for item in review["items"]], [3, 0])
+        review["items"][0]["score"] = 2
         saved = self.post("homework/save-review", {**review, "summary": "Добавьте второй запрос."})["review"]
-        self.assertEqual(saved["items"][0]["score"], 3)
+        self.assertEqual(saved["items"][0]["score"], 2)
         self.assertEqual(saved["assignmentVersion"], 1)
         self.assertEqual([item["id"] for item in self.post("homework/detail", {"id": draft["id"]})["reviews"]],
                          [saved["id"]])
@@ -773,7 +773,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
             self.post("homework/analyze", {**payload, "version": 999, "synthetic": True}, 409)
             select.assert_not_called()
         result = {"items": [{"criterion": 1, "strengths": [{"finding": "Запрос прочитан.", "quote": "SELECT 1;"}],
-                             "improvement": "", "score": 6}]}
+                             "shortcomings": "", "score": 6}]}
         with (patch.object(self.server.RequestHandlerClass, "models", models),
               patch.dict(os.environ, {TOKEN_ENV: "test-placeholder"}),
               patch.object(ContestModel, "complete", autospec=True, return_value={"content": dumps(result)}) as provider):
