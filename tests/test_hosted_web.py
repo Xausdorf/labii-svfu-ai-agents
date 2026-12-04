@@ -124,6 +124,24 @@ class HostedWebTests(unittest.TestCase):
             status, _, state = self.request("/api/workspace", self.good)
             self.assertEqual((status, state["mode"], state["clockMode"]), (200, "contest" if mode == "demo" else mode, clock))
 
+    def test_closed_registration_rejects_direct_requests_before_storage_and_preserves_login(self):
+        with patch("teaching_assistant.account_http.AccountStore") as store, patch("teaching_assistant.account_http.database_url"):
+            status, headers, result = self.request("/api/account/register", self.good, {"registrationOpen": True})
+            self.assertEqual((status, result["code"]), (403, "registration_closed"))
+            self.assertIsNone(headers.get("Set-Cookie"))
+            store.assert_not_called()
+            store.return_value.request.return_value = ({"profile": {"guest": True}}, None)
+            status, _, account = self.request("/api/account", self.good)
+            self.assertEqual(status, 200)
+            self.assertIs(account["registrationOpen"], False)
+            store.return_value.request.return_value = ({"profile": {"guest": False}}, "test-session")
+            status, headers, account = self.request("/api/account/login", self.good,
+                                                     {"login": "teacher", "password": "test fixture password"})
+            self.assertEqual((status, account["profile"]["guest"]), (200, False))
+            self.assertIs(account["registrationOpen"], False)
+            self.assertIn("teaching_session=", headers["Set-Cookie"])
+            self.assertEqual(store.return_value.request.call_args.args[0], "login")
+
     def test_guest_and_stale_owner_cannot_reach_generation_or_create(self):
         self.profile(guest=True)
         for path in ("/api/ask", "/api/calendar/import", "/api/presentations/generate",

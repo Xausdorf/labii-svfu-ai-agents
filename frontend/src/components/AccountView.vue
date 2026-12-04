@@ -1,15 +1,17 @@
 <script setup>
-import { ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 
 const props = defineProps({
   profile: { type: Object, required: true }, action: { type: Function, required: true },
   chatBusy: Boolean,
+  registrationOpen: Boolean,
   supportEmail: { type: String, default: "" },
 });
 defineEmits(["back"]);
 const form = ref("login");
 const name = ref("");
 const login = ref("");
+const loginInput = ref(null);
 const password = ref("");
 const error = ref("");
 const status = ref("");
@@ -31,6 +33,14 @@ function chooseForm(next) {
   error.value = "";
   status.value = "";
 }
+
+watch(() => props.registrationOpen, open => {
+  if (!open && form.value === "register") {
+    form.value = "login";
+    password.value = "";
+    nextTick(() => loginInput.value?.focus());
+  }
+});
 
 async function submit(command) {
   if (submitting.value || props.chatBusy) return;
@@ -63,7 +73,7 @@ async function submit(command) {
         <h1 id="account-heading" tabindex="-1">Личный кабинет</h1>
         <template v-if="profile.guest">
           <p class="account-description">{{ form === 'login' ? 'Для демодоступа введите логин и пароль жюри.' : 'При регистрации текущая история перейдёт в ваш аккаунт.' }}</p>
-          <div class="account-tabs" role="group" aria-label="Действие с аккаунтом">
+          <div v-if="registrationOpen" class="account-tabs" role="group" aria-label="Действие с аккаунтом">
             <button type="button" :aria-pressed="form === 'login'" :disabled="submitting" @click="chooseForm('login')">Вход</button>
             <button type="button" :aria-pressed="form === 'register'" :disabled="submitting" @click="chooseForm('register')">Регистрация</button>
           </div>
@@ -72,7 +82,7 @@ async function submit(command) {
               <input v-model="name" autocomplete="name" maxlength="80" required />
             </label>
             <label>Логин
-              <input v-model="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="48"
+              <input ref="loginInput" v-model="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="48"
                 :minlength="form === 'register' ? 3 : 1" :aria-describedby="form === 'register' ? 'login-hint' : undefined" required />
             </label>
             <p v-if="form === 'register'" id="login-hint" class="field-hint">От 3 до 48 символов. Подойдут буквы, цифры, точка, дефис и подчёркивание.</p>

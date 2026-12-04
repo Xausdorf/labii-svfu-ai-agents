@@ -290,6 +290,7 @@ class Handler(BaseHTTPRequestHandler):
     jury_request = False
     models = AccountModels()
     clock_mode = "live"
+    registration_open = False
     public_origin: str | None = None
     presentations = PresentationDownloads()
     generating_decks = set()
@@ -678,7 +679,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self.json_reply(200, {"status": "ok"})
             return
-        if handle_account_request(self, public_origin=self.public_origin):
+        if handle_account_request(self, public_origin=self.public_origin, registration_open=self.registration_open):
             return
         url = urlsplit(self.path)
         download = re.fullmatch(r"/api/presentations/([a-f0-9]{32})", url.path)
@@ -745,7 +746,8 @@ class Handler(BaseHTTPRequestHandler):
             self._dispatch_post()
 
     def _dispatch_post(self) -> None:
-        if handle_account_request(self, public_origin=self.public_origin, presentation_model=self.assign_model):
+        if handle_account_request(self, public_origin=self.public_origin, presentation_model=self.assign_model,
+                                  registration_open=self.registration_open):
             return
         path = urlsplit(self.path).path
         submission = SUBMISSION_ROUTES.get(path)
@@ -937,6 +939,7 @@ def main() -> None:
         Handler.models = AccountModels.configured(None if Handler.public_origin else args.local_model,
                                                   args.local_base_url or DEFAULT_URL)
         Handler.clock_mode = args.clock or "live"
+        Handler.registration_open = os.environ.get("TA_REGISTRATION_OPEN") == "1"
     except ValueError as error:
         parser.error(str(error))
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
