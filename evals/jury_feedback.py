@@ -40,7 +40,7 @@ def run(s):
         (s.output / (name + "-review.json")).write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")
         first, last = review["items"]
         assert [first["score"], last["score"]] == [3, 0], review["items"]
-        assert 2 in first["lines"] and "Доработать" in last["comment"], review["items"]
+        assert 2 in first["lines"] and "Недочёты" in last["comment"], review["items"]
         expect(ui.get_by_role("heading", name="Черновик отзыва")).to_be_visible()
         expect(ui.locator(".hw-total")).to_contain_text("3 из 6")
         if name == "duplicate":
