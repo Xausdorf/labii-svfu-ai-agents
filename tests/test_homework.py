@@ -200,7 +200,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
 
     def test_chat_previews_a_manually_saved_deadline_without_altering_it(self):
         draft = self.draft(courseId="analytics", group="ПИ-22", dueAt="2026-12-08T15:00:00+09:00")
-        result = self.post("ask", {"model": ClassroomFixtureModel.identifier, "question": "Опубликуй это задание для ПИ-22",
+        result = self.post("ask", {"model": ClassroomFixtureModel.identifier, "question": "Опубликуй этот черновик для ПИ-22",
                                    "homeworkId": draft["id"]})
         self.assertEqual(result["homeworkPreviewVersion"], draft["version"])
         self.assertEqual(self.post("homework/detail", {"id": draft["id"]})["assignment"], draft)
@@ -228,7 +228,7 @@ class HomeworkWorkflow(WebWorkflowTestCase):
 
     def test_deadline_after_reading_materials_creates_a_draft_and_requires_current_confirmation(self):
         source_id = "db/practicum#practice-4"
-        question = "Добавь для дз срок 06.12.2026 18:00. Опубликуй дз"
+        question = "Опубликуй этот дз со сроком сдачи до 06.12.2026 18:00"
         chat = {"model": ClassroomFixtureModel.identifier, "question": question, "homeworkRequestId": str(uuid4()),
                 "materialContext": {"question": "дедлайн практики для ИС-21", "source_ids": [source_id]},
                 "attachmentId": "previous-turn"}
@@ -263,7 +263,9 @@ class HomeworkWorkflow(WebWorkflowTestCase):
         self.assertEqual(preview["assignment"]["dueAt"], "2026-12-07T10:30:00+09:00")
         accepted = {"id": draft["id"], "version": again["homeworkPreviewVersion"], "token": preview["token"]}
         for _ in range(2):
-            self.assertEqual(self.post("homework/confirm", accepted)["assignment"]["publicationId"], draft["id"])
+            published = self.post("homework/confirm", accepted)["assignment"]
+            self.assertEqual(published["publicationId"], draft["id"])
+            self.assertEqual(published["dueAt"], "2026-12-07T10:30:00+09:00")
         self.assertEqual([i["publicationId"] for i in self.post("homework/list", {})["assignments"]], [draft["id"]])
 
     def test_reply_with_time_keeps_draft_deadline_and_preview_intent_separate(self):
