@@ -1,4 +1,4 @@
-"""Static evidence for assignments that explicitly require both kinds of JOIN."""
+"""Static evidence for reviewing SQL joins without executing the submission."""
 
 import re
 from dataclasses import dataclass
@@ -10,6 +10,14 @@ _JOINS = {
 }
 _JOIN_SYNTAX = re.compile(
     r"(?<![\w$])(?:(?P<kind>inner|left|right|full|cross)\s+(?:outer\s+)?)?join(?![\w$])", re.I,
+)
+_IDENTIFIER = r"[^\W\d][\w$]*"
+_TABLE = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*"
+_ALIAS = rf"(?:\s+(?:as\s+)?{_IDENTIFIER})?"
+_LEFT_JOIN_TABLES = re.compile(
+    rf"\bfrom\s+(?:only\s+)?(?P<left>{_TABLE}){_ALIAS}"
+    rf"\s+left\s+(?:outer\s+)?join\s+(?:only\s+)?(?P<right>{_TABLE}){_ALIAS}\s+(?:on|using)\b",
+    re.I,
 )
 _QUERY_INSTRUCTION = re.compile(
     r"\b(?:подготов|напиш|запиш|состав|созда|выполн|постро|реализ|сдела|write|create)\w*\s+"
@@ -92,6 +100,13 @@ class IncompleteJoins:
         if comparison:
             return any(start < quote.end() and quote.start() < end for start, end in self.comments)
         return True
+
+
+def left_join_tables(submission):
+    sql, _ = _sql_text_and_comments(submission)
+    return [{"line": submission.count("\n", 0, match.start()) + 1,
+             "left_table": match["left"], "right_table": match["right"]}
+            for match in list(_LEFT_JOIN_TABLES.finditer(sql))[:20]]
 
 
 def incomplete_joins(task, submission):

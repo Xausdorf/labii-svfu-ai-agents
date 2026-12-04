@@ -165,6 +165,33 @@ class HomeworkJoinFeedback(unittest.TestCase):
         self.assertEqual(json.loads(messages[-1]["content"])["sql_syntax"]["absent_required_operators"], ["LEFT JOIN"])
         self.assertEqual(model.complete.call_count, 2)
 
+    def test_zero_grade_is_retried_when_the_model_credited_part_of_the_solution(self):
+        assignment = {**self.task, "criteria": self.task["criteria"][:1]}
+        row = {"criterion": 1, "strengths": [{"finding": "Первый запрос верен.", "quote": self.inner}],
+               "score": 0, "shortcomings": "Отсутствует второй запрос с LEFT JOIN."}
+        model = Mock()
+        model.complete.side_effect = [{"content": json.dumps({"items": [item]})}
+                                      for item in (row, {**row, "score": 3})]
+
+        review = analyze(assignment, {"text": self.inner}, model)
+
+        self.assertEqual(review["items"][0]["score"], 3)
+        self.assertEqual(review["summary"], "")
+
+    def test_model_receives_left_and_right_tables_of_the_actual_query(self):
+        assignment = {**self.task, "criteria": self.task["criteria"][:1]}
+        work = self.inner + "\n-- FROM a LEFT JOIN b\nSELECT c.id FROM b AS e LEFT OUTER JOIN a AS c ON c.id = e.id;"
+        row = {"criterion": 1, "strengths": [{"finding": "Первый запрос верен.", "quote": self.inner}],
+               "score": 3, "shortcomings": "Во втором запросе LEFT JOIN сохраняет строки b."}
+        model = Mock()
+        model.complete.return_value = {"content": json.dumps({"items": [row]})}
+
+        review = analyze(assignment, {"text": work}, model)
+
+        self.assertEqual(review["items"][0]["score"], 3)
+        request = json.loads(model.complete.call_args.args[0][-1]["content"])
+        self.assertEqual(request["sql_syntax"]["left_joins"], [{"line": 4, "left_table": "b", "right_table": "a"}])
+
     def test_criteria_for_other_properties_remain_independent_of_missing_query(self):
         comparison = "-- INNER JOIN отбрасывает строки без пары, LEFT JOIN сохраняет их."
         work = self.inner + "\n" + comparison
