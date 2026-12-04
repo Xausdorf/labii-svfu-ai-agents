@@ -105,7 +105,7 @@ class IncompleteJoins:
 def left_join_tables(submission):
     sql, _ = _sql_text_and_comments(submission)
     return [{"line": submission.count("\n", 0, match.start()) + 1,
-             "left_table": match["left"], "right_table": match["right"]}
+             "keeps_unmatched_from": match["left"], "drops_unmatched_from": match["right"]}
             for match in list(_LEFT_JOIN_TABLES.finditer(sql))[:20]]
 
 

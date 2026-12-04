@@ -110,9 +110,18 @@ class HomeworkFeedback(unittest.TestCase):
         rubric = [{"title": "Вычисление и единица верны — 8 баллов, иначе 0", "max": 8}]
         item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work}],
                 "shortcomings": "Единица отсутствует. По критерию без неё выставляется 0.", "score": 0}
-        result, = _feedback({"items": [item]}, rubric, work)
+        for explicit in (rubric, [{"title": "Без единицы ответ не засчитывается", "max": 8}]):
+            with self.subTest(rubric=explicit):
+                result, = _feedback({"items": [item]}, explicit, work)
+                self.assertEqual(result["score"], 0)
+                self.assertIn("Выполнено\nВычисление верно.", result["comment"])
+
+        rule = "Без единицы ответ не засчитывается."
+        task = f"Вычислите скорость и укажите единицу. {rule}"
+        result, = _feedback({"items": [{**item, "score_rule": rule}]}, self.task["criteria"], work, task=task)
         self.assertEqual(result["score"], 0)
-        self.assertIn("Выполнено\nВычисление верно.", result["comment"])
+        with self.assertRaises(ValueError):
+            _feedback({"items": [item]}, self.task["criteria"], work, task=task)
 
 
 class HomeworkJoinFeedback(unittest.TestCase):
@@ -190,7 +199,9 @@ class HomeworkJoinFeedback(unittest.TestCase):
 
         self.assertEqual(review["items"][0]["score"], 3)
         request = json.loads(model.complete.call_args.args[0][-1]["content"])
-        self.assertEqual(request["sql_syntax"]["left_joins"], [{"line": 4, "left_table": "b", "right_table": "a"}])
+        self.assertEqual(request["sql_syntax"]["left_joins"], [
+            {"line": 4, "keeps_unmatched_from": "b", "drops_unmatched_from": "a"},
+        ])
 
     def test_criteria_for_other_properties_remain_independent_of_missing_query(self):
         comparison = "-- INNER JOIN отбрасывает строки без пары, LEFT JOIN сохраняет их."
