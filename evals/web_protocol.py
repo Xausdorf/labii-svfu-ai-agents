@@ -502,7 +502,7 @@ def run_browser(context, base, password, dsn, output, tool_events, *, provider, 
     assert criteria.status == 200 and "6 баллов" in criteria.text()
     write_review(output / "review.md", review, artifact_origin + criteria_url)
     assert published_count(dsn) == 1
-    passed(10, "SQL передан через интерфейс проверки работ. Черновик отметил INNER JOIN, пропущенные LEFT JOIN и сравнение, дал рекомендации. Ссылка открыла критерии.")
+    passed(10, "Черновик отзыва зачёл INNER JOIN, указал на пропущенные LEFT JOIN и сравнение, выставил баллы по обоим критериям. Ссылка открыла критерии.")
 
     step = "Сбой источника"
     page.goto(base)

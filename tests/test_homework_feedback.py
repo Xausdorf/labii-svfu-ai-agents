@@ -16,7 +16,7 @@ class HomeworkFeedback(unittest.TestCase):
     def report(self, quote):
         return {"content": json.dumps({"items": [{
             "criterion": 1, "strengths": [{"finding": "Величины правильно разделены.", "quote": quote}],
-            "improvement": "Допишите единицу измерения скорости.", "score": None,
+            "shortcomings": "Единица измерения скорости отсутствует.", "score": 6,
         }]}, ensure_ascii=False)}
 
     def test_corrected_evidence_spans_actual_lines_for_a_partial_non_sql_answer(self):
@@ -27,8 +27,8 @@ class HomeworkFeedback(unittest.TestCase):
         self.assertEqual(item["lines"], [3, 4])
         self.assertTrue(review["text"].startswith("\n"))
         self.assertIn("Выполнено\nВеличины правильно разделены.\n«Скорость = 6 / 2\n= 3»", item["comment"])
-        self.assertIn("Доработать\nДопишите единицу", item["comment"])
-        self.assertIsNone(item["score"])
+        self.assertIn("Недочёты\nЕдиница измерения скорости отсутствует.", item["comment"])
+        self.assertEqual(item["score"], 6)
         self.assertEqual(review["summary"], "")
         self.assertEqual(model.complete.call_count, 2)
 
@@ -43,41 +43,45 @@ class HomeworkFeedback(unittest.TestCase):
     def test_repeated_calculations_can_be_cited_by_their_actual_start_line(self):
         work = "v = 6 / 2\n  = 3\n\nv = 6 / 2\n  = 3"
         item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": "v = 6 / 2 = 3", "line": 1}],
-                "improvement": "Во втором ответе повторено первое вычисление.",
-                "issue": {"quote": "v = 6 / 2 = 3", "line": 4}, "score": None}
+                "shortcomings": "Во втором ответе повторено первое вычисление.",
+                "issue": {"quote": "v = 6 / 2 = 3", "line": 4}, "score": 4}
         result, = _feedback({"items": [item]}, self.task["criteria"], work)
         self.assertEqual(result["lines"], [1, 2, 4, 5])
-        self.assertIn("Доработать\nВо втором ответе повторено первое вычисление.\n«v = 6 / 2\n  = 3»", result["comment"])
+        self.assertIn("Недочёты\nВо втором ответе повторено первое вычисление.\n«v = 6 / 2\n  = 3»", result["comment"])
         for invalid_line in (None, 2, 0, "4", True, 6):
             with self.subTest(line=invalid_line), self.assertRaises(ValueError):
                 _feedback({"items": [{**item, "issue": {**item["issue"], "line": invalid_line}}]}, self.task["criteria"], work)
 
     def test_erroneous_fragment_can_have_line_evidence_without_receiving_points(self):
-        item = {"criterion": 1, "strengths": [], "score": 0, "improvement": "Разделите расстояние на время.",
+        item = {"criterion": 1, "strengths": [], "score": 0, "shortcomings": "Расстояние умножено на время.",
                 "issue": {"quote": "6 * 2", "line": 2}}
         result, = _feedback({"items": [item]}, self.task["criteria"], "Вычисление:\n6 * 2 = 12")
-        self.assertEqual(result, {"score": 0, "lines": [2], "comment": "Доработать\nРазделите расстояние на время.\n«6 * 2»"})
+        self.assertEqual(result, {"score": 0, "lines": [2], "comment": "Недочёты\nРасстояние умножено на время.\n«6 * 2»"})
         with self.assertRaises(ValueError):
             _feedback({"items": [{**item, "issue": {"quote": "6 / 2", "line": 2}}]}, self.task["criteria"], "6 * 2 = 12\n")
 
-    def test_partial_score_requires_a_marking_rule_from_the_teacher(self):
-        work = "v = 6 / 2 = 3"
-        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work}],
-                "improvement": "Укажите единицу скорости.", "score": 3}
-        task = "3 балла за верное вычисление, ещё 5 за единицу."
-        for rule, expected in ((None, None), ("3 балла за догадку", None),
-                               ("ещё 5 за единицу", None), ("3 балла за верное вычисление", 3)):
-            with self.subTest(rule=rule):
-                result, = _feedback({"items": [{**item, "score_rule": rule}]}, self.task["criteria"], work, task)
-                self.assertEqual(result["score"], expected)
-
-    def test_suggestion_on_a_fully_satisfied_criterion_is_optional(self):
+    def test_fully_satisfied_criterion_earns_maximum_without_shortcomings(self):
         work = "v = 6 / 2 = 3 м/с"
         item = {"criterion": 1, "strengths": [{"finding": "Вычисление и единица верны.", "quote": work}],
-                "score": 8, "improvement": "Можно записать формулу перед подстановкой."}
+                "score": 8, "shortcomings": ""}
         result, = _feedback({"items": [item]}, self.task["criteria"], work)
-        self.assertIn("Совет\nМожно записать формулу", result["comment"])
-        self.assertNotIn("Доработать", result["comment"])
+        self.assertEqual(result, {"score": 8, "lines": [1], "comment": f"Выполнено\nВычисление и единица верны.\n«{work}»"})
+
+    def test_incomplete_criterion_needs_a_number_below_maximum_and_a_reason(self):
+        work = "v = 6 / 2 = 3"
+        row = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work}]}
+        for score, shortcomings in ((None, "Нет единицы измерения."), (8, "Нет единицы измерения."), (6, "")):
+            with self.subTest(score=score, shortcomings=shortcomings), self.assertRaises(ValueError):
+                _feedback({"items": [{**row, "score": score, "shortcomings": shortcomings}]}, self.task["criteria"], work)
+
+    def test_teacher_can_explicitly_require_zero_for_a_partly_correct_answer(self):
+        work = "v = 6 / 2 = 3"
+        rubric = [{"title": "Вычисление и единица верны — 8 баллов, иначе 0", "max": 8}]
+        item = {"criterion": 1, "strengths": [{"finding": "Вычисление верно.", "quote": work}],
+                "shortcomings": "Единица отсутствует. По критерию без неё выставляется 0.", "score": 0}
+        result, = _feedback({"items": [item]}, rubric, work)
+        self.assertEqual(result["score"], 0)
+        self.assertIn("Выполнено\nВычисление верно.", result["comment"])
 
 
 class HomeworkJoinFeedback(unittest.TestCase):
@@ -114,17 +118,17 @@ class HomeworkJoinFeedback(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(incomplete_joins(body, self.inner))
 
-    def test_model_revises_impossible_grade_and_its_specific_advice_survives(self):
+    def test_model_revises_impossible_grade_to_partial_credit_for_one_correct_query(self):
         assignment = {**self.task, "criteria": self.task["criteria"][:1]}
         row = {"criterion": 1, "strengths": [{"finding": "В первом запросе соединены ключи a и b.", "quote": self.inner}],
-               "score": 6, "improvement": ""}
-        advice = "Второй запрос отсутствует. Добавьте LEFT JOIN и проверьте, где появятся строки без пары."
+               "score": 6, "shortcomings": ""}
+        finding = "Второй запрос с LEFT JOIN отсутствует. Из двух требуемых запросов засчитан один."
         model = Mock()
         model.complete.side_effect = [{"content": json.dumps({"items": [item]})}
-                                      for item in (row, {**row, "score": None, "improvement": advice})]
+                                      for item in (row, {**row, "score": 3, "shortcomings": finding})]
         review = analyze(assignment, {"text": self.inner}, model)
-        self.assertIsNone(review["items"][0]["score"])
-        self.assertIn(advice, review["items"][0]["comment"])
+        self.assertEqual(review["items"][0]["score"], 3)
+        self.assertIn(f"Недочёты\n{finding}", review["items"][0]["comment"])
         self.assertEqual(review["items"][0]["lines"], [1, 2])
         messages = model.complete.call_args.args[0]
         self.assertEqual(json.loads(messages[-1]["content"])["sql_syntax"]["absent_required_operators"], ["LEFT JOIN"])
@@ -138,7 +142,7 @@ class HomeworkJoinFeedback(unittest.TestCase):
                                 ("Сравнение результатов", comparison), ("Читаемость запроса", self.inner),
                                 ("Оформление SQL-кода", self.inner)):
             row = {"criterion": 1, "strengths": [{"finding": "Обоснование по критерию.", "quote": fragment}],
-                   "score": 6, "improvement": ""}
+                   "score": 6, "shortcomings": ""}
             with self.subTest(title=title):
                 item, = _feedback({"items": [row]}, [{"title": title, "max": 6}], work, incomplete=facts)
                 self.assertEqual(item["score"], 6)
