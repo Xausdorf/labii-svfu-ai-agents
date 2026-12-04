@@ -42,6 +42,7 @@ const calendarDialog = ref(null);
 const menuButton = ref(null);
 const drawerOpen = ref(false);
 const changingAccount = ref(false);
+const registrationOpen = ref(false);
 const historyAction = ref(null);
 const announcement = ref("");
 const dropError = ref("");
@@ -111,6 +112,7 @@ async function start(snapshot, useAddress = true) {
     // A first visit may create a guest cookie. Resolve the account before reading its catalog.
     const account = snapshot || await request("/api/account");
     if (version !== sessionVersion) return;
+    registrationOpen.value = account.registrationOpen === true;
     const settingsReady = request("/api/workspace").then(async settings => {
       const models = ["local", "mixed", "contest"].includes(settings.mode) && !account.profile.guest
         ? await request("/api/models") : null;
@@ -167,6 +169,10 @@ async function accountAction(command, data) {
       await start(result, false);
       if (profile.value?.id === result.profile.id) await focusView();
     }
+  } catch (error) {
+    if (command === "register" && error.code === "registration_closed" && version === sessionVersion)
+      registrationOpen.value = false;
+    throw error;
   } finally { changingAccount.value = false; }
 }
 
@@ -505,7 +511,7 @@ onUnmounted(() => {
       <p v-if="loadError" class="connection-error" role="alert">{{ loadError }} <button @click="start()">Повторить</button></p>
       <p v-if="saveError" class="connection-error" role="alert">История пока не сохранена. {{ saveError }} <button @click="history.flush">Повторить</button></p>
       <AccountView v-if="screen === 'account' && profile" :profile="profile" :chat-busy="answering"
-        :action="accountAction" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
+        :action="accountAction" :registration-open="registrationOpen" :support-email="workspace?.supportEmail" @back="navigate('chat')" />
       <CourseMaterials v-else-if="screen === 'materials' && profile" ref="materialsView" :key="profile.id + '/' + (activeSubject?.id ?? '')" :guest="profile.guest"
         :subjects="subjects" :subject-id="activeSubject?.id"
         :call="(action, data) => post('/api/course-materials/' + action, data, profile.id)" @login="navigate('account')" />
