@@ -134,7 +134,8 @@ def request_with_publication_audit(store, action, token, data, expected_owner, l
         log_message("request_id=%s trace_id=%s tool=%s status=%s", uuid4().hex, trace_id, tool, outcome)
 
 
-def handle_account_request(handler, *, public_origin: str | None = None, presentation_model=None):
+def handle_account_request(handler, *, public_origin: str | None = None, presentation_model=None,
+                           registration_open: bool = False):
     action = ACTIONS.get(urlsplit(handler.path).path)
     if action is None:
         return False
@@ -143,6 +144,8 @@ def handle_account_request(handler, *, public_origin: str | None = None, present
         if handler.command != ("GET" if action == "account" else "POST"):
             raise AccountError("Метод не поддерживается.", 405)
         check_origin(handler, public_origin)
+        if action == "register" and not registration_open:
+            raise AccountError("Регистрация на этом стенде закрыта.", 403, "registration_closed")
         token = session_token(handler.headers)
         data = {} if action == "account" else _payload(handler, action)
         expected_owner = handler.headers.get("X-Account-Id") if handler.command == "POST" else None
@@ -150,6 +153,8 @@ def handle_account_request(handler, *, public_origin: str | None = None, present
             presentation_model(data)
         result, cookie = request_with_publication_audit(
             AccountStore(database_url()), action, token, data, expected_owner, handler.log_message)
+        if action in ("account", "login", "logout", "register", "profile"):
+            result["registrationOpen"] = registration_open
         status = 200
     except AccountError as error:
         status, result = error.status, {"error": str(error), "code": error.code, **error.details}

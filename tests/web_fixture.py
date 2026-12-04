@@ -24,6 +24,7 @@ class WebWorkflowTestCase(unittest.TestCase):
 
         class TestHandler(Handler):
             models = ModelDirectory(discover=False)
+            registration_open = True
 
             def log_message(self, *args):
                 pass
